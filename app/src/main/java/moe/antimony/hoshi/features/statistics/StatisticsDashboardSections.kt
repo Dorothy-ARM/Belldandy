@@ -162,8 +162,8 @@ private fun DailyGoalGauge(
     settings: StatisticsTargetSettings,
     targetEditor: StatisticsTargetSettingsUi,
     onEvent: (StatisticsEvent) -> Unit,
-    usesWords: Boolean = false,
     modifier: Modifier = Modifier,
+    usesWords: Boolean = false,
 ) {
     val targetType = settings.effectiveDailyTargetType(usesWords)
     val displayedCount = statisticsDisplayCount(today.totalCharacters, usesWords)
