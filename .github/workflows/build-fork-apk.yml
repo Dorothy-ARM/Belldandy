@@ -551,13 +551,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          existing_tag_sha="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq '.object.sha' 2>/dev/null || true)"
-          if [[ -n "${existing_tag_sha}" ]]; then
-            tag_type="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq '.object.type')"
-            if [[ "${tag_type}" == "tag" ]]; then
-              existing_tag_sha="$(gh api "repos/${GH_REPO}/git/tags/${existing_tag_sha}" --jq '.object.sha')"
+          if tag_json="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" 2>/dev/null)"; then
+            existing_tag_sha="$(printf '%s' "${tag_json}" | jq -r '.object.sha // empty')"
+            tag_type="$(printf '%s' "${tag_json}" | jq -r '.object.type // empty')"
+            if [[ "${tag_type}" == "tag" && -n "${existing_tag_sha}" ]]; then
+              existing_tag_sha="$(gh api "repos/${GH_REPO}/git/tags/${existing_tag_sha}" --jq '.object.sha // empty')"
             fi
-            if [[ "${existing_tag_sha}" != "${COMMIT_SHA}" ]]; then
+            if [[ -n "${existing_tag_sha}" && "${existing_tag_sha}" != "${COMMIT_SHA}" ]]; then
               echo "Tag ${TAG} already points to ${existing_tag_sha}, refusing to attach APK from ${COMMIT_SHA}. Choose a new tag name." >&2
               exit 1
             fi
