@@ -420,25 +420,23 @@ jobs:
 
           badging="$("${aapt2}" dump badging "${apk_path}")"
           eval "$(BADGING="${badging}" python3 - <<'PY'
-import os, re, shlex
-badging = os.environ["BADGING"]
-pkg_line = next((l for l in badging.splitlines() if l.startswith("package:")), "")
-def extract(pattern, text):
-    m = re.search(pattern, text)
-    return m.group(1) if m else ""
-pkg = extract(r"(?:^|\s)name='([^']*)'", pkg_line)
-vcode = extract(r"(?:^|\s)versionCode='([^']*)'", pkg_line)
-vname = extract(r"(?:^|\s)versionName='([^']*)'", pkg_line)
-label = extract(r"^application-label:'([^']*)'", badging)
-if not label:
-    m = re.search(r"^application-label:'([^']*)'", badging, re.M)
-    label = m.group(1) if m else ""
-print(f"package_name={shlex.quote(pkg)}")
-print(f"version_code={shlex.quote(vcode)}")
-print(f"version_name={shlex.quote(vname)}")
-print(f"app_label={shlex.quote(label)}")
-PY
-)"
+          import os, re, shlex
+          badging = os.environ["BADGING"]
+          pkg_line = next((l for l in badging.splitlines() if l.startswith("package:")), "")
+          def extract(pattern, text):
+              m = re.search(pattern, text)
+              return m.group(1) if m else ""
+          pkg = extract(r"(?:^|\s)name='([^']*)'", pkg_line)
+          vcode = extract(r"(?:^|\s)versionCode='([^']*)'", pkg_line)
+          vname = extract(r"(?:^|\s)versionName='([^']*)'", pkg_line)
+          m = re.search(r"^application-label:'([^']*)'", badging, re.M)
+          label = m.group(1) if m else ""
+          print(f"package_name={shlex.quote(pkg)}")
+          print(f"version_code={shlex.quote(vcode)}")
+          print(f"version_name={shlex.quote(vname)}")
+          print(f"app_label={shlex.quote(label)}")
+          PY
+          )"
 
           if [[ "${INPUT_BUILD_TYPE}" == "release" ]]; then
             expected_pkg="moe.antimony.hoshi${INPUT_SUFFIX}"
