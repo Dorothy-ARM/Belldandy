@@ -1,0 +1,1802 @@
+diff --git a/src/language/en/conditions.hpp b/src/language/en/conditions.hpp
+index 172118f..ef3acfa 100644
+--- a/src/language/en/conditions.hpp
++++ b/src/language/en/conditions.hpp
+@@ -4,14 +4,36 @@
+ 
+ namespace language::en {
+ 
++enum ConditionBits : uint32_t {
++  V_BASE_BIT = 1u << 0,
++  V_INFL_BIT = 1u << 1,
++  V_PHR_BASE_BIT = 1u << 2,
++  V_PHR_INFL_BIT = 1u << 3,
++  V_PHR_SELF_BIT = 1u << 4,
++  V_SELF_BIT = 1u << 5,
++  NP_BIT = 1u << 6,
++  NS_BIT = 1u << 7,
++  N_SELF_BIT = 1u << 8,
++  ADJ_BASE_BIT = 1u << 9,
++  ADJ_INFL_BIT = 1u << 10,
++  ADJ_SELF_BIT = 1u << 11,
++  ADV_BIT = 1u << 12,
++};
++
+ enum Conditions : uint32_t {
+-  V_PHR = 1 << 0,
+-  V = V_PHR,
+-  NP = 1 << 1,
+-  NS = 1 << 2,
+-  N = NP | NS,
+-  ADJ = 1 << 3,
+-  ADV = 1 << 4,
++  V_BASE = V_BASE_BIT,
++  V_INFL = V_INFL_BIT,
++  V_PHR_BASE = V_PHR_BASE_BIT,
++  V_PHR_INFL = V_PHR_INFL_BIT,
++  V_PHR = V_PHR_SELF_BIT | V_PHR_INFL | V_PHR_BASE | V_BASE,
++  V = V_SELF_BIT | V_PHR | V_INFL | V_BASE,
++  NP = NP_BIT,
++  NS = NS_BIT,
++  N = N_SELF_BIT | NP | NS,
++  ADJ_BASE = ADJ_BASE_BIT,
++  ADJ_INFL = ADJ_INFL_BIT,
++  ADJ = ADJ_SELF_BIT | ADJ_INFL | ADJ_BASE,
++  ADV = ADV_BIT,
+ };
+ 
+ }
+diff --git a/src/language/en/deinflector.cpp b/src/language/en/deinflector.cpp
+index 8134030..bf5af82 100644
+--- a/src/language/en/deinflector.cpp
++++ b/src/language/en/deinflector.cpp
+@@ -1,314 +1,838 @@
+ #include <algorithm>
+-#include <optional>
++#include <cctype>
++#include <cstddef>
++#include <cstdint>
++#include <ranges>
+ #include <string>
+ #include <string_view>
++#include <unordered_map>
+ #include <unordered_set>
+ #include <utility>
+ #include <vector>
+ 
+-#include "../transform_engine.hpp"
+ #include "conditions.hpp"
+ #include "en.hpp"
++#include "irregular_data.hpp"
++
++// English deinflection engine aligned with Fushi (GPLv3, https://github.com/hajisensai/Fushi)
++// and Yomitan english-transforms rules, adapted to hoshidicts LanguageProcessor interfaces.
+ 
+ namespace {
+ 
+ using language::en::ADJ;
++using language::en::ADJ_BASE;
++using language::en::ADJ_INFL;
+ using language::en::ADV;
+ using language::en::N;
+ using language::en::NP;
+ using language::en::NS;
+ using language::en::V;
++using language::en::V_BASE;
++using language::en::V_INFL;
+ using language::en::V_PHR;
+-using language::internal::TransformEngine;
++using language::en::V_PHR_BASE;
++using language::en::V_PHR_INFL;
++
++constexpr int kMaxRecursionDepth = 10;
++constexpr size_t kMaxWorkItems = 512;
++constexpr size_t kMaxResults = 512;
++constexpr size_t kMaxTracesPerResult = 8;
++constexpr size_t kMaxPlaceholderSlots = 2;
++constexpr size_t kInterposedMaxWords = 4;
++
++enum class StemExcludeKind : uint8_t {
++  None,
++  VerbBare,
++  VerbSilentE,
++  DegreeBare,
++  DegreeSilentE,
++  YAdjBare,
++  YAdjSilentE,
++};
+ 
+-struct SuffixSpec {
++struct SuffixRule {
+   std::string from;
+   std::string to;
+   uint32_t conditions_in;
+   uint32_t conditions_out;
++  int group_id;
++  bool is_whole_word = false;
++  bool phrasal_verb = false;
++  bool phrase_head = false;
++  StemExcludeKind stem_exclude = StemExcludeKind::None;
+ };
+ 
+-const std::vector<std::string> phrasal_verb_particles = {
+-    "aboard",   "about",     "above",     "across",  "ahead",    "alongside",  "apart",    "around",  "aside",
+-    "astray",   "away",      "back",      "before",  "behind",   "below",      "beneath",  "besides", "between",
+-    "beyond",   "by",        "close",     "down",    "east",     "west",       "north",    "south",   "eastward",
+-    "westward", "northward", "southward", "forward", "backward", "backwards",  "forwards", "home",    "in",
+-    "inside",   "instead",   "near",      "off",     "on",       "opposite",   "out",      "outside", "over",
+-    "overhead", "past",      "round",     "since",   "through",  "throughout", "together", "under",   "underneath",
+-    "up",       "within",    "without"};
+-
+-const std::vector<std::string> phrasal_verb_prepositions = {
+-    "aback",  "about",    "above",  "across",  "after", "against", "ahead",   "along",  "among", "apart",
+-    "around", "as",       "aside",  "at",      "away",  "back",    "before",  "behind", "below", "between",
+-    "beyond", "by",       "down",   "even",    "for",   "forth",   "forward", "from",   "in",    "into",
+-    "of",     "off",      "on",     "onto",    "open",  "out",     "over",    "past",   "round", "through",
+-    "to",     "together", "toward", "towards", "under", "up",      "upon",    "way",    "with",  "without"};
+-
+-std::unordered_set<std::string> make_word_set() {
+-  std::unordered_set<std::string> result;
+-  result.insert(phrasal_verb_particles.begin(), phrasal_verb_particles.end());
+-  result.insert(phrasal_verb_prepositions.begin(), phrasal_verb_prepositions.end());
+-  return result;
++struct PrefixRule {
++  std::string from;
++  std::string to;
++  uint32_t conditions_in;
++  uint32_t conditions_out;
++  int group_id;
++};
++
++struct PlaceholderOption {
++  std::string_view text;
++  bool requires_following_word;
++};
++
++struct PlaceholderGroupSpec {
++  std::vector<std::string_view> forms;
++  std::vector<std::string_view> placeholders;
++  bool requires_following_word;
++};
++
++bool is_ascii_vowel(char c) { return c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'; }
++
++bool is_onset_consonant(char c) {
++  return c >= 'a' && c <= 'z' && !is_ascii_vowel(c) && c != 'y';
+ }
+ 
+-const std::unordered_set<std::string>& phrasal_verb_word_set() {
+-  static const auto result = make_word_set();
+-  return result;
++bool char_in_set(char c, std::string_view set) { return set.find(c) != std::string_view::npos; }
++
++// Matches ^y?(?:qu|[bcdfghjklmnpqrstvwxz])*$ deterministically in O(n) with zero allocations.
++bool matches_onset_prefix(std::string_view prefix) {
++  size_t i = 0;
++  if (i < prefix.size() && prefix[i] == 'y') {
++    ++i;
++  }
++  while (i < prefix.size()) {
++    if (i + 1 < prefix.size() && prefix[i] == 'q' && prefix[i + 1] == 'u') {
++      i += 2;
++    } else if (is_onset_consonant(prefix[i])) {
++      ++i;
++    } else {
++      return false;
++    }
++  }
++  return true;
+ }
+ 
+-std::vector<SuffixSpec> doubled_consonant_inflections(std::string_view consonants, std::string_view suffix,
+-                                                      uint32_t conditions_in, uint32_t conditions_out) {
+-  std::vector<SuffixSpec> result;
+-  for (char consonant : consonants) {
+-    result.push_back({.from = std::string{consonant} + consonant + std::string(suffix),
+-                      .to = std::string{consonant},
+-                      .conditions_in = conditions_in,
+-                      .conditions_out = conditions_out});
++bool stem_excluded_bare(std::string_view stem, std::string_view single_set, std::string_view double_set) {
++  const size_t n = stem.size();
++  if (n < 2) {
++    return false;
+   }
+-  return result;
++  if (char_in_set(stem[n - 1], single_set) && is_ascii_vowel(stem[n - 2])) {
++    if (matches_onset_prefix(stem.substr(0, n - 2))) {
++      return true;
++    }
++  }
++  if (n >= 3 && stem[n - 1] == stem[n - 2] && char_in_set(stem[n - 1], double_set) && is_ascii_vowel(stem[n - 3])) {
++    if (matches_onset_prefix(stem.substr(0, n - 3))) {
++      return true;
++    }
++  }
++  return false;
+ }
+ 
+-void append(std::vector<SuffixSpec>& target, std::vector<SuffixSpec> source) {
+-  target.insert(target.end(), std::make_move_iterator(source.begin()), std::make_move_iterator(source.end()));
++bool stem_excluded_silent_e(std::string_view stem, std::string_view single_set) {
++  const size_t n = stem.size();
++  if (n < 4 || stem[n - 1] != 'e') {
++    return false;
++  }
++  if (stem[n - 2] == stem[n - 3] && char_in_set(stem[n - 2], single_set) && is_ascii_vowel(stem[n - 4])) {
++    return matches_onset_prefix(stem.substr(0, n - 4));
++  }
++  return false;
+ }
+ 
+-bool is_js_word_char(char c) {
+-  const auto ch = static_cast<unsigned char>(c);
+-  return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
++bool stem_admitted(StemExcludeKind kind, std::string_view stem) {
++  switch (kind) {
++    case StemExcludeKind::None:
++      return true;
++    case StemExcludeKind::VerbBare:
++      return !stem_excluded_bare(stem, "bdgklmnprstz", "bdgkmnprt");
++    case StemExcludeKind::VerbSilentE:
++      return !stem_excluded_silent_e(stem, "bdgklmnprstz");
++    case StemExcludeKind::DegreeBare:
++      return !stem_excluded_bare(stem, "bdgmnt", "bdgmnt");
++    case StemExcludeKind::DegreeSilentE:
++      return !stem_excluded_silent_e(stem, "bdgmnt");
++    case StemExcludeKind::YAdjBare:
++      return !stem_excluded_bare(stem, "glmnprst", "gmnprt");
++    case StemExcludeKind::YAdjSilentE:
++      return !stem_excluded_silent_e(stem, "glmnprst");
++  }
++  return true;
+ }
+ 
+-bool is_js_word_boundary(std::string_view text, size_t offset) {
+-  const bool before = offset > 0 && is_js_word_char(text[offset - 1]);
+-  const bool after = offset < text.size() && is_js_word_char(text[offset]);
+-  return before != after;
++std::string ascii_lower(std::string_view s) {
++  std::string out(s);
++  for (char& c : out) {
++    if (c >= 'A' && c <= 'Z') {
++      c = static_cast<char>(c - 'A' + 'a');
++    }
++  }
++  return out;
+ }
+ 
+-bool starts_with_at(std::string_view text, size_t offset, std::string_view prefix) {
+-  return offset + prefix.size() <= text.size() && text.substr(offset, prefix.size()) == prefix;
++bool conditions_match(uint32_t current_conditions, uint32_t rule_conditions_in) {
++  return current_conditions == 0 || (current_conditions & rule_conditions_in) != 0;
+ }
+ 
+-template <typename Words>
+-bool has_word_prefix(std::string_view text, size_t offset, const Words& words) {
+-  return std::ranges::any_of(words, [&](std::string_view word) { return starts_with_at(text, offset, word); });
++bool starts_with(std::string_view text, std::string_view prefix) {
++  return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
+ }
+ 
+-bool has_phrasal_word_boundary_at(std::string_view text, size_t offset) {
+-  if (!is_js_word_boundary(text, offset)) {
++bool interposed_object_token_ok(std::string_view token) {
++  static constexpr std::string_view kBreaks[] = {
++      ",", ";", ":", "!", "?", "\"", "(", ")", "[", "]", "\xe2\x80\x9c", "\xe2\x80\x9d", "\xe2\x80\x93",
++      "\xe2\x80\x94", "\xe2\x80\xa6"};
++  if (token.empty() || token.back() == '.') {
+     return false;
+   }
+-
+-  return std::ranges::any_of(phrasal_verb_word_set(), [&](const std::string& word) {
+-    return starts_with_at(text, offset, word) && is_js_word_boundary(text, offset + word.size());
+-  });
+-}
+-
+-bool contains_phrasal_word_with_boundaries(std::string_view text, size_t begin, size_t end) {
+-  for (size_t offset = begin; offset < end; ++offset) {
+-    if (has_phrasal_word_boundary_at(text, offset)) {
++  for (std::string_view mark : kBreaks) {
++    if (token.find(mark) != std::string_view::npos) {
++      return false;
++    }
++  }
++  for (unsigned char c : token) {
++    if (std::isalnum(c) != 0 || c >= 0x80) {
+       return true;
+     }
+   }
+   return false;
+ }
+ 
+-std::optional<std::string> phrasal_verb_suffix_inflection(const std::string& text, std::string_view inflected,
+-                                                          std::string_view deinflected) {
+-  for (size_t offset = 0; offset + inflected.size() < text.size(); ++offset) {
+-    if (offset > 0 && !is_js_word_char(text[offset - 1])) {
+-      break;
+-    }
+-    if (!starts_with_at(text, offset, inflected)) {
+-      continue;
+-    }
+-
+-    const size_t space_offset = offset + inflected.size();
+-    if (space_offset >= text.size() || text[space_offset] != ' ') {
+-      continue;
+-    }
+-    if (!has_word_prefix(text, space_offset + 1, phrasal_verb_word_set())) {
+-      continue;
++bool traces_equal(const std::vector<TransformGroup>& a, const std::vector<TransformGroup>& b) {
++  if (a.size() != b.size()) {
++    return false;
++  }
++  for (size_t i = 0; i < a.size(); ++i) {
++    if (a[i].name != b[i].name) {
++      return false;
+     }
+-
+-    std::string result;
+-    result.reserve(text.size() - inflected.size() + deinflected.size());
+-    result.append(text, 0, offset);
+-    result.append(deinflected);
+-    result.append(text, space_offset, std::string::npos);
+-    return result;
+   }
+-
+-  return std::nullopt;
++  return true;
+ }
+ 
+-std::optional<std::string> phrasal_verb_interposed_object(const std::string& text) {
+-  size_t first_space = 0;
+-  while (first_space < text.size() && is_js_word_char(text[first_space])) {
+-    ++first_space;
+-  }
+-  if (first_space >= text.size() || text[first_space] != ' ' || first_space == 0) {
+-    return std::nullopt;
+-  }
++void add_deinflection_result(std::vector<DeinflectionResult>& results, const std::string& text, uint32_t conditions,
++                             const std::vector<TransformGroup>& trace) {
++  TraceCandidate candidate{
++      .deinflected = text, .preprocessor_steps = 0, .source = TraceSource::Algorithm, .trace = trace};
+ 
+-  for (size_t particle_space = first_space + 2; particle_space < text.size(); ++particle_space) {
+-    if (text[particle_space] != ' ') {
+-      continue;
+-    }
+-    if (!has_word_prefix(text, particle_space + 1, phrasal_verb_particles)) {
+-      continue;
+-    }
+-    if (contains_phrasal_word_with_boundaries(text, first_space + 1, particle_space)) {
+-      continue;
++  auto it = std::ranges::find_if(results, [&](const DeinflectionResult& result) {
++    return result.text == text && result.conditions == conditions;
++  });
++  if (it == results.end()) {
++    if (results.size() >= kMaxResults) {
++      return;
+     }
+-
+-    std::string result;
+-    result.reserve(text.size() - (particle_space - first_space));
+-    result.append(text, 0, first_space);
+-    result.push_back(' ');
+-    result.append(text, particle_space + 1, std::string::npos);
+-    return result;
++    DeinflectionResult result{.text = text, .conditions = conditions};
++    result.trace_candidates.push_back(std::move(candidate));
++    results.push_back(std::move(result));
++    return;
+   }
+ 
+-  return std::nullopt;
++  if (it->trace_candidates.size() >= kMaxTracesPerResult) {
++    return;
++  }
++  const bool duplicate = std::ranges::any_of(it->trace_candidates, [&](const TraceCandidate& existing) {
++    return traces_equal(existing.trace, candidate.trace);
++  });
++  if (!duplicate) {
++    it->trace_candidates.push_back(std::move(candidate));
++  }
+ }
+ 
+ class EnglishDeinflector final {
+  public:
+-  EnglishDeinflector() : engine_(TransformEngine::TraceOrder::Append) { init_transforms(); }
++  EnglishDeinflector() {
++    init_phrasal_tables();
++    init_placeholders();
++    init_transforms();
++  }
++
++  std::vector<DeinflectionResult> deinflect(const std::string& text) const {
++    struct WorkItem {
++      std::string text;
++      uint32_t conditions = 0;
++      std::vector<TransformGroup> trace;
++      int depth = 0;
++      bool placeholder_applied = false;
++    };
++
++    std::vector<DeinflectionResult> results;
++    if (text.empty()) {
++      add_deinflection_result(results, text, 0, {});
++      return results;
++    }
++
++    std::vector<WorkItem> queue;
++    queue.reserve(32);
++    queue.push_back({.text = text, .conditions = 0, .trace = {}, .depth = 0, .placeholder_applied = false});
++
++    std::unordered_set<std::string> visited_states;
++    visited_states.reserve(64);
++
++    auto make_state_key = [](const std::string& t, uint32_t cond, bool placeholder_applied) {
++      std::string key;
++      key.reserve(t.size() + 16);
++      key.append(t);
++      key.push_back('\x1f');
++      key.append(std::to_string(cond));
++      key.push_back(placeholder_applied ? '1' : '0');
++      return key;
++    };
++    visited_states.insert(make_state_key(text, 0, false));
++
++    auto enqueue = [&](std::string next_text, uint32_t next_conditions, const std::vector<TransformGroup>& base_trace,
++                       int group_id, int next_depth, bool next_placeholder_applied) {
++      if (next_text.empty() || next_depth > kMaxRecursionDepth) {
++        return;
++      }
++      auto next_trace = base_trace;
++      next_trace.push_back(groups_[static_cast<size_t>(group_id)]);
++      add_deinflection_result(results, next_text, next_conditions, next_trace);
++
++      if (queue.size() >= kMaxWorkItems) {
++        return;
++      }
++      auto key = make_state_key(next_text, next_conditions, next_placeholder_applied);
++      if (visited_states.insert(std::move(key)).second) {
++        queue.push_back({.text = std::move(next_text),
++                         .conditions = next_conditions,
++                         .trace = std::move(next_trace),
++                         .depth = next_depth,
++                         .placeholder_applied = next_placeholder_applied});
++      }
++    };
++
++    add_deinflection_result(results, text, 0, {});
++
++    for (size_t qi = 0; qi < queue.size(); ++qi) {
++      // Copy lightweight metadata and text before potential queue reallocation.
++      const std::string current_text = queue[qi].text;
++      const uint32_t current_conditions = queue[qi].conditions;
++      const std::vector<TransformGroup> current_trace = queue[qi].trace;
++      const int current_depth = queue[qi].depth;
++      const bool current_placeholder_applied = queue[qi].placeholder_applied;
++
++      if (current_text.size() <= 1 || current_depth >= kMaxRecursionDepth) {
++        continue;
++      }
++
++      const int next_depth = current_depth + 1;
++
++      // 1. Suffix and wholeWord rules on full text (longest suffix first).
++      const std::string_view last_word = [&]() -> std::string_view {
++        const std::string_view sv(current_text);
++        const size_t sp = sv.rfind(' ');
++        return sp == std::string_view::npos ? sv : sv.substr(sp + 1);
++      }();
++
++      const size_t max_len = std::min(max_suffix_bytes_, current_text.size());
++      for (size_t len = max_len; len > 0; --len) {
++        const size_t split = current_text.size() - len;
++        const std::string suffix = current_text.substr(split);
++        const auto it = suffix_rules_.find(suffix);
++        if (it == suffix_rules_.end()) {
++          continue;
++        }
++        const std::string_view prefix(current_text.data(), split);
++        for (const auto& rule : it->second) {
++          if (rule.is_whole_word && !prefix.empty()) {
++            continue;
++          }
++          if (!conditions_match(current_conditions, rule.conditions_in)) {
++            continue;
++          }
++          if (blocked_by_irregular(last_word, rule)) {
++            continue;
++          }
++          std::string transformed;
++          transformed.reserve(prefix.size() + rule.to.size());
++          transformed.append(prefix);
++          transformed.append(rule.to);
++          if (transformed == current_text || !stem_admitted(rule.stem_exclude, transformed)) {
++            continue;
++          }
++          enqueue(std::move(transformed), rule.conditions_out, current_trace, rule.group_id, next_depth,
++                  current_placeholder_applied);
++        }
++      }
++
++      // 2. Prefix rules.
++      for (const auto& rule : prefix_rules_) {
++        if (current_text.size() <= rule.from.size() || !starts_with(current_text, rule.from)) {
++          continue;
++        }
++        if (!conditions_match(current_conditions, rule.conditions_in)) {
++          continue;
++        }
++        std::string transformed;
++        transformed.reserve(rule.to.size() + current_text.size() - rule.from.size());
++        transformed.append(rule.to);
++        transformed.append(current_text, rule.from.size(), std::string::npos);
++        if (transformed == current_text) {
++          continue;
++        }
++        const uint32_t next_conditions =
++            current_conditions == 0 ? rule.conditions_out : (rule.conditions_out & current_conditions);
++        if (current_conditions != 0 && next_conditions == 0) {
++          continue;
++        }
++        enqueue(std::move(transformed), next_conditions, current_trace, rule.group_id, next_depth,
++                current_placeholder_applied);
++      }
++
++      // 3. Multi-word rules: head-word inflection (verb head + noun head), interposed object, placeholders.
++      const size_t first_sp = current_text.find(' ');
++      if (first_sp == std::string::npos || first_sp == 0 || first_sp + 1 >= current_text.size()) {
++        continue;
++      }
++      const std::string_view head(current_text.data(), first_sp);
++      const std::string_view tail(current_text.data() + first_sp + 1, current_text.size() - first_sp - 1);
++      const size_t next_sp = tail.find(' ');
++      const std::string_view next_word = next_sp == std::string_view::npos ? tail : tail.substr(0, next_sp);
++      if (next_word.empty()) {
++        continue;
++      }
++
++      // 3a. Head-word verb/noun inflection (phrasal verbs, multi-word verb phrases, plural noun heads).
++      const size_t head_max_len = std::min(max_suffix_bytes_, head.size());
++      for (size_t len = head_max_len; len > 0; --len) {
++        const size_t split = head.size() - len;
++        const std::string suffix(head.substr(split));
++        const auto it = suffix_rules_.find(suffix);
++        if (it == suffix_rules_.end()) {
++          continue;
++        }
++        const std::string_view head_prefix = head.substr(0, split);
++        for (const auto& rule : it->second) {
++          if (!rule.phrasal_verb && !rule.phrase_head) {
++            continue;
++          }
++          if (rule.is_whole_word && !head_prefix.empty()) {
++            continue;
++          }
++          const bool head_untouched = (current_conditions & V_PHR_BASE) == 0;
++          const bool tail_reduced_alike = (current_conditions & rule.conditions_out) != 0;
++          if (!conditions_match(current_conditions, rule.conditions_in) &&
++              !(rule.phrasal_verb && head_untouched && tail_reduced_alike)) {
++            continue;
++          }
++          if (blocked_by_irregular(head, rule)) {
++            continue;
++          }
++          std::string transformed_head;
++          transformed_head.reserve(head_prefix.size() + rule.to.size());
++          transformed_head.append(head_prefix);
++          transformed_head.append(rule.to);
++          if (transformed_head.empty() || transformed_head == head ||
++              !stem_admitted(rule.stem_exclude, transformed_head)) {
++            continue;
++          }
++          std::string transformed;
++          transformed.reserve(transformed_head.size() + 1 + tail.size());
++          transformed.append(transformed_head);
++          transformed.push_back(' ');
++          transformed.append(tail);
++          const uint32_t out_cond = rule.phrasal_verb ? V_PHR_BASE : rule.conditions_out;
++          enqueue(std::move(transformed), out_cond, current_trace, rule.group_id, next_depth,
++                  current_placeholder_applied);
++        }
++      }
++
++      // 3b. Interposed object removal ("picked it up" -> "picked up" -> "pick up").
++      const bool next_is_phrasal_word = phrasal_words_.contains(std::string(next_word));
++      if (conditions_match(current_conditions, 0) && !next_is_phrasal_word &&
++          !interposed_head_exclude_.contains(ascii_lower(head))) {
++        size_t pos = 0;
++        size_t particle_start = std::string::npos;
++        size_t object_words = 0;
++        while (pos < tail.size()) {
++          size_t end = tail.find(' ', pos);
++          if (end == std::string::npos) {
++            end = tail.size();
++          }
++          const std::string token(tail.substr(pos, end - pos));
++          if (phrasal_words_.contains(token)) {
++            if (phrasal_particles_.contains(token)) {
++              particle_start = pos;
++            }
++            break;
++          }
++          if (!interposed_object_token_ok(token) || interposed_object_exclude_.contains(ascii_lower(token)) ||
++              ++object_words > kInterposedMaxWords) {
++            break;
++          }
++          if (end == tail.size()) {
++            break;
++          }
++          pos = end + 1;
++        }
++        if (particle_start != std::string::npos && particle_start > 0) {
++          std::string transformed;
++          transformed.reserve(head.size() + 1 + (tail.size() - particle_start));
++          transformed.append(head);
++          transformed.push_back(' ');
++          transformed.append(tail.substr(particle_start));
++          enqueue(std::move(transformed), V_PHR_INFL, current_trace, interposed_group_id_, next_depth,
++                  current_placeholder_applied);
++        }
++      }
++
++      // 3c. Idiom pronoun-to-placeholder replacement ("cover his tracks" -> "cover one's tracks").
++      if (!current_placeholder_applied && conditions_match(current_conditions, 0)) {
++        std::vector<std::string_view> tokens;
++        for (size_t pos = 0; pos <= current_text.size();) {
++          size_t end = current_text.find(' ', pos);
++          if (end == std::string::npos) {
++            end = current_text.size();
++          }
++          tokens.push_back(std::string_view(current_text.data() + pos, end - pos));
++          if (end == current_text.size()) {
++            break;
++          }
++          pos = end + 1;
++        }
++        if (tokens.size() >= 2) {
++          std::vector<size_t> slots;
++          for (size_t i = 1; i < tokens.size() && slots.size() < kMaxPlaceholderSlots; ++i) {
++            if (placeholder_forms_.contains(std::string(tokens[i]))) {
++              slots.push_back(i);
++            }
++          }
++          if (!slots.empty()) {
++            std::vector<std::vector<std::string_view>> choices;
++            choices.reserve(slots.size());
++            bool any_choice = false;
++            for (size_t slot : slots) {
++              const bool is_last = slot + 1 == tokens.size();
++              auto& list = choices.emplace_back();
++              for (const auto& option : placeholder_forms_.at(std::string(tokens[slot]))) {
++                if (is_last && option.requires_following_word) {
++                  continue;
++                }
++                if (option.text == tokens[slot]) {
++                  continue;
++                }
++                list.push_back(option.text);
++              }
++              if (!list.empty()) {
++                any_choice = true;
++              }
++            }
++            if (any_choice) {
++              std::vector<size_t> pick(slots.size(), 0);
++              while (true) {
++                size_t k = 0;
++                while (k < pick.size() && ++pick[k] > choices[k].size()) {
++                  pick[k++] = 0;
++                }
++                if (k == pick.size()) {
++                  break;
++                }
++                std::vector<std::string_view> out_tokens = tokens;
++                for (size_t j = 0; j < slots.size(); ++j) {
++                  if (pick[j] != 0) {
++                    out_tokens[slots[j]] = choices[j][pick[j] - 1];
++                  }
++                }
++                std::string transformed;
++                transformed.reserve(current_text.size() + 24);
++                transformed.append(out_tokens[0]);
++                for (size_t j = 1; j < out_tokens.size(); ++j) {
++                  transformed.push_back(' ');
++                  transformed.append(out_tokens[j]);
++                }
++                enqueue(std::move(transformed), current_conditions, current_trace, placeholder_group_id_, next_depth,
++                        true);
++                if (queue.size() >= kMaxWorkItems) {
++                  break;
++                }
++              }
++            }
++          }
++        }
++      }
++    }
+ 
+-  std::vector<DeinflectionResult> deinflect(const std::string& text) const { return engine_.deinflect(text); }
++    return results;
++  }
+ 
+  private:
+   int add_group(std::string name, std::string description) {
+-    return engine_.add_group({.name = std::move(name), .description = std::move(description)});
++    const int id = static_cast<int>(groups_.size());
++    groups_.push_back({.name = std::move(name), .description = std::move(description)});
++    return id;
++  }
++
++  void add_suffix_rule(std::string_view from, std::string_view to, uint32_t conditions_in, uint32_t conditions_out,
++                       int group_id, bool phrasal_verb = false, bool phrase_head = false,
++                       StemExcludeKind stem_exclude = StemExcludeKind::None) {
++    max_suffix_bytes_ = std::max(max_suffix_bytes_, from.size());
++    std::string key(from);
++    suffix_rules_[key].push_back({.from = key,
++                                  .to = std::string(to),
++                                  .conditions_in = conditions_in,
++                                  .conditions_out = conditions_out,
++                                  .group_id = group_id,
++                                  .is_whole_word = false,
++                                  .phrasal_verb = phrasal_verb,
++                                  .phrase_head = phrase_head,
++                                  .stem_exclude = stem_exclude});
+   }
+ 
+-  void add_suffix_rules(int group_id, const std::vector<SuffixSpec>& rules) {
+-    for (const auto& rule : rules) {
+-      engine_.add_suffix_rule(rule.from, rule.to, rule.conditions_in, rule.conditions_out, group_id);
++  void add_whole_word_rule(std::string_view from, std::string_view to, uint32_t conditions_in, uint32_t conditions_out,
++                           int group_id, bool phrasal_verb = false, bool phrase_head = false,
++                           bool blocks_regular = false) {
++    std::string key(from);
++    if (blocks_regular) {
++      irregular_block_masks_[key] |= conditions_in;
+     }
++    max_suffix_bytes_ = std::max(max_suffix_bytes_, key.size());
++    suffix_rules_[key].push_back({.from = key,
++                                  .to = std::string(to),
++                                  .conditions_in = conditions_in,
++                                  .conditions_out = conditions_out,
++                                  .group_id = group_id,
++                                  .is_whole_word = true,
++                                  .phrasal_verb = phrasal_verb,
++                                  .phrase_head = phrase_head,
++                                  .stem_exclude = StemExcludeKind::None});
+   }
+ 
+-  void add_phrasal_verb_rules(int group_id, const std::vector<SuffixSpec>& rules) {
+-    for (const auto& rule : rules) {
+-      engine_.add_custom_rule([from = rule.from, to = rule.to](
+-                                  const std::string& text) { return phrasal_verb_suffix_inflection(text, from, to); },
+-                              V, V_PHR, group_id);
++  void add_prefix_rule(std::string from, std::string to, uint32_t conditions_in, uint32_t conditions_out,
++                       int group_id) {
++    prefix_rules_.push_back({.from = std::move(from),
++                             .to = std::move(to),
++                             .conditions_in = conditions_in,
++                             .conditions_out = conditions_out,
++                             .group_id = group_id});
++  }
++
++  void add_doubled_consonant_rules(std::string_view consonants, std::string_view suffix, uint32_t conditions_in,
++                                   uint32_t conditions_out, int group_id, bool phrasal_verb = false) {
++    for (char c : consonants) {
++      add_suffix_rule(std::string{c, c} + std::string(suffix), std::string{c}, conditions_in, conditions_out, group_id,
++                      phrasal_verb);
+     }
+   }
+ 
+-  void init_transforms() {
+-    const std::vector<SuffixSpec> plural_rules = {
+-        {.from = "s", .to = "", .conditions_in = NP, .conditions_out = NS},
+-        {.from = "es", .to = "", .conditions_in = NP, .conditions_out = NS},
+-        {.from = "ies", .to = "y", .conditions_in = NP, .conditions_out = NS},
+-        {.from = "ves", .to = "fe", .conditions_in = NP, .conditions_out = NS},
+-        {.from = "ves", .to = "f", .conditions_in = NP, .conditions_out = NS},
+-    };
+-    add_suffix_rules(add_group("plural", "Plural form of a noun"), plural_rules);
++  bool blocked_by_irregular(std::string_view word, const SuffixRule& rule) const {
++    if (rule.is_whole_word || irregular_block_masks_.empty()) {
++      return false;
++    }
++    const auto it = irregular_block_masks_.find(std::string(word));
++    return it != irregular_block_masks_.end() && (it->second & rule.conditions_in) != 0;
++  }
+ 
+-    const std::vector<SuffixSpec> possessive_rules = {
+-        {.from = "'s", .to = "", .conditions_in = N, .conditions_out = N},
+-        {.from = "s'", .to = "s", .conditions_in = N, .conditions_out = N},
+-    };
+-    add_suffix_rules(add_group("possessive", "Possessive form of a noun"), possessive_rules);
+-
+-    std::vector<SuffixSpec> past_rules = {
+-        {.from = "ed", .to = "", .conditions_in = V, .conditions_out = V},
+-        {.from = "ed", .to = "e", .conditions_in = V, .conditions_out = V},
+-        {.from = "ied", .to = "y", .conditions_in = V, .conditions_out = V},
+-        {.from = "cked", .to = "c", .conditions_in = V, .conditions_out = V},
+-        {.from = "laid", .to = "lay", .conditions_in = V, .conditions_out = V},
+-        {.from = "paid", .to = "pay", .conditions_in = V, .conditions_out = V},
+-        {.from = "said", .to = "say", .conditions_in = V, .conditions_out = V},
+-    };
+-    append(past_rules, doubled_consonant_inflections("bdgklmnprstz", "ed", V, V));
+-    int id = add_group("past", "Simple past tense of a verb");
+-    add_suffix_rules(id, past_rules);
+-    add_phrasal_verb_rules(id, past_rules);
+-
+-    std::vector<SuffixSpec> ing_rules = {
+-        {.from = "ing", .to = "", .conditions_in = V, .conditions_out = V},
+-        {.from = "ing", .to = "e", .conditions_in = V, .conditions_out = V},
+-        {.from = "ying", .to = "ie", .conditions_in = V, .conditions_out = V},
+-        {.from = "cking", .to = "c", .conditions_in = V, .conditions_out = V},
+-    };
+-    append(ing_rules, doubled_consonant_inflections("bdgklmnprstz", "ing", V, V));
+-    id = add_group("ing", "Present participle of a verb");
+-    add_suffix_rules(id, ing_rules);
+-    add_phrasal_verb_rules(id, ing_rules);
++  void init_phrasal_tables() {
++    static constexpr std::string_view kParticles[] = {
++        "aboard",   "about",     "above",     "across",  "ahead",    "alongside",  "apart",    "around",  "aside",
++        "astray",   "away",      "back",      "before",  "behind",   "below",      "beneath",  "besides", "between",
++        "beyond",   "by",        "close",     "down",    "east",     "west",       "north",    "south",   "eastward",
++        "westward", "northward", "southward", "forward", "backward", "backwards",  "forwards", "home",    "in",
++        "inside",   "instead",   "near",      "off",     "on",       "opposite",   "out",      "outside", "over",
++        "overhead", "past",      "round",     "since",   "through",  "throughout", "together", "under",   "underneath",
++        "up",       "within",    "without"};
++    static constexpr std::string_view kPrepositions[] = {
++        "aback",  "about",    "above",  "across",  "after", "against", "ahead",   "along",  "among", "apart",
++        "around", "as",       "aside",  "at",      "away",  "back",    "before",  "behind", "below", "between",
++        "beyond", "by",       "down",   "even",    "for",   "forth",   "forward", "from",   "in",    "into",
++        "of",     "off",      "on",     "onto",    "open",  "out",     "over",    "past",   "round", "through",
++        "to",     "together", "toward", "towards", "under", "up",      "upon",    "way",    "with",  "without"};
++    static constexpr std::string_view kHeadExclude[] = {
++        "am",    "is",    "are",     "was",   "were",  "be",      "been",  "being", "has",   "have",  "had",   "having",
++        "will",  "would", "shall",   "should","can",   "could",   "may",   "might", "must",  "ought", "the",   "a",
++        "an",    "this",  "that",    "these", "those", "my",      "your",  "his",   "her",   "its",   "our",   "their",
++        "i",     "you",   "he",      "she",   "it",    "we",      "they",  "me",    "him",   "us",    "them",  "and",
++        "or",    "but",   "nor",     "so",    "yet",   "if",      "when",  "while", "because","although","though","than",
++        "as",    "which", "who",     "whom",  "whose", "where",   "what",  "there", "here",  "not",   "very",  "too",
++        "also",  "just",  "only",    "even"};
++    static constexpr std::string_view kObjectExclude[] = {
++        "am",   "is",     "are",   "was",   "were",    "be",      "been",   "being", "has",   "have",  "had",
++        "will", "would",  "shall", "should","can",     "could",   "may",    "might", "must",  "and",   "or",
++        "but",  "nor",    "yet",   "if",    "when",    "while",   "because","although","though","than","which",
++        "who",  "whom",   "whose", "where", "i",       "he",      "she",    "we",    "they",  "not"};
++
++    for (std::string_view w : kParticles) {
++      phrasal_particles_.emplace(w);
++      phrasal_words_.emplace(w);
++    }
++    for (std::string_view w : kPrepositions) {
++      phrasal_words_.emplace(w);
++    }
++    for (std::string_view w : kHeadExclude) {
++      interposed_head_exclude_.emplace(w);
++    }
++    for (std::string_view w : kObjectExclude) {
++      interposed_object_exclude_.emplace(w);
++    }
++  }
+ 
+-    const std::vector<SuffixSpec> third_person_rules = {
+-        {.from = "s", .to = "", .conditions_in = V, .conditions_out = V},
+-        {.from = "es", .to = "", .conditions_in = V, .conditions_out = V},
+-        {.from = "ies", .to = "y", .conditions_in = V, .conditions_out = V},
++  void init_placeholders() {
++    const std::vector<PlaceholderGroupSpec> specs = {
++        {.forms = {"my", "your", "his", "her", "its", "our", "their"},
++         .placeholders = {"your", "one's", "somebody's", "someone's"},
++         .requires_following_word = true},
++        {.forms = {"me", "you", "him", "her", "us", "them"},
++         .placeholders = {"somebody", "someone"},
++         .requires_following_word = false},
++        {.forms = {"it", "them"}, .placeholders = {"something"}, .requires_following_word = false},
++        {.forms = {"myself", "yourself", "himself", "herself", "itself", "ourselves", "yourselves", "themselves"},
++         .placeholders = {"yourself", "oneself"},
++         .requires_following_word = false},
+     };
+-    id = add_group("3rd pers. sing. pres", "Third person singular present tense of a verb");
+-    add_suffix_rules(id, third_person_rules);
+-    add_phrasal_verb_rules(id, third_person_rules);
+-
+-    id = add_group("interposed object", "Phrasal verb with interposed object");
+-    engine_.add_custom_rule(phrasal_verb_interposed_object, 0, V_PHR, id);
++    for (const auto& group : specs) {
++      for (std::string_view form : group.forms) {
++        auto& list = placeholder_forms_[std::string(form)];
++        for (std::string_view ph : group.placeholders) {
++          const bool seen = std::ranges::any_of(list, [&](const PlaceholderOption& opt) { return opt.text == ph; });
++          if (!seen) {
++            list.push_back({.text = ph, .requires_following_word = group.requires_following_word});
++          }
++        }
++      }
++    }
++  }
+ 
+-    add_suffix_rules(add_group("archaic", "Archaic form of a word"),
+-                     {{.from = "'d", .to = "ed", .conditions_in = V, .conditions_out = V}});
++  void init_transforms() {
++    // plural (also applies to head noun of multi-word phrases: "birds of prey" -> "bird of prey")
++    int id = add_group("plural", "Plural form of a noun");
++    add_suffix_rule("s", "", NP, NS, id, false, true);
++    add_suffix_rule("es", "", NP, NS, id, false, true);
++    add_suffix_rule("ies", "y", NP, NS, id, false, true);
++    add_suffix_rule("ves", "fe", NP, NS, id, false, true);
++    add_suffix_rule("ves", "f", NP, NS, id, false, true);
++
++    // possessive
++    id = add_group("possessive", "Possessive form of a noun");
++    add_suffix_rule("'s", "", N, N, id);
++    add_suffix_rule("s'", "s", N, N, id);
++
++    // past
++    constexpr uint32_t kVerbInflIn = V_INFL | V_PHR_INFL;
++    id = add_group("past", "Simple past tense of a verb");
++    add_suffix_rule("ed", "", kVerbInflIn, V_BASE, id, true, false, StemExcludeKind::VerbBare);
++    add_suffix_rule("ed", "e", kVerbInflIn, V_BASE, id, true, false, StemExcludeKind::VerbSilentE);
++    add_suffix_rule("ied", "y", kVerbInflIn, V_BASE, id, true);
++    add_suffix_rule("cked", "c", kVerbInflIn, V_BASE, id, true);
++    add_doubled_consonant_rules("bdgklmnprstz", "ed", kVerbInflIn, V_BASE, id, true);
++    add_suffix_rule("laid", "lay", kVerbInflIn, V_BASE, id, true);
++    add_suffix_rule("paid", "pay", kVerbInflIn, V_BASE, id, true);
++    add_suffix_rule("said", "say", kVerbInflIn, V_BASE, id, true);
++    for (const auto& rule : language::en::data::kPastDoubledExceptions) {
++      add_whole_word_rule(std::string(rule.from), std::string(rule.to), rule.conditions_in, rule.conditions_out, id,
++                          true);
++    }
+ 
+-    add_suffix_rules(add_group("adverb", "Adverb form of an adjective"),
+-                     {{.from = "ly", .to = "", .conditions_in = ADV, .conditions_out = ADJ},
+-                      {.from = "ily", .to = "y", .conditions_in = ADV, .conditions_out = ADJ},
+-                      {.from = "ly", .to = "le", .conditions_in = ADV, .conditions_out = ADJ}});
++    // ing
++    id = add_group("ing", "Present participle of a verb");
++    add_suffix_rule("ing", "", kVerbInflIn, V_BASE, id, true, false, StemExcludeKind::VerbBare);
++    add_suffix_rule("ing", "e", kVerbInflIn, V_BASE, id, true, false, StemExcludeKind::VerbSilentE);
++    add_suffix_rule("ying", "ie", kVerbInflIn, V_BASE, id, true);
++    add_suffix_rule("cking", "c", kVerbInflIn, V_BASE, id, true);
++    add_doubled_consonant_rules("bdgklmnprstz", "ing", kVerbInflIn, V_BASE, id, true);
++    for (const auto& rule : language::en::data::kIngDoubledExceptions) {
++      add_whole_word_rule(std::string(rule.from), std::string(rule.to), rule.conditions_in, rule.conditions_out, id,
++                          true);
++    }
+ 
+-    std::vector<SuffixSpec> comparative_rules = {
+-        {.from = "er", .to = "", .conditions_in = ADJ, .conditions_out = ADJ},
+-        {.from = "er", .to = "e", .conditions_in = ADJ, .conditions_out = ADJ},
+-        {.from = "ier", .to = "y", .conditions_in = ADJ, .conditions_out = ADJ},
+-    };
+-    append(comparative_rules, doubled_consonant_inflections("bdgmnt", "er", ADJ, ADJ));
+-    add_suffix_rules(add_group("comparative", "Comparative form of an adjective"), comparative_rules);
++    // 3rd pers. sing. pres
++    id = add_group("3rd pers. sing. pres", "Third person singular present tense of a verb");
++    add_suffix_rule("s", "", kVerbInflIn, V_BASE, id, true);
++    add_suffix_rule("es", "", kVerbInflIn, V_BASE, id, true);
++    add_suffix_rule("ies", "y", kVerbInflIn, V_BASE, id, true);
++
++    // interposed object & pronoun placeholder group IDs
++    interposed_group_id_ = add_group("interposed object", "Phrasal verb with interposed object");
++    placeholder_group_id_ = add_group("pronoun placeholder", "Pronoun standing in for a placeholder in a set phrase");
++
++    // archaic
++    id = add_group("archaic", "Archaic form of a word");
++    add_suffix_rule("'d", "ed", V, V, id);
++
++    // adverb
++    id = add_group("adverb", "Adverb form of an adjective");
++    add_suffix_rule("ly", "", ADV, ADJ_BASE, id);
++    add_suffix_rule("ily", "y", ADV, ADJ_BASE, id);
++    add_suffix_rule("ly", "le", ADV, ADJ_BASE, id);
++
++    // comparative
++    id = add_group("comparative", "Comparative form of an adjective");
++    add_suffix_rule("er", "", ADJ_INFL, ADJ_BASE, id, false, false, StemExcludeKind::DegreeBare);
++    add_suffix_rule("er", "e", ADJ_INFL, ADJ_BASE, id, false, false, StemExcludeKind::DegreeSilentE);
++    add_suffix_rule("ier", "y", ADJ_INFL, ADJ_BASE, id);
++    add_doubled_consonant_rules("bdgmnt", "er", ADJ_INFL, ADJ_BASE, id);
++    for (const auto& rule : language::en::data::kComparativeDoubledExceptions) {
++      add_whole_word_rule(std::string(rule.from), std::string(rule.to), rule.conditions_in, rule.conditions_out, id);
++    }
+ 
+-    std::vector<SuffixSpec> superlative_rules = {
+-        {.from = "est", .to = "", .conditions_in = ADJ, .conditions_out = ADJ},
+-        {.from = "est", .to = "e", .conditions_in = ADJ, .conditions_out = ADJ},
+-        {.from = "iest", .to = "y", .conditions_in = ADJ, .conditions_out = ADJ},
+-    };
+-    append(superlative_rules, doubled_consonant_inflections("bdgmnt", "est", ADJ, ADJ));
+-    add_suffix_rules(add_group("superlative", "Superlative form of an adjective"), superlative_rules);
++    // superlative
++    id = add_group("superlative", "Superlative form of an adjective");
++    add_suffix_rule("est", "", ADJ_INFL, ADJ_BASE, id, false, false, StemExcludeKind::DegreeBare);
++    add_suffix_rule("est", "e", ADJ_INFL, ADJ_BASE, id, false, false, StemExcludeKind::DegreeSilentE);
++    add_suffix_rule("iest", "y", ADJ_INFL, ADJ_BASE, id);
++    add_doubled_consonant_rules("bdgmnt", "est", ADJ_INFL, ADJ_BASE, id);
++    for (const auto& rule : language::en::data::kSuperlativeDoubledExceptions) {
++      add_whole_word_rule(std::string(rule.from), std::string(rule.to), rule.conditions_in, rule.conditions_out, id);
++    }
+ 
+-    add_suffix_rules(add_group("dropped g", "Dropped g in -ing form of a verb"),
+-                     {{.from = "in'", .to = "ing", .conditions_in = V, .conditions_out = V}});
++    // dropped g
++    id = add_group("dropped g", "Dropped g in -ing form of a verb");
++    add_suffix_rule("in'", "ing", V, V, id);
+ 
+-    std::vector<SuffixSpec> y_rules = {
+-        {.from = "y", .to = "", .conditions_in = ADJ, .conditions_out = N | V},
+-        {.from = "y", .to = "e", .conditions_in = ADJ, .conditions_out = N | V},
+-    };
+-    append(y_rules, doubled_consonant_inflections("glmnprst", "y", 0, N | V));
+-    add_suffix_rules(add_group("-y", "Adjective formed from a verb or noun"), y_rules);
++    // -y
++    id = add_group("-y", "Adjective formed from a verb or noun");
++    add_suffix_rule("y", "", ADJ, N | V, id, false, false, StemExcludeKind::YAdjBare);
++    add_suffix_rule("y", "e", ADJ, N | V, id, false, false, StemExcludeKind::YAdjSilentE);
++    add_doubled_consonant_rules("glmnprst", "y", 0, N | V, id);
+ 
++    // prefixes
+     id = add_group("un-", "Negative form of an adjective, adverb, or verb");
+-    engine_.add_prefix_rule("un", "", ADJ | ADV | V, ADJ | ADV | V, id);
++    add_prefix_rule("un", "", ADJ | ADV | V, ADJ | ADV | V, id);
+ 
+     id = add_group("going-to future", "Going-to future tense of a verb");
+-    engine_.add_prefix_rule("going to ", "", V, V, id);
++    add_prefix_rule("going to ", "", V, V, id);
+ 
+     id = add_group("will future", "Will-future tense of a verb");
+-    engine_.add_prefix_rule("will ", "", V, V, id);
++    add_prefix_rule("will ", "", V, V, id);
+ 
+     id = add_group("imperative negative", "Negative imperative form of a verb");
+-    engine_.add_prefix_rule("don't ", "", V, V, id);
+-    engine_.add_prefix_rule("do not ", "", V, V, id);
+-
+-    std::vector<SuffixSpec> able_rules = {
+-        {.from = "able", .to = "", .conditions_in = ADJ, .conditions_out = V},
+-        {.from = "able", .to = "e", .conditions_in = ADJ, .conditions_out = V},
+-        {.from = "iable", .to = "y", .conditions_in = ADJ, .conditions_out = V},
+-    };
+-    append(able_rules, doubled_consonant_inflections("bdgklmnprstz", "able", ADJ, V));
+-    add_suffix_rules(add_group("-able", "Adjective formed from a verb"), able_rules);
++    add_prefix_rule("don't ", "", V, V, id);
++    add_prefix_rule("do not ", "", V, V, id);
++
++    // -able
++    id = add_group("-able", "Adjective formed from a verb");
++    add_suffix_rule("able", "", ADJ, V_BASE, id, false, false, StemExcludeKind::VerbBare);
++    add_suffix_rule("able", "e", ADJ, V_BASE, id, false, false, StemExcludeKind::VerbSilentE);
++    add_suffix_rule("iable", "y", ADJ, V_BASE, id);
++    add_doubled_consonant_rules("bdgklmnprstz", "able", ADJ, V_BASE, id);
++
++    // Irregular groups from Fushi en_irregular.json
++    for (const auto& group : language::en::data::kIrregularGroups) {
++      id = add_group(std::string(group.name), std::string(group.description));
++      for (size_t i = 0; i < group.rule_count; ++i) {
++        const auto& rule = group.rules[i];
++        if (rule.is_whole_word) {
++          add_whole_word_rule(std::string(rule.from), std::string(rule.to), rule.conditions_in, rule.conditions_out, id,
++                              group.phrasal_verb, group.phrase_head, group.blocks_regular);
++        } else {
++          add_suffix_rule(std::string(rule.from), std::string(rule.to), rule.conditions_in, rule.conditions_out, id,
++                          group.phrasal_verb, group.phrase_head);
++        }
++      }
++    }
+   }
+ 
+-  TransformEngine engine_;
++  std::vector<TransformGroup> groups_;
++  std::unordered_map<std::string, std::vector<SuffixRule>> suffix_rules_;
++  std::vector<PrefixRule> prefix_rules_;
++  std::unordered_map<std::string, uint32_t> irregular_block_masks_;
++  std::unordered_set<std::string> phrasal_particles_;
++  std::unordered_set<std::string> phrasal_words_;
++  std::unordered_set<std::string> interposed_head_exclude_;
++  std::unordered_set<std::string> interposed_object_exclude_;
++  std::unordered_map<std::string, std::vector<PlaceholderOption>> placeholder_forms_;
++  size_t max_suffix_bytes_ = 0;
++  int interposed_group_id_ = -1;
++  int placeholder_group_id_ = -1;
+ };
+ 
+-}
++}  // namespace
+ 
+ namespace language::en {
+ 
+@@ -317,4 +841,4 @@ std::vector<DeinflectionResult> deinflect(const std::string& text) {
+   return deinflector.deinflect(text);
+ }
+ 
+-}
++}  // namespace language::en
+diff --git a/src/language/en/irregular_data.hpp b/src/language/en/irregular_data.hpp
+new file mode 100644
+index 0000000..dbd9a31
+--- /dev/null
++++ b/src/language/en/irregular_data.hpp
+@@ -0,0 +1,505 @@
++#pragma once
++
++// Generated from Fushi (GPLv3) assets/transforms/en_irregular.json.
++// Original copyright: Fushi Authors (https://github.com/hajisensai/Fushi).
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <string_view>
++
++#include "conditions.hpp"
++
++namespace language::en::data {
++
++struct IrregularRule {
++  std::string_view from;
++  std::string_view to;
++  uint32_t conditions_in;
++  uint32_t conditions_out;
++  bool is_whole_word;
++};
++
++struct IrregularGroupSpec {
++  std::string_view name;
++  std::string_view description;
++  bool phrasal_verb;
++  bool phrase_head;
++  bool blocks_regular;
++  const IrregularRule* rules;
++  std::size_t rule_count;
++};
++
++inline constexpr std::array<IrregularRule, 95> kIrregularPast = {{
++    {"arose", "arise", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"ate", "eat", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"awoke", "awake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"bade", "bid", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"became", "become", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"befell", "befall", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"began", "begin", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"begot", "beget", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"bit", "bite", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"blew", "blow", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"bore", "bear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"broke", "break", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"came", "come", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"chose", "choose", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"could", "can", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"did", "do", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"dove", "dive", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"drank", "drink", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"drew", "draw", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"drove", "drive", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"fell", "fall", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"flew", "fly", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forbade", "forbid", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forbore", "forbear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"foresaw", "foresee", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forgave", "forgive", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forgot", "forget", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forsook", "forsake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forswore", "forswear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forwent", "forgo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"froze", "freeze", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"gave", "give", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"got", "get", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"grew", "grow", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"hid", "hide", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"knew", "know", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"lay", "lie", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"might", "may", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"misgave", "misgive", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"mistook", "mistake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"outdid", "outdo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"outgrew", "outgrow", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overate", "overeat", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overcame", "overcome", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overdid", "overdo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overran", "overrun", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overrode", "override", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"oversaw", "oversee", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overthrew", "overthrow", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overtook", "overtake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"ran", "run", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"rang", "ring", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"redid", "redo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"redrew", "redraw", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"reran", "rerun", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"retook", "retake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"rewrote", "rewrite", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"rode", "ride", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"rose", "rise", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sang", "sing", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sank", "sink", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"saw", "see", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"shone", "shine", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"shook", "shake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"should", "shall", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"shrank", "shrink", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"slew", "slay", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"slid", "slide", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"smote", "smite", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"spoke", "speak", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sprang", "spring", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"stank", "stink", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"stole", "steal", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"strode", "stride", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"strove", "strive", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"swam", "swim", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"swore", "swear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"threw", "throw", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"took", "take", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"tore", "tear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"trod", "tread", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"underlay", "underlie", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"undertook", "undertake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"underwent", "undergo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"underwrote", "underwrite", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"undid", "undo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"was", "be", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"went", "go", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"were", "be", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"withdrew", "withdraw", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"woke", "wake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"wore", "wear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"would", "will", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"wove", "weave", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"wrote", "write", V_INFL | V_PHR_INFL, V_BASE, true},
++}};
++
++inline constexpr std::array<IrregularRule, 92> kIrregularPastParticiple = {{
++    {"arisen", "arise", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"awoken", "awake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"beaten", "beat", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"been", "be", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"befallen", "befall", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"begotten", "beget", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"begun", "begin", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"bidden", "bid", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"bitten", "bite", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"blown", "blow", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"born", "bear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"borne", "bear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"broken", "break", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"chosen", "choose", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"done", "do", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"drawn", "draw", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"driven", "drive", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"drunk", "drink", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"eaten", "eat", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"fallen", "fall", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"flown", "fly", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forbidden", "forbid", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forborne", "forbear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"foreseen", "foresee", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forgiven", "forgive", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forgone", "forgo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forgotten", "forget", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forsaken", "forsake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"forsworn", "forswear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"frozen", "freeze", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"given", "give", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"gone", "go", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"gotten", "get", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"grown", "grow", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"hewn", "hew", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"hidden", "hide", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"known", "know", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"lain", "lie", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"mistaken", "mistake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"mown", "mow", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"outdone", "outdo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"outgrown", "outgrow", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overdone", "overdo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overeaten", "overeat", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overridden", "override", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overseen", "oversee", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overtaken", "overtake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overthrown", "overthrow", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"proven", "prove", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"redone", "redo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"redrawn", "redraw", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"retaken", "retake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"rewritten", "rewrite", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"ridden", "ride", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"risen", "rise", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"rung", "ring", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"seen", "see", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sewn", "sew", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"shaken", "shake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"shorn", "shear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"shown", "show", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"shrunk", "shrink", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"slain", "slay", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"smitten", "smite", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sown", "sow", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"spoken", "speak", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sprung", "spring", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"stolen", "steal", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"strewn", "strew", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"stricken", "strike", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"stridden", "stride", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"striven", "strive", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"stunk", "stink", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sung", "sing", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sunk", "sink", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"swollen", "swell", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sworn", "swear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"swum", "swim", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"taken", "take", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"thrown", "throw", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"torn", "tear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"trodden", "tread", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"undergone", "undergo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"underlain", "underlie", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"undertaken", "undertake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"underwritten", "underwrite", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"undone", "undo", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"withdrawn", "withdraw", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"woken", "wake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"worn", "wear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"woven", "weave", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"written", "write", V_INFL | V_PHR_INFL, V_BASE, true},
++}};
++
++inline constexpr std::array<IrregularRule, 97> kIrregularPastOrParticiple = {{
++    {"beheld", "behold", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"bent", "bend", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"besought", "beseech", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"bled", "bleed", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"bought", "buy", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"bound", "bind", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"bred", "breed", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"brought", "bring", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"built", "build", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"burnt", "burn", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"caught", "catch", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"clad", "clothe", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"clung", "cling", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"crept", "creep", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"dealt", "deal", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"dreamt", "dream", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"dug", "dig", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"fed", "feed", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"felt", "feel", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"fled", "flee", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"flung", "fling", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"foretold", "foretell", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"fought", "fight", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"found", "find", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"ground", "grind", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"had", "have", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"heard", "hear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"held", "hold", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"hung", "hang", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"kept", "keep", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"knelt", "kneel", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"leant", "lean", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"leapt", "leap", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"learnt", "learn", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"led", "lead", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"left", "leave", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"lent", "lend", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"lit", "light", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"lost", "lose", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"made", "make", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"meant", "mean", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"met", "meet", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"misheard", "mishear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"misled", "mislead", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"misspelt", "misspell", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"misunderstood", "misunderstand", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overfed", "overfeed", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overheard", "overhear", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overhung", "overhang", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"overshot", "overshoot", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"pled", "plead", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"rebuilt", "rebuild", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"relit", "relight", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"remade", "remake", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"resent", "resend", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"resold", "resell", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"restrung", "restring", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"rethought", "rethink", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"retold", "retell", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"rewound", "rewind", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sat", "sit", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sent", "send", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"shod", "shoe", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"shot", "shoot", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"slept", "sleep", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"slung", "sling", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"smelt", "smell", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"snuck", "sneak", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sold", "sell", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sought", "seek", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"spat", "spit", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"sped", "speed", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"spelt", "spell", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"spent", "spend", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"spilt", "spill", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"spoilt", "spoil", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"spun", "spin", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"stood", "stand", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"struck", "strike", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"strung", "string", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"stuck", "stick", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"stung", "sting", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"swept", "sweep", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"swung", "swing", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"taught", "teach", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"thought", "think", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"told", "tell", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"unbound", "unbind", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"understood", "understand", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"unwound", "unwind", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"upheld", "uphold", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"wept", "weep", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"withheld", "withhold", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"withstood", "withstand", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"won", "win", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"wound", "wind", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"wrung", "wring", V_INFL | V_PHR_INFL, V_BASE, true},
++}};
++
++inline constexpr std::array<IrregularRule, 6> kIrregularPresent = {{
++    {"am", "be", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"are", "be", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"doth", "do", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"has", "have", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"hath", "have", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"is", "be", V_INFL | V_PHR_INFL, V_BASE, true},
++}};
++
++inline constexpr std::array<IrregularRule, 5> kNegativeContraction = {{
++    {"n't", "", V, V, false},
++    {"ain't", "be", V, V, true},
++    {"can't", "can", V, V, true},
++    {"shan't", "shall", V, V, true},
++    {"won't", "will", V, V, true},
++}};
++
++inline constexpr std::array<IrregularRule, 72> kIrregularPlural = {{
++    {"addenda", "addendum", NP, NS, true},
++    {"algae", "alga", NP, NS, true},
++    {"alumnae", "alumna", NP, NS, true},
++    {"alumni", "alumnus", NP, NS, true},
++    {"amoebae", "amoeba", NP, NS, true},
++    {"analyses", "analysis", NP, NS, true},
++    {"antennae", "antenna", NP, NS, true},
++    {"apices", "apex", NP, NS, true},
++    {"appendices", "appendix", NP, NS, true},
++    {"automata", "automaton", NP, NS, true},
++    {"axes", "axis", NP, NS, true},
++    {"bacteria", "bacterium", NP, NS, true},
++    {"bases", "basis", NP, NS, true},
++    {"brethren", "brother", NP, NS, true},
++    {"cacti", "cactus", NP, NS, true},
++    {"cherubim", "cherub", NP, NS, true},
++    {"codices", "codex", NP, NS, true},
++    {"corpora", "corpus", NP, NS, true},
++    {"crises", "crisis", NP, NS, true},
++    {"criteria", "criterion", NP, NS, true},
++    {"curricula", "curriculum", NP, NS, true},
++    {"data", "datum", NP, NS, true},
++    {"diagnoses", "diagnosis", NP, NS, true},
++    {"dice", "die", NP, NS, true},
++    {"dogmata", "dogma", NP, NS, true},
++    {"emphases", "emphasis", NP, NS, true},
++    {"errata", "erratum", NP, NS, true},
++    {"foci", "focus", NP, NS, true},
++    {"formulae", "formula", NP, NS, true},
++    {"fungi", "fungus", NP, NS, true},
++    {"genera", "genus", NP, NS, true},
++    {"helices", "helix", NP, NS, true},
++    {"hippopotami", "hippopotamus", NP, NS, true},
++    {"hypotheses", "hypothesis", NP, NS, true},
++    {"indices", "index", NP, NS, true},
++    {"larvae", "larva", NP, NS, true},
++    {"loci", "locus", NP, NS, true},
++    {"matrices", "matrix", NP, NS, true},
++    {"media", "medium", NP, NS, true},
++    {"memoranda", "memorandum", NP, NS, true},
++    {"millennia", "millennium", NP, NS, true},
++    {"nebulae", "nebula", NP, NS, true},
++    {"neuroses", "neurosis", NP, NS, true},
++    {"nuclei", "nucleus", NP, NS, true},
++    {"oases", "oasis", NP, NS, true},
++    {"octopi", "octopus", NP, NS, true},
++    {"oxen", "ox", NP, NS, true},
++    {"parentheses", "parenthesis", NP, NS, true},
++    {"pence", "penny", NP, NS, true},
++    {"people", "person", NP, NS, true},
++    {"phenomena", "phenomenon", NP, NS, true},
++    {"prognoses", "prognosis", NP, NS, true},
++    {"psychoses", "psychosis", NP, NS, true},
++    {"radii", "radius", NP, NS, true},
++    {"schemata", "schema", NP, NS, true},
++    {"seraphim", "seraph", NP, NS, true},
++    {"stigmata", "stigma", NP, NS, true},
++    {"stimuli", "stimulus", NP, NS, true},
++    {"strata", "stratum", NP, NS, true},
++    {"syllabi", "syllabus", NP, NS, true},
++    {"synopses", "synopsis", NP, NS, true},
++    {"theses", "thesis", NP, NS, true},
++    {"vertebrae", "vertebra", NP, NS, true},
++    {"vertices", "vertex", NP, NS, true},
++    {"vortices", "vortex", NP, NS, true},
++    {"children", "child", NP, NS, false},
++    {"feet", "foot", NP, NS, false},
++    {"geese", "goose", NP, NS, false},
++    {"lice", "louse", NP, NS, false},
++    {"men", "man", NP, NS, false},
++    {"mice", "mouse", NP, NS, false},
++    {"teeth", "tooth", NP, NS, false},
++}};
++
++inline constexpr std::array<IrregularRule, 16> kIrregularComparative = {{
++    {"better", "good", ADJ_INFL, ADJ_BASE, true},
++    {"better", "well", ADV, ADV, true},
++    {"better", "well", ADJ_INFL, ADJ_BASE, true},
++    {"worse", "bad", ADJ_INFL, ADJ_BASE, true},
++    {"worse", "badly", ADV, ADV, true},
++    {"worse", "ill", ADJ_INFL, ADJ_BASE, true},
++    {"more", "many", ADJ_INFL, ADJ_BASE, true},
++    {"more", "much", ADJ_INFL, ADJ_BASE, true},
++    {"more", "much", ADV, ADV, true},
++    {"less", "little", ADJ_INFL, ADJ_BASE, true},
++    {"less", "little", ADV, ADV, true},
++    {"further", "far", ADJ_INFL, ADJ_BASE, true},
++    {"further", "far", ADV, ADV, true},
++    {"farther", "far", ADJ_INFL, ADJ_BASE, true},
++    {"farther", "far", ADV, ADV, true},
++    {"elder", "old", ADJ_INFL, ADJ_BASE, true},
++}};
++
++inline constexpr std::array<IrregularRule, 16> kIrregularSuperlative = {{
++    {"best", "good", ADJ_INFL, ADJ_BASE, true},
++    {"best", "well", ADV, ADV, true},
++    {"best", "well", ADJ_INFL, ADJ_BASE, true},
++    {"worst", "bad", ADJ_INFL, ADJ_BASE, true},
++    {"worst", "badly", ADV, ADV, true},
++    {"worst", "ill", ADJ_INFL, ADJ_BASE, true},
++    {"most", "many", ADJ_INFL, ADJ_BASE, true},
++    {"most", "much", ADJ_INFL, ADJ_BASE, true},
++    {"most", "much", ADV, ADV, true},
++    {"least", "little", ADJ_INFL, ADJ_BASE, true},
++    {"least", "little", ADV, ADV, true},
++    {"furthest", "far", ADJ_INFL, ADJ_BASE, true},
++    {"furthest", "far", ADV, ADV, true},
++    {"farthest", "far", ADJ_INFL, ADJ_BASE, true},
++    {"farthest", "far", ADV, ADV, true},
++    {"eldest", "old", ADJ_INFL, ADJ_BASE, true},
++}};
++
++inline constexpr std::array<IrregularGroupSpec, 8> kIrregularGroups = {{
++    {"irregular past", "Irregular simple past tense of a verb", true, false, true, kIrregularPast.data(), kIrregularPast.size()},
++    {"irregular past participle", "Irregular past participle of a verb", true, false, true, kIrregularPastParticiple.data(), kIrregularPastParticiple.size()},
++    {"irregular past/participle", "Irregular past tense and past participle of a verb", true, false, true, kIrregularPastOrParticiple.data(), kIrregularPastOrParticiple.size()},
++    {"irregular present", "Irregular present tense form of a verb", true, false, true, kIrregularPresent.data(), kIrregularPresent.size()},
++    {"negative contraction", "Negative contraction of an auxiliary or modal verb", false, false, true, kNegativeContraction.data(), kNegativeContraction.size()},
++    {"irregular plural", "Irregular plural form of a noun", false, true, false, kIrregularPlural.data(), kIrregularPlural.size()},
++    {"irregular comparative", "Irregular comparative form of an adjective or adverb", false, false, true, kIrregularComparative.data(), kIrregularComparative.size()},
++    {"irregular superlative", "Irregular superlative form of an adjective or adverb", false, false, true, kIrregularSuperlative.data(), kIrregularSuperlative.size()},
++}};
++
++inline constexpr std::array<IrregularRule, 12> kPastDoubledExceptions = {{
++    {"added", "add", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"birred", "birr", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"burred", "burr", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"butted", "butt", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"chirred", "chirr", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"churred", "churr", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"ebbed", "ebb", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"egged", "egg", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"erred", "err", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"purred", "purr", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"putted", "putt", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"whirred", "whirr", V_INFL | V_PHR_INFL, V_BASE, true},
++}};
++
++inline constexpr std::array<IrregularRule, 12> kIngDoubledExceptions = {{
++    {"adding", "add", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"birring", "birr", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"burring", "burr", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"butting", "butt", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"chirring", "chirr", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"churring", "churr", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"ebbing", "ebb", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"egging", "egg", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"erring", "err", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"purring", "purr", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"putting", "putt", V_INFL | V_PHR_INFL, V_BASE, true},
++    {"whirring", "whirr", V_INFL | V_PHR_INFL, V_BASE, true},
++}};
++
++inline constexpr std::array<IrregularRule, 1> kComparativeDoubledExceptions = {{
++    {"odder", "odd", ADJ_INFL, ADJ_BASE, true},
++}};
++
++inline constexpr std::array<IrregularRule, 1> kSuperlativeDoubledExceptions = {{
++    {"oddest", "odd", ADJ_INFL, ADJ_BASE, true},
++}};
++
++}  // namespace language::en::data
+diff --git a/src/language/en/pos.cpp b/src/language/en/pos.cpp
+index c720379..a2f3f96 100644
+--- a/src/language/en/pos.cpp
++++ b/src/language/en/pos.cpp
+@@ -9,10 +9,13 @@ const language::internal::ConditionMapper& mapper() {
+     language::internal::ConditionMapper conditions;
+     conditions.add_condition("v", language::en::V, true);
+     conditions.add_condition("v_phr", language::en::V_PHR, true);
++    conditions.add_condition("v_base", language::en::V_BASE, true);
++    conditions.add_condition("v_phr_base", language::en::V_PHR_BASE, true);
+     conditions.add_condition("n", language::en::N, true);
+     conditions.add_condition("np", language::en::NP, true);
+     conditions.add_condition("ns", language::en::NS, true);
+     conditions.add_condition("adj", language::en::ADJ, true);
++    conditions.add_condition("adj_base", language::en::ADJ_BASE, true);
+     conditions.add_condition("adv", language::en::ADV, true);
+     return conditions;
+   }();
+diff --git a/src/language/en/preprocessor.cpp b/src/language/en/preprocessor.cpp
+index a768161..7707108 100644
+--- a/src/language/en/preprocessor.cpp
++++ b/src/language/en/preprocessor.cpp
+@@ -54,8 +54,43 @@ std::string capitalize_first(std::string_view text) {
+   return result;
+ }
+ 
++std::vector<std::string> normalize_typography(const std::string& text) {
++  std::string normalized;
++  normalized.reserve(text.size());
++  bool changed = false;
++
++  size_t offset = 0;
++  while (offset < text.size()) {
++    utf8proc_int32_t codepoint = 0;
++    const auto size = utf8proc_iterate(reinterpret_cast<const utf8proc_uint8_t*>(text.data() + offset),
++                                       static_cast<utf8proc_ssize_t>(text.size() - offset), &codepoint);
++    if (size < 0) {
++      normalized.append(text.data() + offset, text.size() - offset);
++      break;
++    }
++
++    if (codepoint == 0x2018 || codepoint == 0x2019 || codepoint == 0x02BC) {
++      normalized.push_back('\'');
++      changed = true;
++    } else if (codepoint == 0x00A0 || (codepoint >= 0x2002 && codepoint <= 0x200A) || codepoint == 0x202F ||
++               codepoint == 0x205F || codepoint == 0x3000) {
++      normalized.push_back(' ');
++      changed = true;
++    } else {
++      normalized.append(text.data() + offset, static_cast<size_t>(size));
++    }
++    offset += static_cast<size_t>(size);
++  }
++
++  if (!changed) {
++    return {text};
++  }
++  return {text, std::move(normalized)};
++}
++
+ const std::vector<language::internal::TextProcessorDefinition>& preprocessors() {
+   static const std::vector<language::internal::TextProcessorDefinition> definitions = {
++      {.process = normalize_typography},
+       {.process = [](const std::string& str) { return std::vector<std::string>{str, unicode_lower(str)}; }},
+       {.process = [](const std::string& str) { return std::vector<std::string>{str, capitalize_first(str)}; }},
+   };
+diff --git a/src/lookup.cpp b/src/lookup.cpp
+index f612578..ca7181d 100644
+--- a/src/lookup.cpp
++++ b/src/lookup.cpp
+@@ -290,19 +290,66 @@ std::vector<TraceCandidate> make_lookup_trace_candidates(const DeinflectionResul
+   return candidates;
+ }
+ 
++bool is_inflection_label(std::string_view label) {
++  static constexpr std::string_view kInflectionTags[] = {
++      "past",       "participle",      "plural",      "present",       "singular",
++      "gerund",     "indicative",      "subjunctive", "preterite",     "comparative",
++      "superlative", "third-person",   "second-person", "first-person", "first/second/third-person",
++  };
++  if (label.starts_with("redirected from")) {
++    return false;
++  }
++  constexpr std::string_view kSpace = " \t\n\v\f\r";
++  size_t pos = 0;
++  while (true) {
++    const size_t begin = label.find_first_not_of(kSpace, pos);
++    if (begin == std::string_view::npos) {
++      return false;
++    }
++    size_t end = label.find_first_of(kSpace, begin);
++    if (end == std::string_view::npos) {
++      end = label.size();
++    }
++    const std::string_view token = label.substr(begin, end - begin);
++    if (std::ranges::find(kInflectionTags, token) != std::end(kInflectionTags)) {
++      return true;
++    }
++    pos = end;
++  }
++}
++
++bool has_inflection_trace(const TraceCandidate& candidate) {
++  return std::ranges::any_of(candidate.trace, [](const TransformGroup& group) {
++    if (group.name == "pronoun placeholder" || group.name == "interposed object" || group.name == "un-" ||
++        group.name == "going-to future" || group.name == "will future" || group.name == "imperative negative") {
++      return false;
++    }
++    if (!group.description.empty()) {
++      return true;
++    }
++    return is_inflection_label(group.name);
++  });
++}
++
+ void add_dictionary_redirect(std::vector<DictionaryRedirectResult>& results, const DictionaryRedirect& redirect,
+                              const std::vector<TraceCandidate>& source_candidates,
+                              const std::vector<std::string>& visited, std::set<DictionaryRedirectKey>& seen,
+-                             size_t& generated_candidates) {
++                             size_t& generated_candidates, bool block_inflection_redirects_after_deinflect) {
+   if (redirect.form_of.empty() || std::ranges::contains(visited, redirect.form_of) ||
+       visited.size() > kMaxDictionaryRedirectDepth) {
+     return;
+   }
++  const bool redirect_is_inflection =
++      block_inflection_redirects_after_deinflect &&
++      std::ranges::any_of(redirect.inflection_rules, is_inflection_label);
+ 
+   for (const auto& source_candidate : source_candidates) {
+     if (results.size() >= kMaxDictionaryRedirectBranches || generated_candidates >= kMaxDictionaryRedirectCandidates) {
+       return;
+     }
++    if (redirect_is_inflection && has_inflection_trace(source_candidate)) {
++      continue;
++    }
+     TraceCandidate candidate = source_candidate;
+     candidate.deinflected = redirect.form_of;
+     candidate.source = candidate.trace.empty() ? TraceSource::Dictionary
+@@ -328,7 +375,8 @@ std::vector<DictionaryRedirectResult> get_dictionary_deinflections(const std::ve
+                                                                    const std::vector<TraceCandidate>& source_candidates,
+                                                                    const std::vector<std::string>& visited,
+                                                                    std::set<DictionaryRedirectKey>& seen,
+-                                                                   size_t& generated_candidates) {
++                                                                   size_t& generated_candidates,
++                                                                   bool block_inflection_redirects_after_deinflect) {
+   std::vector<DictionaryRedirectResult> results;
+ 
+   for (const auto& term : terms) {
+@@ -337,7 +385,8 @@ std::vector<DictionaryRedirectResult> get_dictionary_deinflections(const std::ve
+         continue;
+       }
+       for (const auto& redirect : glossary.redirects) {
+-        add_dictionary_redirect(results, redirect, source_candidates, visited, seen, generated_candidates);
++        add_dictionary_redirect(results, redirect, source_candidates, visited, seen, generated_candidates,
++                                block_inflection_redirects_after_deinflect);
+         if (results.size() >= kMaxDictionaryRedirectBranches ||
+             generated_candidates >= kMaxDictionaryRedirectCandidates) {
+           return results;
+@@ -478,9 +527,10 @@ std::vector<LookupResult> Lookup::lookup(const std::string& lookup_string, int m
+               make_lookup_trace_candidates(deinflection, postprocessed.text, variant.steps + postprocessed.steps);
+           std::set<DictionaryRedirectKey> seen_dictionary_deinflections;
+           size_t generated_dictionary_deinflections = 0;
++          const bool block_inflection_redirects = language_.id() == "en";
+           auto dictionary_deinflections =
+               get_dictionary_deinflections(terms, trace_candidates, {postprocessed.text}, seen_dictionary_deinflections,
+-                                           generated_dictionary_deinflections);
++                                           generated_dictionary_deinflections, block_inflection_redirects);
+           std::ranges::reverse(dictionary_deinflections);
+           add_lookup_terms(search_str, trace_candidates, std::move(terms));
+ 
+@@ -491,7 +541,7 @@ std::vector<LookupResult> Lookup::lookup(const std::string& lookup_string, int m
+             filter_by_pos(redirected_terms, dictionary_redirect.deinflection);
+             auto nested_redirects = get_dictionary_deinflections(
+                 redirected_terms, dictionary_redirect.deinflection.trace_candidates, dictionary_redirect.visited,
+-                seen_dictionary_deinflections, generated_dictionary_deinflections);
++                seen_dictionary_deinflections, generated_dictionary_deinflections, block_inflection_redirects);
+             for (auto it = nested_redirects.rbegin(); it != nested_redirects.rend(); ++it) {
+               dictionary_deinflections.push_back(std::move(*it));
+             }

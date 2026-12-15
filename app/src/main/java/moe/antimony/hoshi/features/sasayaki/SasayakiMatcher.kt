@@ -76,12 +76,14 @@ object SasayakiMatcher {
         val source = IntArray(sourceLength)
         var sourceOffset = 0
         chapterTexts.forEach { chapterText ->
-            chapterText.copyInto(source, destinationOffset = sourceOffset)
+            for (i in chapterText.indices) {
+                source[sourceOffset + i] = Character.toLowerCase(chapterText[i])
+            }
             sourceOffset += chapterText.size
         }
 
         val matchCues = cues.map { cue ->
-            MatchCue(cue = cue, text = cue.text.filteredReaderText().codePointsArray())
+            MatchCue(cue = cue, text = cue.text.filteredReaderText().codePointsArray().foldCodePointCase())
         }
         val startAlignment = selectStartAlignment(
             source = source,
@@ -478,3 +480,6 @@ object SasayakiMatcher {
 
 internal fun String.codePointsArray(): IntArray =
     codePoints().toArray()
+
+private fun IntArray.foldCodePointCase(): IntArray =
+    IntArray(size) { index -> Character.toLowerCase(this[index]) }

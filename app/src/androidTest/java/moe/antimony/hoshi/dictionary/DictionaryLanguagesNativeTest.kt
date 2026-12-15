@@ -61,6 +61,48 @@ class DictionaryLanguagesNativeTest {
         }
     }
 
+    @Test fun englishDeinflectsIrregularPhrasalPlaceholdersAndGuardsOvergeneration() = withScratch { root ->
+        val terms = dictionary(root, "EnglishEnhanced", """[
+            ["give up","","","v",0,["surrender"],1,""],
+            ["take off","","","v",0,["remove"],1,""],
+            ["cover one's tracks","","","v",0,["hide evidence"],1,""],
+            ["can","","","v",0,["be able to"],1,""],
+            ["use","","","",0,["employ"],1,""],
+            ["us","","","",0,["pronoun"],1,""],
+            ["big","","","",0,["large"],1,""],
+            ["bigg","","","",0,["barley"],1,""],
+            ["bigge","","","",0,["surname"],1,""],
+            ["seed","","","v",0,[["see",["past participle"]],"sow"],1,""],
+            ["see","","","v",0,["perceive"],1,""],
+            ["colour","","","v",0,[["color",["alt-of"]]],1,""],
+            ["color","","","v",0,["tint"],1,""]
+        ]""")
+        withSession("en", arrayOf(terms)) { session ->
+            assertTrue(lookup(session, "Gave up").any { it.term.expression == "give up" && it.matched == "Gave up" })
+            assertTrue(lookup(session, "took it off").any { it.term.expression == "take off" && it.matched == "took it off" })
+            assertTrue(lookup(session, "covered his tracks").any { it.term.expression == "cover one's tracks" && it.matched == "covered his tracks" })
+            assertTrue(lookup(session, "can\u2019t").any { it.term.expression == "can" && it.matched == "can\u2019t" })
+
+            val used = lookup(session, "used")
+            assertTrue(used.any { it.term.expression == "use" && it.matched == "used" })
+            assertTrue(used.none { it.term.expression == "us" && it.matched == "used" })
+
+            val bigger = lookup(session, "bigger")
+            assertTrue(bigger.any { it.term.expression == "big" && it.matched == "bigger" })
+            assertTrue(bigger.none { (it.term.expression == "bigg" || it.term.expression == "bigge") && it.matched == "bigger" })
+
+            val seeded = lookup(session, "seeded")
+            assertTrue(seeded.any { it.term.expression == "seed" && it.matched == "seeded" })
+            assertTrue(seeded.none { it.term.expression == "see" && it.matched == "seeded" })
+
+            val unseeded = lookup(session, "unseeded")
+            assertTrue(unseeded.any { it.term.expression == "seed" && it.matched == "unseeded" })
+            assertTrue(unseeded.none { it.term.expression == "see" && it.matched == "unseeded" })
+
+            assertTrue(lookup(session, "coloured").any { it.term.expression == "color" && it.matched == "coloured" })
+        }
+    }
+
     @Test fun japanesePosFilteringSharesTaggedConditionsOnlyWithUntaggedEntries() = withScratch { root ->
         val verb = dictionary(root, "Verb", """[["食べる","たべる","","v1",0,["verb"],1,""]]""")
         val untagged = dictionary(root, "Untagged", """[["食べる","たべる","","",0,["untagged"],1,""]]""")

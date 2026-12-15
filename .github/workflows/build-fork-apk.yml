@@ -1,0 +1,212 @@
+---
+name: Build Fork APK
+
+"on":
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Build variant (debug installs side-by-side as Hoshi Debug; release requires ANDROID_KEYSTORE_* secrets)"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+      abi:
+        description: "Target ABI for release build (ignored for debug)"
+        required: true
+        default: "arm64-v8a"
+        type: choice
+        options:
+          - arm64-v8a
+          - armeabi-v7a
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build Fork APK (${{ inputs.build_type }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    env:
+      CMAKE_VERSION: "3.31.6"
+      NDK_VERSION: "29.0.14206865"
+
+    steps:
+      - name: Validate release signing secrets
+        if: inputs.build_type == 'release'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!var}" ]]; then
+              echo "Missing required release signing secret: ${var}. Configure all four ANDROID_KEYSTORE_* secrets or choose build_type=debug." >&2
+              exit 1
+            fi
+          done
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Initialize required submodules and apply English patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule update --init --recursive third_party/hoshidicts-kotlin-bridge
+          bash tools/apply-hoshidicts-patch.sh
+          git submodule status --recursive
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager \
+            "platforms;android-37.1" \
+            "build-tools;37.0.0" \
+            "cmake;${CMAKE_VERSION}" \
+            "ndk;${NDK_VERSION}"
+          ndk_home="${ANDROID_HOME}/ndk/${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ndk_home}" >> "${GITHUB_ENV}"
+
+      - name: Run hoshidicts English C++ tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v g++-14 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y g++-14
+          fi
+          cmake_bin="${ANDROID_HOME}/cmake/${CMAKE_VERSION}/bin/cmake"
+          ctest_bin="${ANDROID_HOME}/cmake/${CMAKE_VERSION}/bin/ctest"
+          "${cmake_bin}" -S tools/tests/hoshidicts_en_native -B /tmp/hoshi-en-native-host \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc-14 \
+            -DCMAKE_CXX_COMPILER=g++-14
+          "${cmake_bin}" --build /tmp/hoshi-en-native-host -j "$(nproc)"
+          "${ctest_bin}" --test-dir /tmp/hoshi-en-native-host --output-on-failure
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src/main/rust/hoshiepub
+
+      - name: Install cargo-ndk
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --locked
+          fi
+
+      - name: Restore Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure persistent debug keystore (optional)
+        if: inputs.build_type == 'debug'
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${DEBUG_KEYSTORE_BASE64}" ]]; then
+            mkdir -p "${HOME}/.android"
+            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | base64 --decode > "${HOME}/.android/debug.keystore"
+            echo "Using persistent DEBUG_KEYSTORE_BASE64 for consistent in-place upgrades."
+          else
+            {
+              echo "### Signing Note"
+              echo "No \`DEBUG_KEYSTORE_BASE64\` secret was set, so Gradle generated an ephemeral debug signing key for this run."
+              echo "To upgrade future debug APKs in-place without uninstalling (preserving books/dictionaries), generate a debug keystore once and save its base64 as \`DEBUG_KEYSTORE_BASE64\`:"
+              echo '```bash'
+              echo 'keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"'
+              echo 'base64 -w0 debug.keystore'
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Decode release keystore
+        if: inputs.build_type == 'release'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          keystore="${RUNNER_TEMP}/hoshi-fork-release.jks"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${keystore}"
+          echo "ANDROID_KEYSTORE_FILE=${keystore}" >> "${GITHUB_ENV}"
+
+      - name: Run Sasayaki unit tests and assemble debug APK
+        if: inputs.build_type == 'debug'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --stacktrace \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            :app:testDebugUnitTest --tests moe.antimony.hoshi.features.sasayaki.SasayakiMatcherTest
+          ./gradlew --no-daemon --stacktrace \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            assembleDebug
+          mkdir -p fork-apk-assets
+          cp app/build/outputs/apk/debug/app-debug.apk "fork-apk-assets/Hoshi-English-debug.apk"
+          cp LICENSE fork-apk-assets/LICENSE
+          cp patches/THIRD_PARTY_NOTICES.md fork-apk-assets/THIRD_PARTY_NOTICES.md
+
+      - name: Run Sasayaki unit tests and assemble signed release APK
+        if: inputs.build_type == 'release'
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit_sha="$(git rev-parse HEAD)"
+          ./gradlew --no-daemon --stacktrace \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            :app:testDebugUnitTest --tests moe.antimony.hoshi.features.sasayaki.SasayakiMatcherTest
+          ./gradlew --no-daemon --stacktrace \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            assembleRelease \
+            "-PreleaseAbi=${{ inputs.abi }}" \
+            "-PbuildCommitSha=${commit_sha}"
+          mkdir -p fork-apk-assets
+          cp app/build/outputs/apk/release/app-release.apk "fork-apk-assets/Hoshi-English-release-${{ inputs.abi }}.apk"
+          cp LICENSE fork-apk-assets/LICENSE
+          cp patches/THIRD_PARTY_NOTICES.md fork-apk-assets/THIRD_PARTY_NOTICES.md
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hoshi-english-${{ inputs.build_type }}-apk
+          path: fork-apk-assets/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Clean up release keystore
+        if: always() && inputs.build_type == 'release'
+        run: rm -f "${RUNNER_TEMP}/hoshi-fork-release.jks"

@@ -32,6 +32,7 @@ jobs:
         run: |
           set -euo pipefail
           git submodule update --init --recursive third_party/hoshidicts-kotlin-bridge
+          bash tools/apply-hoshidicts-patch.sh
           git submodule status --recursive
 
       - name: Set up JDK
@@ -57,6 +58,23 @@ jobs:
           ndk_home="${ANDROID_HOME}/ndk/${NDK_VERSION}"
           echo "ANDROID_NDK_HOME=${ndk_home}" >> "${GITHUB_ENV}"
 
+      - name: Run hoshidicts English C++ tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v g++-14 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y g++-14
+          fi
+          cmake_bin="${ANDROID_HOME}/cmake/${CMAKE_VERSION}/bin/cmake"
+          ctest_bin="${ANDROID_HOME}/cmake/${CMAKE_VERSION}/bin/ctest"
+          "${cmake_bin}" -S tools/tests/hoshidicts_en_native -B /tmp/hoshi-en-native-host \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc-14 \
+            -DCMAKE_CXX_COMPILER=g++-14
+          "${cmake_bin}" --build /tmp/hoshi-en-native-host -j "$(nproc)"
+          "${ctest_bin}" --test-dir /tmp/hoshi-en-native-host --output-on-failure
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -78,6 +96,17 @@ jobs:
       - name: Restore Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Configure persistent debug keystore (optional)
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${DEBUG_KEYSTORE_BASE64}" ]]; then
+            mkdir -p "${HOME}/.android"
+            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | base64 --decode > "${HOME}/.android/debug.keystore"
+          fi
+
       - name: Test, lint, and assemble debug APK
         shell: bash
         run: |
@@ -87,6 +116,18 @@ jobs:
           ./gradlew --no-daemon --stacktrace \
             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             test lint assembleDebug
+
+      - name: Upload debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hoshi-english-debug-apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            LICENSE
+            patches/THIRD_PARTY_NOTICES.md
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Upload failure reports
         if: failure()
