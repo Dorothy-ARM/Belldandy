@@ -22,8 +22,9 @@ import kotlinx.coroutines.flow.filterNotNull
 @Composable
 internal fun rememberStatisticsChartPagerState(
     range: CurrentRangeStatisticsUi,
+    selectedLanguageId: String? = null,
     onSelectPage: (Int) -> Unit,
-): PagerState = key(range.mode, range.pageCount) {
+): PagerState = key(range.mode, range.pageCount, selectedLanguageId) {
     val pager = rememberPagerState(initialPage = range.selectedPage, pageCount = { range.pageCount })
     val currentOnSelectPage by rememberUpdatedState(onSelectPage)
     LaunchedEffect(pager, range.selectedPage) {

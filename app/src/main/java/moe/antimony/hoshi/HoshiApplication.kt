@@ -62,7 +62,13 @@ class HoshiApplication : Application(), Configuration.Provider, SingletonImageLo
         applicationScope.launch(ioDispatcher) {
             bookRepository.get().migrateCacheGroups(cacheDir, noBackupFilesDir.resolve("book-cache-group-v1"))
         }
-        applicationScope.launch(ioDispatcher) { updateScheduler.get().sync() }
+        applicationScope.launch(ioDispatcher) {
+            if (BuildConfig.UPSTREAM_APP_UPDATES_ENABLED) {
+                updateScheduler.get().sync()
+            } else {
+                updateScheduler.get().cancel()
+            }
+        }
         dictionaryAutoUpdateScheduler.get().registerProcessForegroundChecks()
         googleDriveSyncLifecycle.get().register()
         ankiQueueLifecycle.get().register()

@@ -31,11 +31,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.navigation.MainShellLayoutSpec
 import moe.antimony.hoshi.navigation.MainTabHeadingScaffold
 import moe.antimony.hoshi.ui.ErrorDetailsText
 import moe.antimony.hoshi.ui.HoshiAlertDialog
 import moe.antimony.hoshi.ui.HoshiPageLoading
+import moe.antimony.hoshi.ui.HoshiTabRow
 import moe.antimony.hoshi.ui.asString
 
 @Composable
@@ -57,7 +59,7 @@ internal fun StatisticsView(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scrollState = rememberScrollState()
     val heatmapScrollState = rememberLazyListState()
-    var heatmapInitiallyScrolled by rememberSaveable { mutableStateOf(false) }
+    var heatmapInitiallyScrolled by rememberSaveable(uiState.selectedLanguageId) { mutableStateOf(false) }
 
     LifecycleResumeEffect(viewModel) {
         viewModel.onResume()
@@ -117,6 +119,31 @@ internal fun StatisticsView(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+            val showLanguageFilter = uiState.availableLanguages.size > 1 ||
+                ContentLanguageProfile.EnglishLanguageId in uiState.availableLanguages
+            if (showLanguageFilter) {
+                val languageOptions = listOf<String?>(null) + uiState.availableLanguages
+                val languageLabels = languageOptions.map { languageId ->
+                    if (languageId == null) {
+                        stringResource(R.string.statistics_language_all)
+                    } else {
+                        ContentLanguageProfile.fromDictionaryLanguageId(languageId)
+                            ?.displayNameRes
+                            ?.let { stringResource(it) }
+                            ?: languageId
+                    }
+                }
+                HoshiTabRow(
+                    labels = languageLabels,
+                    selectedIndex = languageOptions.indexOf(uiState.selectedLanguageId).coerceAtLeast(0),
+                    onSelected = { index ->
+                        val nextLanguage = languageOptions[index]
+                        if (nextLanguage != uiState.selectedLanguageId) {
+                            viewModel.onEvent(StatisticsEvent.SelectLanguage(nextLanguage))
+                        }
+                    },
+                )
+            }
             TodayStatisticsSection(
                 today = uiState.today,
                 settings = uiState.settings.values,
@@ -127,11 +154,14 @@ internal fun StatisticsView(
                 onHeatmapInitiallyScrolled = { heatmapInitiallyScrolled = true },
                 targetEditor = uiState.settings,
                 onEvent = viewModel::onEvent,
+                usesWords = uiState.usesWords,
             )
             StatisticsReadingTimeSection(
                 currentRange = uiState.currentRange,
                 today = uiState.today.date,
                 onEvent = viewModel::onEvent,
+                usesWords = uiState.usesWords,
+                selectedLanguageId = uiState.selectedLanguageId,
             )
             if (uiState.currentRange.distributionRows.isNotEmpty()) {
                 StatisticsBooksSection(

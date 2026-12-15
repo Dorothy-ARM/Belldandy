@@ -61,8 +61,9 @@ internal fun AboutScreen(
     val openLink = rememberAboutLinkOpener(actionsModel)
     AboutActionErrors(actionsModel)
     AboutSupportEffects(actionsModel)
-    val previewModel: PreviewUpdateViewModel = hiltViewModel()
-    PreviewUpdateEffects(previewModel)
+    val upstreamUpdatesEnabled = BuildConfig.UPSTREAM_APP_UPDATES_ENABLED
+    val previewModel: PreviewUpdateViewModel? = if (upstreamUpdatesEnabled) hiltViewModel() else null
+    previewModel?.let { PreviewUpdateEffects(it) }
     val context = LocalContext.current
     val resources = LocalResources.current
     val appContainer = LocalHoshiUiDependencies.current
@@ -164,77 +165,79 @@ internal fun AboutScreen(
                         ?: stringResource(R.string.diagnostics_unavailable))
                 }
             }
-            item {
-                SettingsSection(title = stringResource(R.string.about_updates)) {
-                    AboutRow(
-                        title = stringResource(R.string.about_check_updates),
-                        detail = if (checkState == AboutUpdateCheckState.Idle && actionableRecord == null) null
-                            else if (checkState.hasError(actionableRecord)) null
-                            else updateStatusText(resources, checkState, actionableRecord),
-                        busy = checkState is AboutUpdateCheckState.Checking,
-                        downloading = actionableRecord?.status == UpdateDownloadRecordStatus.Downloading,
-                        onClick = {
-                            scope.launch {
-                                checkState = AboutUpdateCheckState.Checking
-                                checkState = runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        appContainer.updateCheckService.check(ignoreSkipped = true)
-                                    }
-                                }.fold(
-                                    onSuccess = { outcome ->
-                                        if (outcome is UpdateCheckOutcome.Available) {
-                                            pendingAvailableUpdate = outcome.update
-                                        }
-                                        AboutUpdateCheckState.Result(outcome)
-                                    },
-                                    onFailure = { error ->
-                                        if (error is CancellationException) throw error
-                                        actionsModel.reportError(R.string.about_update_check_failed, error)
-                                        AboutUpdateCheckState.Idle
-                                    },
-                                )
-                            }
-                        },
-                    )
-                    if (checkState.hasError(actionableRecord)) {
-                        Column(Modifier.settingsSegment().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            AboutStatusText(updateStatusText(resources, checkState, actionableRecord), true)
-                        }
-                    }
-                    val downloadedFile = actionableRecord?.takeIf { it.status == UpdateDownloadRecordStatus.Downloaded }
-                        ?.let { appContainer.updateDownloadManager.updateFile(it.fileName) }?.takeIf(File::isFile)
-                    val availableUpdate = actionableRecord?.manualDownload()
-                    if (availableUpdate != null) {
-                        AboutRow(stringResource(R.string.about_download_stable),
-                            enabled = checkState !is AboutUpdateCheckState.Checking, onClick = {
+            if (upstreamUpdatesEnabled) {
+                item {
+                    SettingsSection(title = stringResource(R.string.about_updates)) {
+                        AboutRow(
+                            title = stringResource(R.string.about_check_updates),
+                            detail = if (checkState == AboutUpdateCheckState.Idle && actionableRecord == null) null
+                                else if (checkState.hasError(actionableRecord)) null
+                                else updateStatusText(resources, checkState, actionableRecord),
+                            busy = checkState is AboutUpdateCheckState.Checking,
+                            downloading = actionableRecord?.status == UpdateDownloadRecordStatus.Downloading,
+                            onClick = {
                                 scope.launch {
+                                    checkState = AboutUpdateCheckState.Checking
                                     checkState = runCatching {
                                         withContext(Dispatchers.IO) {
-                                            appContainer.updateCheckService.download(availableUpdate)
+                                            appContainer.updateCheckService.check(ignoreSkipped = true)
                                         }
                                     }.fold(
-                                        onSuccess = { AboutUpdateCheckState.Result(it) },
+                                        onSuccess = { outcome ->
+                                            if (outcome is UpdateCheckOutcome.Available) {
+                                                pendingAvailableUpdate = outcome.update
+                                            }
+                                            AboutUpdateCheckState.Result(outcome)
+                                        },
                                         onFailure = { error ->
                                             if (error is CancellationException) throw error
-                                            AboutUpdateCheckState.Error(
-                                                resources.getString(R.string.about_update_download_failed).withErrorDetails(error),
-                                            )
+                                            actionsModel.reportError(R.string.about_update_check_failed, error)
+                                            AboutUpdateCheckState.Idle
                                         },
                                     )
                                 }
-                            })
-                    }
-                    if (downloadedFile != null) {
-                        AboutRow(stringResource(R.string.about_install_stable), onClick = {
-                            try {
-                                openDownloadedUpdate(context, downloadedFile)?.let { checkState = AboutUpdateCheckState.Error(it) }
-                            } catch (cancelled: CancellationException) { throw cancelled }
-                            catch (error: Exception) {
-                                checkState = AboutUpdateCheckState.Error(resources.getString(R.string.about_update_download_failed).withErrorDetails(error))
+                            },
+                        )
+                        if (checkState.hasError(actionableRecord)) {
+                            Column(Modifier.settingsSegment().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                AboutStatusText(updateStatusText(resources, checkState, actionableRecord), true)
                             }
-                        })
+                        }
+                        val downloadedFile = actionableRecord?.takeIf { it.status == UpdateDownloadRecordStatus.Downloaded }
+                            ?.let { appContainer.updateDownloadManager.updateFile(it.fileName) }?.takeIf(File::isFile)
+                        val availableUpdate = actionableRecord?.manualDownload()
+                        if (availableUpdate != null) {
+                            AboutRow(stringResource(R.string.about_download_stable),
+                                enabled = checkState !is AboutUpdateCheckState.Checking, onClick = {
+                                    scope.launch {
+                                        checkState = runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                appContainer.updateCheckService.download(availableUpdate)
+                                            }
+                                        }.fold(
+                                            onSuccess = { AboutUpdateCheckState.Result(it) },
+                                            onFailure = { error ->
+                                                if (error is CancellationException) throw error
+                                                AboutUpdateCheckState.Error(
+                                                    resources.getString(R.string.about_update_download_failed).withErrorDetails(error),
+                                                )
+                                            },
+                                        )
+                                    }
+                                })
+                        }
+                        if (downloadedFile != null) {
+                            AboutRow(stringResource(R.string.about_install_stable), onClick = {
+                                try {
+                                    openDownloadedUpdate(context, downloadedFile)?.let { checkState = AboutUpdateCheckState.Error(it) }
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (error: Exception) {
+                                    checkState = AboutUpdateCheckState.Error(resources.getString(R.string.about_update_download_failed).withErrorDetails(error))
+                                }
+                            })
+                        }
+                        previewModel?.let { PreviewUpdateControls(it) }
                     }
-                    PreviewUpdateControls(previewModel)
                 }
             }
             item {

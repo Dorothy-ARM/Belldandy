@@ -1362,4 +1362,12 @@
     <string name="reader_count_words" comment="Reader progress count unit">词</string>
     <string name="reader_count_pages" comment="Reader progress count unit">页</string>
     <string name="reader_page_measurement_failed">无法计算阅读页数</string>
+    <string name="statistics_language_all">全部语言</string>
+    <string name="statistics_words_read">阅读词数</string>
+    <string name="statistics_target_type_words" comment="Daily target type option for English word goals, distinct from reader progress count unit.">词数</string>
+    <plurals name="statistics_words_value">
+        <item quantity="other">%1$s 词</item>
+    </plurals>
+    <string name="statistics_goal_words_link_format">/ %1$s 词目标</string>
+    <string name="statistics_goal_words_per_day">每日词数</string>
 </resources>

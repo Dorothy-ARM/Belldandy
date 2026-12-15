@@ -93,9 +93,15 @@ internal fun StatisticsBookView(
             } else {
                 if (sessions.isEmpty()) item { Text(stringResource(R.string.statistics_no_reading_records)) }
                 if (sessions.isNotEmpty()) {
+                    val usesWords = isWordMetricLanguage(book.languageId)
                     item { SectionTitle(stringResource(R.string.statistics_sessions_heading)) }
                     settingsItems(sessions, key = { it.key }) { statistic, shapes ->
-                        StatisticsSessionRow(statistic.value.value!!, shapes, enabled = !state.isSaving) {
+                        StatisticsSessionRow(
+                            statistic = statistic.value.value!!,
+                            shapes = shapes,
+                            enabled = !state.isSaving,
+                            usesWords = usesWords,
+                        ) {
                             viewModel.edit(statistic.key)
                         }
                     }
@@ -180,7 +186,13 @@ private fun StatisticsSessionEditorDialog(
                     value = draft.characters,
                     onValueChange = { value -> onChange { it.copy(characters = value) } },
                     enabled = !isSaving,
-                    label = { Text(stringResource(R.string.statistics_characters_read)) },
+                    label = {
+                        Text(
+                            stringResource(
+                                if (draft.usesWords) R.string.statistics_words_read else R.string.statistics_characters_read,
+                            ),
+                        )
+                    },
                     keyboardOptions = numberInput,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -215,6 +227,7 @@ private fun StatisticsSessionRow(
     statistic: ReadingSession,
     shapes: ListItemShapes,
     enabled: Boolean,
+    usesWords: Boolean = false,
     onClick: () -> Unit,
 ) {
     SettingsItem(
@@ -222,7 +235,15 @@ private fun StatisticsSessionRow(
         enabled = enabled,
         onClick = onClick,
         headlineContent = { Text(statisticsEditorDate(statistic.startedAt)) },
-        supportingContent = { Text(formatStatisticsGroupedCount(statistic.charactersRead)) },
+        supportingContent = {
+            Text(
+                if (usesWords) {
+                    formatStatisticsWords(statisticsDisplayCount(statistic.charactersRead, usesWords = true))
+                } else {
+                    formatStatisticsGroupedCount(statistic.charactersRead)
+                },
+            )
+        },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(

@@ -47,4 +47,24 @@ class StatisticsDashboardSectionsTest {
         assertEquals(1f, statisticsDailyGoalProgress(exceeded, duration), 0f)
     }
 
+    @Test
+    fun dailyGaugeSupportsIndependentEnglishWordGoalWithoutPrematureCompletion() {
+        val tiny = TodayStatisticsUi(
+            date = LocalDate.parse("2026-09-18"), targetPercent = 0,
+            totalCharacters = 5, readingSeconds = 1.8, averageSpeedPerHour = 10_000,
+            dailyStreakDays = 0,
+        )
+        val wordSettings = StatisticsTargetSettings(
+            dailyTargetType = DailyTargetType.Duration,
+            dailyCharacterTarget = 5_000,
+            dailyWordTargetType = DailyTargetType.Characters,
+            dailyWordTarget = 1_000,
+        )
+        assertEquals(0.001f, statisticsDailyGoalProgress(tiny, wordSettings, usesWords = true), 0.00001f)
+        val almost = tiny.copy(totalCharacters = 4_995)
+        assertEquals(0.999f, statisticsDailyGoalProgress(almost, wordSettings, usesWords = true), 0.00001f)
+        val met = tiny.copy(totalCharacters = 5_000)
+        assertEquals(1f, statisticsDailyGoalProgress(met, wordSettings, usesWords = true), 0f)
+    }
+
 }

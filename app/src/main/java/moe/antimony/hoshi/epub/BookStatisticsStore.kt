@@ -176,6 +176,8 @@ class BookStatisticsStore private constructor(
             lastAccess = metadata.lastAccess, modified = metadata.modified,
             completed = Timestamped.newest(metadata.completed, previous.completed),
             characterCount = metadata.characterCount ?: runCatching { json.decodeFromString(BookInfo.serializer(), bookRoot.resolve("bookinfo.json").readText()).characterCount }.getOrNull(),
+            bookLanguage = metadata.bookLanguage ?: previous.bookLanguage,
+            profileId = metadata.profileId ?: previous.profileId,
         )
         writeBookJson(destination.resolve(METADATA_FILE_NAME), json.encodeToString(BookMetadata.serializer(), archivedMetadata))
         writeSessions(destination, merged)
@@ -205,6 +207,7 @@ class BookStatisticsStore private constructor(
             completed = Timestamped.newest(metadata.completed, previous.completed),
             seriesMembershipId = membershipId,
             seriesVolumeOverride = metadata.seriesVolumeOverride ?: previous.seriesVolumeOverride,
+            bookLanguage = metadata.bookLanguage ?: previous.bookLanguage,
         )
         return restored.takeUnless { it == metadata }
     }

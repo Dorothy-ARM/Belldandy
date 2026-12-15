@@ -230,6 +230,61 @@ class StatisticsBookViewModelTest {
         assertFalse(StatisticsSessionDraft("2026-09-17", 0, "100", "1", "60").canSave)
         assertFalse(StatisticsSessionDraft("2026-09-17", 0, "100", "2147483647", "0").canSave)
         assertTrue(StatisticsSessionDraft("2026-09-17", 0, "0", "0", "0").canSave)
+
+        // Word count overflow check when edited vs untouched Int.MAX_VALUE display count (429496730 words).
+        val maxDraft = StatisticsSessionDraft.from(
+            id = "2026-09-17",
+            statistic = ReadingSession(0, 60_000, charactersRead = Int.MAX_VALUE, readingTime = 60.0),
+            usesWords = true,
+        )
+        assertEquals("429496730", maxDraft.characters)
+        assertTrue(maxDraft.copy(minutes = "5").canSave)
+        assertFalse(maxDraft.copy(initialCharacters = "100", characters = "429496730").canSave)
+        assertTrue(maxDraft.copy(initialCharacters = "100", characters = "429496729").canSave)
+    }
+
+    @Test
+    fun englishSessionEditConvertsWordsAndDoesNotClobberConcurrentSyncOnDurationOnlyEdit() = runTest {
+        val repository = StatisticsRepositoryFake().apply {
+            storedBook = StatisticsBookRecords(
+                folder = "en-book",
+                title = "English Book",
+                isArchived = false,
+                sessions = mapOf(
+                    "2026-09-17" to moe.antimony.hoshi.features.sync.Timestamped<ReadingSession?>(
+                        1,
+                        ReadingSession(0, 1_800_000, charactersRead = 501, readingTime = 1_800.0),
+                    ),
+                ),
+                languageId = "en",
+            )
+        }
+        val model = StatisticsBookViewModel(repository, backgroundScope)
+        model.load("en-book")
+        runCurrent()
+
+        model.edit("2026-09-17")
+        assertEquals(true, model.uiState.value.draft?.usesWords)
+        assertEquals("101", model.uiState.value.draft?.characters)
+
+        // Simulate concurrent sync updating raw characters to 600 while the user only edits minutes.
+        repository.editSession("en-book", "2026-09-17", 600, null)
+        model.load("en-book")
+        runCurrent()
+        model.changeDraft { it.copy(minutes = "45") }
+        model.saveSession()
+        runCurrent()
+        assertEquals(600, repository.storedBook!!.sessions.getValue("2026-09-17").value!!.charactersRead)
+        assertEquals(2_700.0, repository.storedBook!!.sessions.getValue("2026-09-17").value!!.readingTime, 0.0)
+
+        // Now edit words explicitly: 200 words -> 1,000 raw characters.
+        model.edit("2026-09-17")
+        assertEquals("120", model.uiState.value.draft?.characters)
+        model.changeDraft { it.copy(characters = "200") }
+        model.saveSession()
+        runCurrent()
+        assertEquals(1_000, repository.storedBook!!.sessions.getValue("2026-09-17").value!!.charactersRead)
+        assertEquals(2_700.0, repository.storedBook!!.sessions.getValue("2026-09-17").value!!.readingTime, 0.0)
     }
 
     private fun book() = StatisticsBookRecords("book", "Book", false, mapOf(

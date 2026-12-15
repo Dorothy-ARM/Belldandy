@@ -61,11 +61,12 @@ import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 internal fun StatisticsGoalPicker(
     state: StatisticsTargetSettingsUi,
     onEvent: (StatisticsEvent) -> Unit,
+    usesWords: Boolean = false,
 ) {
     val margin = with(LocalDensity.current) { 8.dp.roundToPx() }
     val position = remember(margin) { GoalPickerPositionProvider(margin) }
     val settings = state.values
-    val type = settings.dailyTargetType
+    val type = settings.effectiveDailyTargetType(usesWords)
     val eInk = LocalHoshiEInkMode.current
     Popup(
         popupPositionProvider = position,
@@ -86,36 +87,49 @@ internal fun StatisticsGoalPicker(
             ) {
                 Text(stringResource(R.string.statistics_goal_picker_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    stringResource(if (type == DailyTargetType.Characters) R.string.statistics_goal_characters_per_day else R.string.statistics_goal_minutes_per_day),
+                    stringResource(
+                        when {
+                            type == DailyTargetType.Duration -> R.string.statistics_goal_minutes_per_day
+                            usesWords -> R.string.statistics_goal_words_per_day
+                            else -> R.string.statistics_goal_characters_per_day
+                        },
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 HoshiChoiceButtonGroup(
                     labels = listOf(
                         stringResource(R.string.statistics_target_type_duration),
-                        stringResource(R.string.statistics_target_type_characters),
+                        stringResource(if (usesWords) R.string.statistics_target_type_words else R.string.statistics_target_type_characters),
                     ),
                     selectedIndex = if (type == DailyTargetType.Duration) 0 else 1,
                     onSelected = { index ->
                         val target = if (index == 0) DailyTargetType.Duration else DailyTargetType.Characters
-                        onEvent(StatisticsEvent.SelectDailyTargetType(target))
+                        onEvent(
+                            if (usesWords) StatisticsEvent.SelectDailyWordTargetType(target)
+                            else StatisticsEvent.SelectDailyTargetType(target),
+                        )
                     },
                 )
-                key(type) {
-                    val values = remember(type) {
-                        when (type) {
-                            DailyTargetType.Characters -> (StatisticsTargetDefaults.MinDailyCharacterTarget..StatisticsTargetDefaults.MaxDailyCharacterTarget step StatisticsTargetDefaults.DailyCharacterTargetStep).toList()
-                            DailyTargetType.Duration -> (StatisticsTargetDefaults.MinDailyDurationTargetMinutes..StatisticsTargetDefaults.MaxDailyDurationTargetMinutes step StatisticsTargetDefaults.DailyDurationTargetStepMinutes).toList()
+                key(type, usesWords) {
+                    val values = remember(type, usesWords) {
+                        when {
+                            type == DailyTargetType.Duration -> (StatisticsTargetDefaults.MinDailyDurationTargetMinutes..StatisticsTargetDefaults.MaxDailyDurationTargetMinutes step StatisticsTargetDefaults.DailyDurationTargetStepMinutes).toList()
+                            usesWords -> (StatisticsTargetDefaults.MinDailyWordTarget..StatisticsTargetDefaults.MaxDailyWordTarget step StatisticsTargetDefaults.DailyWordTargetStep).toList()
+                            else -> (StatisticsTargetDefaults.MinDailyCharacterTarget..StatisticsTargetDefaults.MaxDailyCharacterTarget step StatisticsTargetDefaults.DailyCharacterTargetStep).toList()
                         }
                     }
                     GoalValueWheel(
                         values = values,
-                        value = if (type == DailyTargetType.Characters) settings.dailyCharacterTarget else settings.dailyDurationTargetMinutes,
+                        value = if (type == DailyTargetType.Characters) settings.effectiveDailyCountTarget(usesWords) else settings.dailyDurationTargetMinutes,
                         onSelect = { value ->
-                            onEvent(when (type) {
-                                DailyTargetType.Characters -> StatisticsEvent.UpdateDailyCharacterTarget(value)
-                                DailyTargetType.Duration -> StatisticsEvent.UpdateDailyDurationTargetMinutes(value)
-                            })
+                            onEvent(
+                                when {
+                                    type == DailyTargetType.Duration -> StatisticsEvent.UpdateDailyDurationTargetMinutes(value)
+                                    usesWords -> StatisticsEvent.UpdateDailyWordTarget(value)
+                                    else -> StatisticsEvent.UpdateDailyCharacterTarget(value)
+                                },
+                            )
                         },
                     )
                 }

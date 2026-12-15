@@ -1434,4 +1434,13 @@
     <string name="reader_count_words" comment="Reader progress count unit">Words</string>
     <string name="reader_count_pages" comment="Reader progress count unit">Pages</string>
     <string name="reader_page_measurement_failed">Could not calculate reader pages</string>
+    <string name="statistics_language_all">All Languages</string>
+    <string name="statistics_words_read">Words Read</string>
+    <string name="statistics_target_type_words" comment="Daily target type option for English word goals, distinct from reader progress count unit.">Words</string>
+    <plurals name="statistics_words_value">
+        <item quantity="one">%1$s word</item>
+        <item quantity="other">%1$s words</item>
+    </plurals>
+    <string name="statistics_goal_words_link_format">/ %1$s word goal</string>
+    <string name="statistics_goal_words_per_day">words per day</string>
 </resources>

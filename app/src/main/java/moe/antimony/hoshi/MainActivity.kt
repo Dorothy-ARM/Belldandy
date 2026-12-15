@@ -107,7 +107,9 @@ class MainActivity : AppCompatActivity() {
                             readerKeyEventHandler = handler
                         }
                     )
-                    DownloadedUpdatePrompt()
+                    if (BuildConfig.UPSTREAM_APP_UPDATES_ENABLED) {
+                        DownloadedUpdatePrompt()
+                    }
                     SyncAttachPrompt()
                 }
             }

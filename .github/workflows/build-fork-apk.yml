@@ -5,13 +5,13 @@ name: Build Fork APK
   workflow_dispatch:
     inputs:
       build_type:
-        description: "Build variant (debug installs side-by-side as Hoshi Debug; release requires ANDROID_KEYSTORE_* secrets)"
+        description: "Build variant (release produces a minified single-ABI signed APK; debug installs side-by-side as Hoshi Debug)"
         required: true
-        default: "debug"
+        default: "release"
         type: choice
         options:
-          - debug
           - release
+          - debug
       abi:
         description: "Target ABI for release build (ignored for debug)"
         required: true
@@ -20,42 +20,84 @@ name: Build Fork APK
         options:
           - arm64-v8a
           - armeabi-v7a
+      application_id_suffix:
+        description: "Release applicationId suffix for side-by-side install (e.g. .en -> moe.antimony.hoshi.en; leave blank for upstream ID)"
+        required: false
+        default: ".en"
+        type: string
+      app_label:
+        description: "Release launcher label (default Hoshi EN)"
+        required: false
+        default: "Hoshi EN"
+        type: string
+      version_code:
+        description: "Optional integer versionCode override (leave blank for default)"
+        required: false
+        default: ""
+        type: string
+      version_name:
+        description: "Optional versionName override (leave blank for default)"
+        required: false
+        default: ""
+        type: string
+      publish_release_tag:
+        description: "Optional GitHub Release tag starting with 'en-' (e.g. en-v1.5.0-1) for direct phone download; leave blank to upload artifact only"
+        required: false
+        default: ""
+        type: string
+      expected_cert_sha256:
+        description: "Optional expected signing certificate SHA-256 hex digest (auto-enforced on Dorothy-ARM/Hoshi-Reader-Android if blank)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  build-apk:
-    name: Build Fork APK (${{ inputs.build_type }})
+  verify:
+    name: Verify tests and lint (no secrets)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
 
     env:
       CMAKE_VERSION: "3.31.6"
       NDK_VERSION: "29.0.14206865"
 
     steps:
-      - name: Validate release signing secrets
-        if: inputs.build_type == 'release'
+      - name: Validate workflow inputs
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_RELEASE_TAG: ${{ inputs.publish_release_tag }}
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
         shell: bash
         run: |
           set -euo pipefail
-          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [[ -z "${!var}" ]]; then
-              echo "Missing required release signing secret: ${var}. Configure all four ANDROID_KEYSTORE_* secrets or choose build_type=debug." >&2
+          if [[ -n "${INPUT_SUFFIX}" && ! "${INPUT_SUFFIX}" =~ ^\.[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$ ]]; then
+            echo "Invalid application_id_suffix: ${INPUT_SUFFIX}" >&2
+            exit 1
+          fi
+          if [[ -n "${INPUT_VERSION_CODE}" && ! "${INPUT_VERSION_CODE}" =~ ^[0-9]+$ ]]; then
+            echo "version_code must be a positive integer. Got: ${INPUT_VERSION_CODE}" >&2
+            exit 1
+          fi
+          if [[ -n "${INPUT_RELEASE_TAG}" ]]; then
+            if [[ "${INPUT_BUILD_TYPE}" != "release" ]]; then
+              echo "publish_release_tag is only supported for build_type=release." >&2
               exit 1
             fi
-          done
+            if [[ ! "${INPUT_RELEASE_TAG}" =~ ^en-[A-Za-z0-9._-]+$ ]]; then
+              echo "publish_release_tag must start with 'en-' (e.g. en-v1.5.0-1) so it never triggers upstream v* release workflows. Got: ${INPUT_RELEASE_TAG}" >&2
+              exit 1
+            fi
+          fi
 
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Initialize required submodules and apply English patch
         shell: bash
@@ -85,8 +127,7 @@ jobs:
             "build-tools;37.0.0" \
             "cmake;${CMAKE_VERSION}" \
             "ndk;${NDK_VERSION}"
-          ndk_home="${ANDROID_HOME}/ndk/${NDK_VERSION}"
-          echo "ANDROID_NDK_HOME=${ndk_home}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
 
       - name: Run hoshidicts English C++ tests
         shell: bash
@@ -104,6 +145,13 @@ jobs:
             -DCMAKE_CXX_COMPILER=g++-14
           "${cmake_bin}" --build /tmp/hoshi-en-native-host -j "$(nproc)"
           "${ctest_bin}" --test-dir /tmp/hoshi-en-native-host --output-on-failure
+
+      - name: Run Python workflow tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install -r tools/tests/requirements.txt
+          python3 -m unittest discover -s tools/tests -p 'test_*.py'
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -126,6 +174,140 @@ jobs:
       - name: Restore Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Run full JVM unit tests and Android Lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --stacktrace \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            :app:testDebugUnitTest \
+            :app:lintDebug
+
+      - name: Upload failure reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-verify-failure-reports
+          path: |
+            app/build/test-results/
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build-apk:
+    name: Assemble Fork APK (${{ inputs.build_type }})
+    needs: [verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      apk_filename: ${{ steps.meta.outputs.apk_filename }}
+      checksum_filename: ${{ steps.meta.outputs.checksum_filename }}
+      commit_sha: ${{ steps.meta.outputs.commit_sha }}
+      package_name: ${{ steps.verify_apk.outputs.package_name }}
+      version_name: ${{ steps.verify_apk.outputs.version_name }}
+      version_code: ${{ steps.verify_apk.outputs.version_code }}
+      apk_size_mb: ${{ steps.verify_apk.outputs.apk_size_mb }}
+      cert_sha256: ${{ steps.verify_apk.outputs.cert_sha256 }}
+
+    env:
+      CMAKE_VERSION: "3.31.6"
+      NDK_VERSION: "29.0.14206865"
+
+    steps:
+      - name: Enforce trusted branch for signed release builds
+        if: inputs.build_type == 'release'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "Signed release builds are restricted to refs/heads/main. Current ref: ${GITHUB_REF}" >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Initialize required submodules and apply English patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule update --init --recursive third_party/hoshidicts-kotlin-bridge
+          bash tools/apply-hoshidicts-patch.sh
+          git submodule status --recursive
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager \
+            "platforms;android-37.1" \
+            "build-tools;37.0.0" \
+            "cmake;${CMAKE_VERSION}" \
+            "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src/main/rust/hoshiepub
+
+      - name: Install cargo-ndk
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --locked
+          fi
+
+      - name: Restore Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve artifact metadata
+        id: meta
+        env:
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+          INPUT_ABI: ${{ inputs.abi }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit_sha="$(git rev-parse HEAD)"
+          if [[ "${INPUT_BUILD_TYPE}" == "release" ]]; then
+            artifact_name="hoshi-en-release-${INPUT_ABI}-apk"
+            apk_filename="Hoshi-EN-release-${INPUT_ABI}.apk"
+            checksum_filename="SHA256SUMS-${INPUT_ABI}.txt"
+          else
+            artifact_name="hoshi-en-debug-apk"
+            apk_filename="Hoshi-EN-debug.apk"
+            checksum_filename="SHA256SUMS-debug.txt"
+          fi
+          {
+            echo "commit_sha=${commit_sha}"
+            echo "artifact_name=${artifact_name}"
+            echo "apk_filename=${apk_filename}"
+            echo "checksum_filename=${checksum_filename}"
+          } >> "${GITHUB_OUTPUT}"
+
       - name: Configure persistent debug keystore (optional)
         if: inputs.build_type == 'debug'
         env:
@@ -137,76 +319,263 @@ jobs:
             mkdir -p "${HOME}/.android"
             printf '%s' "${DEBUG_KEYSTORE_BASE64}" | base64 --decode > "${HOME}/.android/debug.keystore"
             echo "Using persistent DEBUG_KEYSTORE_BASE64 for consistent in-place upgrades."
-          else
-            {
-              echo "### Signing Note"
-              echo "No \`DEBUG_KEYSTORE_BASE64\` secret was set, so Gradle generated an ephemeral debug signing key for this run."
-              echo "To upgrade future debug APKs in-place without uninstalling (preserving books/dictionaries), generate a debug keystore once and save its base64 as \`DEBUG_KEYSTORE_BASE64\`:"
-              echo '```bash'
-              echo 'keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"'
-              echo 'base64 -w0 debug.keystore'
-              echo '```'
-            } >> "${GITHUB_STEP_SUMMARY}"
           fi
 
-      - name: Decode release keystore
+      - name: Assemble debug APK
+        if: inputs.build_type == 'debug'
+        env:
+          COMMIT_SHA: ${{ steps.meta.outputs.commit_sha }}
+          APK_FILENAME: ${{ steps.meta.outputs.apk_filename }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --stacktrace \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            assembleDebug \
+            "-PbuildCommitSha=${COMMIT_SHA}" \
+            "-PforkRepositoryUrl=${REPO_URL}" \
+            "-PdisableUpstreamAppUpdates=true"
+          mkdir -p fork-apk-assets
+          cp app/build/outputs/apk/debug/app-debug.apk "fork-apk-assets/${APK_FILENAME}"
+          cp LICENSE fork-apk-assets/LICENSE
+          cp patches/THIRD_PARTY_NOTICES.md fork-apk-assets/THIRD_PARTY_NOTICES.md
+
+      - name: Decode release keystore and assemble signed release APK
         if: inputs.build_type == 'release'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          keystore="${RUNNER_TEMP}/hoshi-fork-release.jks"
-          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${keystore}"
-          echo "ANDROID_KEYSTORE_FILE=${keystore}" >> "${GITHUB_ENV}"
-
-      - name: Run Sasayaki unit tests and assemble debug APK
-        if: inputs.build_type == 'debug'
-        shell: bash
-        run: |
-          set -euo pipefail
-          ./gradlew --no-daemon --stacktrace \
-            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
-            :app:testDebugUnitTest --tests moe.antimony.hoshi.features.sasayaki.SasayakiMatcherTest
-          ./gradlew --no-daemon --stacktrace \
-            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
-            assembleDebug
-          mkdir -p fork-apk-assets
-          cp app/build/outputs/apk/debug/app-debug.apk "fork-apk-assets/Hoshi-English-debug.apk"
-          cp LICENSE fork-apk-assets/LICENSE
-          cp patches/THIRD_PARTY_NOTICES.md fork-apk-assets/THIRD_PARTY_NOTICES.md
-
-      - name: Run Sasayaki unit tests and assemble signed release APK
-        if: inputs.build_type == 'release'
-        env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          INPUT_ABI: ${{ inputs.abi }}
+          INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
+          INPUT_APP_LABEL: ${{ inputs.app_label }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          COMMIT_SHA: ${{ steps.meta.outputs.commit_sha }}
+          APK_FILENAME: ${{ steps.meta.outputs.apk_filename }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
-          commit_sha="$(git rev-parse HEAD)"
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!var}" ]]; then
+              echo "Missing required release signing secret: ${var}. Configure all four signing secrets or choose build_type=debug." >&2
+              exit 1
+            fi
+          done
+          keystore="${RUNNER_TEMP}/hoshi-fork-release.p12"
+          trap 'rm -f "${keystore}"' EXIT
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${keystore}"
+          chmod 600 "${keystore}"
+          export ANDROID_KEYSTORE_FILE="${keystore}"
+
+          gradle_args=(
+            assembleRelease
+            "-PreleaseAbi=${INPUT_ABI}"
+            "-PbuildCommitSha=${COMMIT_SHA}"
+            "-PforkRepositoryUrl=${REPO_URL}"
+            "-PdisableUpstreamAppUpdates=true"
+          )
+          if [[ -n "${INPUT_SUFFIX}" ]]; then
+            gradle_args+=("-PforkApplicationIdSuffix=${INPUT_SUFFIX}")
+          fi
+          if [[ -n "${INPUT_APP_LABEL}" ]]; then
+            gradle_args+=("-PforkAppLabel=${INPUT_APP_LABEL}")
+          fi
+          if [[ -n "${INPUT_VERSION_CODE}" ]]; then
+            gradle_args+=("-PreleaseVersionCode=${INPUT_VERSION_CODE}")
+          fi
+          if [[ -n "${INPUT_VERSION_NAME}" ]]; then
+            gradle_args+=("-PreleaseVersionName=${INPUT_VERSION_NAME}")
+          fi
+
           ./gradlew --no-daemon --stacktrace \
             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
-            :app:testDebugUnitTest --tests moe.antimony.hoshi.features.sasayaki.SasayakiMatcherTest
-          ./gradlew --no-daemon --stacktrace \
-            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
-            assembleRelease \
-            "-PreleaseAbi=${{ inputs.abi }}" \
-            "-PbuildCommitSha=${commit_sha}"
+            "${gradle_args[@]}"
+
           mkdir -p fork-apk-assets
-          cp app/build/outputs/apk/release/app-release.apk "fork-apk-assets/Hoshi-English-release-${{ inputs.abi }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "fork-apk-assets/${APK_FILENAME}"
           cp LICENSE fork-apk-assets/LICENSE
           cp patches/THIRD_PARTY_NOTICES.md fork-apk-assets/THIRD_PARTY_NOTICES.md
+
+      - name: Verify APK metadata, ABI contents, and signature
+        id: verify_apk
+        env:
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+          INPUT_ABI: ${{ inputs.abi }}
+          INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
+          INPUT_EXPECTED_CERT: ${{ inputs.expected_cert_sha256 }}
+          APK_FILENAME: ${{ steps.meta.outputs.apk_filename }}
+          CHECKSUM_FILENAME: ${{ steps.meta.outputs.checksum_filename }}
+          COMMIT_SHA: ${{ steps.meta.outputs.commit_sha }}
+          REPO_NAME: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk_path="fork-apk-assets/${APK_FILENAME}"
+          aapt2="${ANDROID_HOME}/build-tools/37.0.0/aapt2"
+          apksigner="${ANDROID_HOME}/build-tools/37.0.0/apksigner"
+
+          badging="$("${aapt2}" dump badging "${apk_path}")"
+          pkg_line="$(printf '%s\n' "${badging}" | grep -m1 '^package:')"
+          package_name="$(printf '%s\n' "${pkg_line}" | sed -n "s/.*name='\([^']*\)'.*/\1/p")"
+          version_code="$(printf '%s\n' "${pkg_line}" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+          version_name="$(printf '%s\n' "${pkg_line}" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          app_label="$(printf '%s\n' "${badging}" | sed -n "s/^application-label:'\([^']*\)'.*/\1/p" | head -n1)"
+
+          if [[ "${INPUT_BUILD_TYPE}" == "release" ]]; then
+            expected_pkg="moe.antimony.hoshi${INPUT_SUFFIX}"
+          else
+            expected_pkg="moe.antimony.hoshi.debug"
+          fi
+          if [[ "${package_name}" != "${expected_pkg}" ]]; then
+            echo "Unexpected package name: expected ${expected_pkg}, got ${package_name}" >&2
+            exit 1
+          fi
+
+          apk_entries="$(unzip -Z1 "${apk_path}")"
+          abis="$(printf '%s\n' "${apk_entries}" | awk -F/ '$1 == "lib" && NF >= 3 { print $2 }' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+          if [[ "${INPUT_BUILD_TYPE}" == "release" ]]; then
+            if [[ "${abis}" != "${INPUT_ABI}" ]]; then
+              echo "Unexpected native ABIs in release APK: expected '${INPUT_ABI}', got '${abis}'" >&2
+              exit 1
+            fi
+            for required_lib in libhoshidicts_jni.so libhoshilocalaudio_jni.so libhoshiepub.so; do
+              if ! printf '%s\n' "${apk_entries}" | grep -Fxq "lib/${INPUT_ABI}/${required_lib}"; then
+                echo "Missing required native library: lib/${INPUT_ABI}/${required_lib}" >&2
+                exit 1
+              fi
+            done
+          fi
+
+          sig_output="$("${apksigner}" verify --verbose --print-certs "${apk_path}")"
+          cert_sha256="$(printf '%s\n' "${sig_output}" | sed -n 's/.*Signer #1 certificate SHA-256 digest: //p' | head -n1 | tr '[:upper:]' '[:lower:]')"
+          if [[ -z "${cert_sha256}" ]]; then
+            echo "Failed to read signing certificate SHA-256 digest." >&2
+            exit 1
+          fi
+          expected_cert="$(printf '%s' "${INPUT_EXPECTED_CERT}" | tr '[:upper:]' '[:lower:]')"
+          if [[ -z "${expected_cert}" && "${INPUT_BUILD_TYPE}" == "release" && "${REPO_NAME}" == "Dorothy-ARM/Hoshi-Reader-Android" ]]; then
+            expected_cert="5815386cb0ba329b1c87ab16ac318e4bc652d49945571f6fb024a6610910fc36"
+          fi
+          if [[ -n "${expected_cert}" && "${cert_sha256}" != "${expected_cert}" ]]; then
+            echo "Signing certificate SHA-256 mismatch: expected ${expected_cert}, got ${cert_sha256}" >&2
+            exit 1
+          fi
+
+          size_bytes="$(stat -c%s "${apk_path}")"
+          size_mb="$(awk -v b="${size_bytes}" 'BEGIN { printf "%.2f", b / 1048576 }')"
+          (cd fork-apk-assets && sha256sum "${APK_FILENAME}" > "${CHECKSUM_FILENAME}")
+
+          {
+            echo "package_name=${package_name}"
+            echo "version_name=${version_name}"
+            echo "version_code=${version_code}"
+            echo "apk_size_mb=${size_mb}"
+            echo "cert_sha256=${cert_sha256}"
+          } >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "### Fork APK Build Summary"
+            echo "- **File**: \`${APK_FILENAME}\` (**${size_mb} MiB** / ${size_bytes} bytes)"
+            echo "- **Package ID**: \`${package_name}\`"
+            echo "- **App Label**: \`${app_label}\`"
+            echo "- **Version**: \`${version_name}\` (\`versionCode=${version_code}\`)"
+            echo "- **Native ABIs**: \`${abis}\`"
+            echo "- **Signing Cert SHA-256**: \`${cert_sha256}\`"
+            echo "- **Commit**: \`${COMMIT_SHA}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: hoshi-english-${{ inputs.build_type }}-apk
+          name: ${{ steps.meta.outputs.artifact_name }}
           path: fork-apk-assets/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
 
-      - name: Clean up release keystore
+      - name: Clean up release keystore (defense-in-depth)
         if: always() && inputs.build_type == 'release'
-        run: rm -f "${RUNNER_TEMP}/hoshi-fork-release.jks"
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/hoshi-fork-release.p12"
+
+  publish-release:
+    name: Publish Fork GitHub Release
+    if: inputs.build_type == 'release' && inputs.publish_release_tag != ''
+    needs: [build-apk]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-apk.outputs.artifact_name }}
+          path: release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.publish_release_tag }}
+          COMMIT_SHA: ${{ needs.build-apk.outputs.commit_sha }}
+          APK_FILENAME: ${{ needs.build-apk.outputs.apk_filename }}
+          CHECKSUM_FILENAME: ${{ needs.build-apk.outputs.checksum_filename }}
+          PKG_NAME: ${{ needs.build-apk.outputs.package_name }}
+          VER_NAME: ${{ needs.build-apk.outputs.version_name }}
+          VER_CODE: ${{ needs.build-apk.outputs.version_code }}
+          SIZE_MB: ${{ needs.build-apk.outputs.apk_size_mb }}
+          CERT_SHA256: ${{ needs.build-apk.outputs.cert_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          existing_tag_sha="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq '.object.sha' 2>/dev/null || true)"
+          if [[ -n "${existing_tag_sha}" ]]; then
+            tag_type="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq '.object.type')"
+            if [[ "${tag_type}" == "tag" ]]; then
+              existing_tag_sha="$(gh api "repos/${GH_REPO}/git/tags/${existing_tag_sha}" --jq '.object.sha')"
+            fi
+            if [[ "${existing_tag_sha}" != "${COMMIT_SHA}" ]]; then
+              echo "Tag ${TAG} already points to ${existing_tag_sha}, refusing to attach APK from ${COMMIT_SHA}. Choose a new tag name." >&2
+              exit 1
+            fi
+          fi
+
+          if [[ "${PKG_NAME}" != "moe.antimony.hoshi" ]]; then
+            pkg_note=" (installs side-by-side with official Hoshi Reader)"
+          else
+            pkg_note=""
+          fi
+
+          cat > release_notes.md <<EOF
+          ## Hoshi EN (${VER_NAME}, build ${VER_CODE})
+
+          - **APK**: \`${APK_FILENAME}\` (${SIZE_MB} MiB)
+          - **Package ID**: \`${PKG_NAME}\`${pkg_note}
+          - **Signing Cert SHA-256**: \`${CERT_SHA256}\`
+          - **Commit**: \`${COMMIT_SHA}\`
+
+          Includes Fushi-derived English deinflection & lookup fixes, case-insensitive English Sasayaki SRT matching, and English reading statistics support.
+          See bundled \`LICENSE\` and \`THIRD_PARTY_NOTICES.md\` for GPLv3 and attribution notices.
+          EOF
+
+          if gh release view "${TAG}" --repo "${GH_REPO}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --repo "${GH_REPO}" --title "Hoshi EN ${TAG}" --notes-file release_notes.md
+          else
+            gh release create "${TAG}" \
+              --repo "${GH_REPO}" \
+              --target "${COMMIT_SHA}" \
+              --title "Hoshi EN ${TAG}" \
+              --notes-file release_notes.md
+          fi
+
+          gh release upload "${TAG}" \
+            --repo "${GH_REPO}" \
+            "release-assets/${APK_FILENAME}" \
+            "release-assets/${CHECKSUM_FILENAME}" \
+            "release-assets/LICENSE" \
+            "release-assets/THIRD_PARTY_NOTICES.md" \
+            --clobber

@@ -26,6 +26,21 @@ val releaseAbi = providers.gradleProperty("releaseAbi").getOrElse("arm64-v8a")
 require(releaseAbi in listOf("arm64-v8a", "armeabi-v7a", "x86_64"))
 val releaseVersionName = providers.gradleProperty("releaseVersionName").orNull
 val releaseVersionCode = providers.gradleProperty("releaseVersionCode").orNull?.toIntOrNull()
+val forkApplicationIdSuffix = providers.gradleProperty("forkApplicationIdSuffix").orNull?.trim().orEmpty()
+require(
+    forkApplicationIdSuffix.isEmpty() ||
+        forkApplicationIdSuffix.matches(Regex("\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*"))
+) {
+    "forkApplicationIdSuffix must be empty or a dot-prefixed package suffix such as .en"
+}
+val forkAppLabel = providers.gradleProperty("forkAppLabel").orNull?.trim().orEmpty()
+val forkRepositoryUrl = providers.gradleProperty("forkRepositoryUrl").orNull?.trim().orEmpty()
+    .ifEmpty { "https://github.com/HuangAntimony/Hoshi-Reader-Android" }
+require('"' !in forkRepositoryUrl && '\\' !in forkRepositoryUrl) {
+    "forkRepositoryUrl must not contain quotes or backslashes."
+}
+val disableUpstreamAppUpdates = providers.gradleProperty("disableUpstreamAppUpdates").orNull?.toBooleanStrictOrNull()
+    ?: forkApplicationIdSuffix.isNotEmpty()
 val buildCommitSha = providers.gradleProperty("buildCommitSha").orElse(
     if (rootProject.file(".git").exists()) {
         providers.exec {
@@ -85,6 +100,8 @@ android {
         releaseVersionCode?.let { versionCode = it }
         releaseVersionName?.let { versionName = it }
         buildConfigField("String", "BUILD_COMMIT_SHA", "\"$buildCommitSha\"")
+        buildConfigField("String", "BUILD_REPOSITORY_URL", "\"$forkRepositoryUrl\"")
+        buildConfigField("boolean", "UPSTREAM_APP_UPDATES_ENABLED", (!disableUpstreamAppUpdates).toString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild {
@@ -98,6 +115,11 @@ android {
         signingConfigs {
             create("release") {
                 storeFile = file(releaseKeystorePath!!)
+                if (releaseKeystorePath.endsWith(".p12", ignoreCase = true) ||
+                    releaseKeystorePath.endsWith(".pkcs12", ignoreCase = true)
+                ) {
+                    storeType = "PKCS12"
+                }
                 storePassword = releaseKeystorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
@@ -110,8 +132,9 @@ android {
             val key = "HOSHI_GOOGLE_CLIENT_ID_${name.uppercase()}"
             val clientId = providers.environmentVariable(key).getOrElse(secrets.getProperty(key, "")).trim()
             buildConfigField("String", "HOSHI_GOOGLE_CLIENT_ID", "\"$clientId\"")
+            val suffix = if (name == "release") forkApplicationIdSuffix else ""
             manifestPlaceholders["googleOAuthRedirectScheme"] = clientId.split('.').reversed().joinToString(".")
-                .ifEmpty { "moe.antimony.hoshi.$name.oauth" }
+                .ifEmpty { "moe.antimony.hoshi$suffix.$name.oauth" }
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -123,7 +146,10 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            manifestPlaceholders["appLabel"] = "Hoshi Reader"
+            if (forkApplicationIdSuffix.isNotEmpty()) {
+                applicationIdSuffix = forkApplicationIdSuffix
+            }
+            manifestPlaceholders["appLabel"] = forkAppLabel.ifEmpty { "Hoshi Reader" }
             ndk {
                 // Each release APK targets one ABI. CI publishes ARM builds, and debug also supports x86_64.
                 //noinspection ChromeOsAbiSupport

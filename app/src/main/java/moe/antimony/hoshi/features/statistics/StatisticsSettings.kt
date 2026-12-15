@@ -22,6 +22,8 @@ internal class StatisticsSettingsRepository(
             preferences[KEY_DAILY_TARGET_TYPE] = next.dailyTargetType.name
             preferences[KEY_DAILY_CHARACTER_TARGET] = next.dailyCharacterTarget
             preferences[KEY_DAILY_DURATION_TARGET_MINUTES] = next.dailyDurationTargetMinutes
+            preferences[KEY_DAILY_WORD_TARGET_TYPE] = next.dailyWordTargetType.name
+            preferences[KEY_DAILY_WORD_TARGET] = next.dailyWordTarget
         }
     }
 
@@ -33,12 +35,18 @@ internal class StatisticsSettingsRepository(
                 ?: StatisticsTargetDefaults.DailyCharacterTarget,
             dailyDurationTargetMinutes = this[KEY_DAILY_DURATION_TARGET_MINUTES]
                 ?: StatisticsTargetDefaults.DailyDurationTargetMinutes,
+            dailyWordTargetType = DailyTargetType.entries.firstOrNull { it.name == this[KEY_DAILY_WORD_TARGET_TYPE] }
+                ?: DailyTargetType.Characters,
+            dailyWordTarget = this[KEY_DAILY_WORD_TARGET]
+                ?: StatisticsTargetDefaults.DailyWordTarget,
         ).coerceStatisticsTargetSettings()
 
     private companion object {
         val KEY_DAILY_TARGET_TYPE = stringPreferencesKey("statisticsDailyTargetType")
         val KEY_DAILY_CHARACTER_TARGET = intPreferencesKey("statisticsDailyCharacterTarget")
         val KEY_DAILY_DURATION_TARGET_MINUTES = intPreferencesKey("statisticsDailyDurationTargetMinutes")
+        val KEY_DAILY_WORD_TARGET_TYPE = stringPreferencesKey("statisticsDailyWordTargetType")
+        val KEY_DAILY_WORD_TARGET = intPreferencesKey("statisticsDailyWordTarget")
     }
 }
 
@@ -48,6 +56,11 @@ internal fun StatisticsTargetSettings.coerceStatisticsTargetSettings(): Statisti
             min = StatisticsTargetDefaults.MinDailyCharacterTarget,
             max = StatisticsTargetDefaults.MaxDailyCharacterTarget,
             step = StatisticsTargetDefaults.DailyCharacterTargetStep,
+        ),
+        dailyWordTarget = dailyWordTarget.snapToStep(
+            min = StatisticsTargetDefaults.MinDailyWordTarget,
+            max = StatisticsTargetDefaults.MaxDailyWordTarget,
+            step = StatisticsTargetDefaults.DailyWordTargetStep,
         ),
         dailyDurationTargetMinutes = dailyDurationTargetMinutes.snapToStep(
             min = StatisticsTargetDefaults.MinDailyDurationTargetMinutes,

@@ -234,7 +234,8 @@ class BookRepository private constructor(
         val changed = old != null && (old.displayTitle != updated.displayTitle || old.author != updated.author)
         sidecarDataSource.saveMetadata(bookRoot, updated)
         if (old?.id != updated.id || old.displayTitle != updated.displayTitle ||
-            old.cover != updated.cover || old.epubRemoved != updated.epubRemoved
+            old.cover != updated.cover || old.epubRemoved != updated.epubRemoved ||
+            old.profileId != updated.profileId || old.bookLanguage != updated.bookLanguage
         ) {
             statisticsStore.invalidateSnapshot()
         }

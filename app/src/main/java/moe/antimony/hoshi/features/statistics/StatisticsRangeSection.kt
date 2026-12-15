@@ -54,9 +54,13 @@ internal fun StatisticsReadingTimeSection(
     today: java.time.LocalDate,
     onEvent: (StatisticsEvent) -> Unit,
     modifier: Modifier = Modifier,
+    usesWords: Boolean = false,
+    selectedLanguageId: String? = null,
 ) {
     val onSelectBucket: (String?) -> Unit = { onEvent(StatisticsEvent.SelectTrendBucket(it)) }
-    val pager = rememberStatisticsChartPagerState(currentRange) { onEvent(StatisticsEvent.SelectPeriodPage(it)) }
+    val pager = rememberStatisticsChartPagerState(currentRange, selectedLanguageId = selectedLanguageId) {
+        onEvent(StatisticsEvent.SelectPeriodPage(it))
+    }
     val summary = currentRange.summary
     val selectedBucket = currentRange.selectedBucket
     val showTotal = selectedBucket != null
@@ -123,8 +127,17 @@ internal fun StatisticsReadingTimeSection(
             onSelectBucket = onSelectBucket,
         )
         Spacer(Modifier.height(12.dp))
-        StatisticsSummaryRow(stringResource(R.string.statistics_characters_read), formatStatisticsGroupedCount(summary.totalCharacters))
-        StatisticsSummaryRow(stringResource(R.string.statistics_average_speed), stringResource(R.string.statistics_speed_value_format, formatStatisticsGroupedCount(summary.averageSpeedPerHour)))
+        StatisticsSummaryRow(
+            stringResource(if (usesWords) R.string.statistics_words_read else R.string.statistics_characters_read),
+            formatStatisticsGroupedCount(statisticsDisplayCount(summary.totalCharacters, usesWords)),
+        )
+        StatisticsSummaryRow(
+            stringResource(R.string.statistics_average_speed),
+            stringResource(
+                R.string.statistics_speed_value_format,
+                formatStatisticsGroupedCount(statisticsDisplayCount(summary.averageSpeedPerHour, usesWords)),
+            ),
+        )
         if (!showTotal) {
             StatisticsSummaryRow(stringResource(R.string.statistics_total_time), formatStatisticsDuration(summary.readingSeconds))
         }

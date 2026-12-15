@@ -25,6 +25,7 @@ internal fun StatisticsHistoryGrid(
     settings: StatisticsTargetSettings,
     today: LocalDate,
     modifier: Modifier = Modifier,
+    usesWords: Boolean = false,
 ) {
     val shortDatePattern = stringResource(R.string.statistics_history_short_date_pattern)
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -66,8 +67,10 @@ internal fun StatisticsHistoryGrid(
             ),
             HistoryMetricValue(
                 title = stringResource(R.string.statistics_best_day),
-                value = when (settings.dailyTargetType) {
-                    DailyTargetType.Characters -> formatStatisticsGroupedCount(history.bestDay?.totalCharacters ?: 0)
+                value = when (settings.effectiveDailyTargetType(usesWords)) {
+                    DailyTargetType.Characters -> formatStatisticsGroupedCount(
+                        statisticsDisplayCount(history.bestDay?.totalCharacters ?: 0, usesWords),
+                    )
                     DailyTargetType.Duration -> formatStatisticsDuration(history.bestDay?.readingSeconds ?: 0.0)
                 },
                 detail = history.bestDay?.let { formatStatisticsHistoryDate(it.date, today, shortDatePattern) },

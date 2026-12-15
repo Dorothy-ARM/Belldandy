@@ -34,13 +34,25 @@ internal data class StatisticsTargetSettings(
     val dailyTargetType: DailyTargetType = DailyTargetType.Characters,
     val dailyCharacterTarget: Int = StatisticsTargetDefaults.DailyCharacterTarget,
     val dailyDurationTargetMinutes: Int = StatisticsTargetDefaults.DailyDurationTargetMinutes,
-)
+    val dailyWordTargetType: DailyTargetType = DailyTargetType.Characters,
+    val dailyWordTarget: Int = StatisticsTargetDefaults.DailyWordTarget,
+) {
+    fun effectiveDailyTargetType(usesWords: Boolean): DailyTargetType =
+        if (usesWords) dailyWordTargetType else dailyTargetType
+
+    fun effectiveDailyCountTarget(usesWords: Boolean): Int =
+        if (usesWords) dailyWordTarget else dailyCharacterTarget
+}
 
 internal object StatisticsTargetDefaults {
     const val DailyCharacterTarget = 5_000
     const val MinDailyCharacterTarget = 500
     const val MaxDailyCharacterTarget = 200_000
     const val DailyCharacterTargetStep = 500
+    const val DailyWordTarget = 1_000
+    const val MinDailyWordTarget = 100
+    const val MaxDailyWordTarget = 40_000
+    const val DailyWordTargetStep = 100
     const val DailyDurationTargetMinutes = 30
     const val MinDailyDurationTargetMinutes = 5
     const val MaxDailyDurationTargetMinutes = 720
@@ -56,6 +68,7 @@ internal data class StatisticsBookContribution(
     val characters: Int,
     val readingSeconds: Double,
     val epubRemoved: Boolean = false,
+    val languageId: String? = null,
 )
 
 internal data class StatisticsDayAggregate(
@@ -101,6 +114,7 @@ internal data class BookDistributionRow(
     val readingSeconds: Double,
     val timeFraction: Float,
     val epubRemoved: Boolean = false,
+    val languageId: String? = null,
 )
 
 internal data class StatisticsHeatmapDayUi(
@@ -167,14 +181,22 @@ internal data class StatisticsUiState(
     val emptyState: StatisticsEmptyState? = null,
     val history: StatisticsHistoryUi = StatisticsHistoryUi(),
     val loadError: UiText? = null,
-)
+    val availableLanguages: List<String> = emptyList(),
+    val selectedLanguageId: String? = null,
+) {
+    val usesWords: Boolean
+        get() = isWordMetricLanguage(selectedLanguageId)
+}
 
 internal sealed interface StatisticsEvent {
     data object OpenTargetSettings : StatisticsEvent
     data object DismissTargetSettings : StatisticsEvent
     data class SelectDailyTargetType(val type: DailyTargetType) : StatisticsEvent
+    data class SelectDailyWordTargetType(val type: DailyTargetType) : StatisticsEvent
     data class UpdateDailyCharacterTarget(val characters: Int) : StatisticsEvent
+    data class UpdateDailyWordTarget(val words: Int) : StatisticsEvent
     data class UpdateDailyDurationTargetMinutes(val minutes: Int) : StatisticsEvent
+    data class SelectLanguage(val languageId: String?) : StatisticsEvent
     data class SelectRangeMode(val mode: StatisticsRangeMode) : StatisticsEvent
     data class SelectPeriodPage(val index: Int) : StatisticsEvent
     data class SelectTrendBucket(val key: String?) : StatisticsEvent
