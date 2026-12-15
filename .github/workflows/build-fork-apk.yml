@@ -463,8 +463,14 @@ jobs:
             done
           fi
 
-          sig_output="$("${apksigner}" verify --verbose --print-certs "${apk_path}")"
-          cert_sha256="$(printf '%s\n' "${sig_output}" | sed -n 's/.*Signer #1 certificate SHA-256 digest: //p' | head -n1 | tr '[:upper:]' '[:lower:]')"
+          sig_output="$("${apksigner}" verify --verbose --print-certs "${apk_path}" 2>&1)"
+          printf '%s\n' "${sig_output}"
+          cert_sha256="$(SIG_OUT="${sig_output}" python3 - <<'PY'
+          import os, re
+          m = re.search(r"certificate SHA-256 digest:\s*([0-9a-fA-F]{64})", os.environ["SIG_OUT"])
+          print(m.group(1).lower() if m else "")
+          PY
+          )"
           if [[ -z "${cert_sha256}" ]]; then
             echo "Failed to read signing certificate SHA-256 digest." >&2
             exit 1
