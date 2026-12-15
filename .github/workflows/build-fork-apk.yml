@@ -293,11 +293,11 @@ jobs:
           set -euo pipefail
           commit_sha="$(git rev-parse HEAD)"
           if [[ "${INPUT_BUILD_TYPE}" == "release" ]]; then
-            artifact_name="hoshi-en-release-${INPUT_ABI}-apk"
+            artifact_name="hoshi-fork-release-${INPUT_ABI}-apk"
             apk_filename="Hoshi-EN-release-${INPUT_ABI}.apk"
             checksum_filename="SHA256SUMS-${INPUT_ABI}.txt"
           else
-            artifact_name="hoshi-en-debug-apk"
+            artifact_name="hoshi-fork-debug-apk"
             apk_filename="Hoshi-EN-debug.apk"
             checksum_filename="SHA256SUMS-debug.txt"
           fi
@@ -419,11 +419,26 @@ jobs:
           apksigner="${ANDROID_HOME}/build-tools/37.0.0/apksigner"
 
           badging="$("${aapt2}" dump badging "${apk_path}")"
-          pkg_line="$(printf '%s\n' "${badging}" | grep -m1 '^package:')"
-          package_name="$(printf '%s\n' "${pkg_line}" | sed -n "s/.*name='\([^']*\)'.*/\1/p")"
-          version_code="$(printf '%s\n' "${pkg_line}" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
-          version_name="$(printf '%s\n' "${pkg_line}" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
-          app_label="$(printf '%s\n' "${badging}" | sed -n "s/^application-label:'\([^']*\)'.*/\1/p" | head -n1)"
+          eval "$(BADGING="${badging}" python3 - <<'PY'
+import os, re, shlex
+badging = os.environ["BADGING"]
+pkg_line = next((l for l in badging.splitlines() if l.startswith("package:")), "")
+def extract(pattern, text):
+    m = re.search(pattern, text)
+    return m.group(1) if m else ""
+pkg = extract(r"(?:^|\s)name='([^']*)'", pkg_line)
+vcode = extract(r"(?:^|\s)versionCode='([^']*)'", pkg_line)
+vname = extract(r"(?:^|\s)versionName='([^']*)'", pkg_line)
+label = extract(r"^application-label:'([^']*)'", badging)
+if not label:
+    m = re.search(r"^application-label:'([^']*)'", badging, re.M)
+    label = m.group(1) if m else ""
+print(f"package_name={shlex.quote(pkg)}")
+print(f"version_code={shlex.quote(vcode)}")
+print(f"version_name={shlex.quote(vname)}")
+print(f"app_label={shlex.quote(label)}")
+PY
+)"
 
           if [[ "${INPUT_BUILD_TYPE}" == "release" ]]; then
             expected_pkg="moe.antimony.hoshi${INPUT_SUFFIX}"
