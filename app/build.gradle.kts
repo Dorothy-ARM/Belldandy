@@ -41,6 +41,10 @@ require('"' !in forkRepositoryUrl && '\\' !in forkRepositoryUrl) {
 }
 val disableUpstreamAppUpdates = providers.gradleProperty("disableUpstreamAppUpdates").orNull?.toBooleanStrictOrNull()
     ?: forkApplicationIdSuffix.isNotEmpty()
+val forkIcon = providers.gradleProperty("forkIcon").orNull?.trim().orEmpty().ifEmpty { "default" }
+require(forkIcon in setOf("default", "belldandy")) {
+    "forkIcon must be 'default' or 'belldandy'."
+}
 val buildCommitSha = providers.gradleProperty("buildCommitSha").orElse(
     if (rootProject.file(".git").exists()) {
         providers.exec {
@@ -191,6 +195,12 @@ android {
     sourceSets["main"].java.directories.add(uniffiOutDir.absolutePath)
     sourceSets["debug"].jniLibs.directories.add(rustDebugJniLibsDir.absolutePath)
     sourceSets["release"].jniLibs.directories.add(rustReleaseJniLibsDir.absolutePath)
+    if (forkIcon == "belldandy") {
+        require(forkApplicationIdSuffix == ".en") {
+            "forkIcon=belldandy requires forkApplicationIdSuffix=.en."
+        }
+        sourceSets["release"].res.directories.add("src/forkIcon/res")
+    }
 }
 
 dependencies {

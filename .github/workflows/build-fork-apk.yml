@@ -26,10 +26,18 @@ name: Build Fork APK
         default: ".en"
         type: string
       app_label:
-        description: "Release launcher label (default Hoshi EN)"
+        description: "Release launcher label (default Belldandy)"
         required: false
-        default: "Hoshi EN"
+        default: "Belldandy"
         type: string
+      fork_icon:
+        description: "Release launcher icon (belldandy = custom Dorothy avatar; default = upstream Hoshi icon)"
+        required: true
+        default: "belldandy"
+        type: choice
+        options:
+          - belldandy
+          - default
       version_code:
         description: "Optional integer versionCode override (leave blank for default)"
         required: false
@@ -68,6 +76,7 @@ jobs:
       - name: Validate workflow inputs
         env:
           INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
+          INPUT_FORK_ICON: ${{ inputs.fork_icon }}
           INPUT_VERSION_CODE: ${{ inputs.version_code }}
           INPUT_RELEASE_TAG: ${{ inputs.publish_release_tag }}
           INPUT_BUILD_TYPE: ${{ inputs.build_type }}
@@ -76,6 +85,10 @@ jobs:
           set -euo pipefail
           if [[ -n "${INPUT_SUFFIX}" && ! "${INPUT_SUFFIX}" =~ ^\.[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$ ]]; then
             echo "Invalid application_id_suffix: ${INPUT_SUFFIX}" >&2
+            exit 1
+          fi
+          if [[ "${INPUT_BUILD_TYPE}" == "release" && "${INPUT_FORK_ICON}" == "belldandy" && "${INPUT_SUFFIX}" != ".en" ]]; then
+            echo "fork_icon=belldandy requires application_id_suffix=.en." >&2
             exit 1
           fi
           if [[ -n "${INPUT_VERSION_CODE}" && ! "${INPUT_VERSION_CODE}" =~ ^[0-9]+$ ]]; then
@@ -175,6 +188,14 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run full JVM unit tests and Android Lint
+        env:
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+          INPUT_ABI: ${{ inputs.abi }}
+          INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
+          INPUT_APP_LABEL: ${{ inputs.app_label }}
+          INPUT_FORK_ICON: ${{ inputs.fork_icon }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
         shell: bash
         run: |
           set -euo pipefail
@@ -182,6 +203,31 @@ jobs:
             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             :app:testDebugUnitTest \
             :app:lintDebug
+          if [[ "${INPUT_BUILD_TYPE}" == "release" ]]; then
+            release_lint_args=(
+              :app:lintRelease
+              "-PreleaseAbi=${INPUT_ABI}"
+              "-PdisableUpstreamAppUpdates=true"
+            )
+            if [[ -n "${INPUT_SUFFIX}" ]]; then
+              release_lint_args+=("-PforkApplicationIdSuffix=${INPUT_SUFFIX}")
+            fi
+            if [[ -n "${INPUT_APP_LABEL}" ]]; then
+              release_lint_args+=("-PforkAppLabel=${INPUT_APP_LABEL}")
+            fi
+            if [[ "${INPUT_SUFFIX}" == ".en" && "${INPUT_FORK_ICON}" == "belldandy" ]]; then
+              release_lint_args+=("-PforkIcon=belldandy")
+            fi
+            if [[ -n "${INPUT_VERSION_CODE}" ]]; then
+              release_lint_args+=("-PreleaseVersionCode=${INPUT_VERSION_CODE}")
+            fi
+            if [[ -n "${INPUT_VERSION_NAME}" ]]; then
+              release_lint_args+=("-PreleaseVersionName=${INPUT_VERSION_NAME}")
+            fi
+            ./gradlew --no-daemon --stacktrace \
+              "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+              "${release_lint_args[@]}"
+          fi
 
       - name: Upload failure reports
         if: failure()
@@ -192,6 +238,7 @@ jobs:
             app/build/test-results/
             app/build/reports/tests/
             app/build/reports/lint-results-debug.*
+            app/build/reports/lint-results-release.*
           if-no-files-found: ignore
           retention-days: 7
 
@@ -206,6 +253,7 @@ jobs:
       checksum_filename: ${{ steps.meta.outputs.checksum_filename }}
       commit_sha: ${{ steps.meta.outputs.commit_sha }}
       package_name: ${{ steps.verify_apk.outputs.package_name }}
+      app_label: ${{ steps.verify_apk.outputs.app_label }}
       version_name: ${{ steps.verify_apk.outputs.version_name }}
       version_code: ${{ steps.verify_apk.outputs.version_code }}
       apk_size_mb: ${{ steps.verify_apk.outputs.apk_size_mb }}
@@ -288,13 +336,20 @@ jobs:
         env:
           INPUT_BUILD_TYPE: ${{ inputs.build_type }}
           INPUT_ABI: ${{ inputs.abi }}
+          INPUT_APP_LABEL: ${{ inputs.app_label }}
         shell: bash
         run: |
           set -euo pipefail
           commit_sha="$(git rev-parse HEAD)"
+          label_slug="$(LABEL="${INPUT_APP_LABEL}" python3 - <<'PY'
+          import os, re
+          slug = re.sub(r"[^A-Za-z0-9._-]+", "-", os.environ.get("LABEL", "").strip()).strip("-")
+          print(slug or "Hoshi-EN")
+          PY
+          )"
           if [[ "${INPUT_BUILD_TYPE}" == "release" ]]; then
             artifact_name="hoshi-fork-release-${INPUT_ABI}-apk"
-            apk_filename="Hoshi-EN-release-${INPUT_ABI}.apk"
+            apk_filename="${label_slug}-release-${INPUT_ABI}.apk"
             checksum_filename="SHA256SUMS-${INPUT_ABI}.txt"
           else
             artifact_name="hoshi-fork-debug-apk"
@@ -351,6 +406,7 @@ jobs:
           INPUT_ABI: ${{ inputs.abi }}
           INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
           INPUT_APP_LABEL: ${{ inputs.app_label }}
+          INPUT_FORK_ICON: ${{ inputs.fork_icon }}
           INPUT_VERSION_CODE: ${{ inputs.version_code }}
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
           COMMIT_SHA: ${{ steps.meta.outputs.commit_sha }}
@@ -384,6 +440,9 @@ jobs:
           if [[ -n "${INPUT_APP_LABEL}" ]]; then
             gradle_args+=("-PforkAppLabel=${INPUT_APP_LABEL}")
           fi
+          if [[ "${INPUT_SUFFIX}" == ".en" && "${INPUT_FORK_ICON}" == "belldandy" ]]; then
+            gradle_args+=("-PforkIcon=belldandy")
+          fi
           if [[ -n "${INPUT_VERSION_CODE}" ]]; then
             gradle_args+=("-PreleaseVersionCode=${INPUT_VERSION_CODE}")
           fi
@@ -406,6 +465,10 @@ jobs:
           INPUT_BUILD_TYPE: ${{ inputs.build_type }}
           INPUT_ABI: ${{ inputs.abi }}
           INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
+          INPUT_APP_LABEL: ${{ inputs.app_label }}
+          INPUT_FORK_ICON: ${{ inputs.fork_icon }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_EXPECTED_CERT: ${{ inputs.expected_cert_sha256 }}
           APK_FILENAME: ${{ steps.meta.outputs.apk_filename }}
           CHECKSUM_FILENAME: ${{ steps.meta.outputs.checksum_filename }}
@@ -446,6 +509,46 @@ jobs:
           if [[ "${package_name}" != "${expected_pkg}" ]]; then
             echo "Unexpected package name: expected ${expected_pkg}, got ${package_name}" >&2
             exit 1
+          fi
+          if [[ "${INPUT_BUILD_TYPE}" == "release" ]]; then
+            expected_label="${INPUT_APP_LABEL:-Hoshi Reader}"
+            if [[ "${app_label}" != "${expected_label}" ]]; then
+              echo "Unexpected app label: expected '${expected_label}', got '${app_label}'" >&2
+              exit 1
+            fi
+            if [[ -n "${INPUT_VERSION_CODE}" && "${version_code}" != "${INPUT_VERSION_CODE}" ]]; then
+              echo "Unexpected versionCode: expected '${INPUT_VERSION_CODE}', got '${version_code}'" >&2
+              exit 1
+            fi
+            if [[ -n "${INPUT_VERSION_NAME}" && "${version_name}" != "${INPUT_VERSION_NAME}" ]]; then
+              echo "Unexpected versionName: expected '${INPUT_VERSION_NAME}', got '${version_name}'" >&2
+              exit 1
+            fi
+            if [[ "${INPUT_SUFFIX}" == ".en" && "${INPUT_FORK_ICON}" == "belldandy" ]]; then
+              AAPT2="${aapt2}" APK_PATH="${apk_path}" python3 - <<'PY'
+          import os, re, subprocess, sys, zipfile
+          lines = subprocess.check_output(
+              [os.environ["AAPT2"], "dump", "resources", os.environ["APK_PATH"]],
+              text=True,
+          ).splitlines()
+          icon_path = None
+          for i, line in enumerate(lines):
+              if "drawable/belldandy_dorothy_icon" in line:
+                  for sub in lines[i + 1 : i + 6]:
+                      m = re.search(r"\(file\)\s+(\S+)", sub)
+                      if m:
+                          icon_path = m.group(1)
+                          break
+                  break
+          if not icon_path:
+              sys.exit("Missing drawable/belldandy_dorothy_icon in compiled APK resources.")
+          with zipfile.ZipFile(os.environ["APK_PATH"]) as zf:
+              info = zf.getinfo(icon_path)
+              if info.file_size < 50_000:
+                  sys.exit(f"Custom icon {icon_path} unexpectedly small ({info.file_size} bytes); may have been shrunk.")
+              print(f"Verified custom Belldandy/Dorothy icon resource: {icon_path} ({info.file_size} bytes)")
+          PY
+            fi
           fi
 
           apk_entries="$(unzip -Z1 "${apk_path}")"
@@ -490,6 +593,7 @@ jobs:
 
           {
             echo "package_name=${package_name}"
+            echo "app_label=${app_label}"
             echo "version_name=${version_name}"
             echo "version_code=${version_code}"
             echo "apk_size_mb=${size_mb}"
@@ -544,6 +648,7 @@ jobs:
           APK_FILENAME: ${{ needs.build-apk.outputs.apk_filename }}
           CHECKSUM_FILENAME: ${{ needs.build-apk.outputs.checksum_filename }}
           PKG_NAME: ${{ needs.build-apk.outputs.package_name }}
+          APP_LABEL: ${{ needs.build-apk.outputs.app_label }}
           VER_NAME: ${{ needs.build-apk.outputs.version_name }}
           VER_CODE: ${{ needs.build-apk.outputs.version_code }}
           SIZE_MB: ${{ needs.build-apk.outputs.apk_size_mb }}
@@ -570,9 +675,10 @@ jobs:
           fi
 
           cat > release_notes.md <<EOF
-          ## Hoshi EN (${VER_NAME}, build ${VER_CODE})
+          ## ${APP_LABEL} (${VER_NAME}, build ${VER_CODE})
 
           - **APK**: \`${APK_FILENAME}\` (${SIZE_MB} MiB)
+          - **App Label**: \`${APP_LABEL}\`
           - **Package ID**: \`${PKG_NAME}\`${pkg_note}
           - **Signing Cert SHA-256**: \`${CERT_SHA256}\`
           - **Commit**: \`${COMMIT_SHA}\`
@@ -582,12 +688,12 @@ jobs:
           EOF
 
           if gh release view "${TAG}" --repo "${GH_REPO}" >/dev/null 2>&1; then
-            gh release edit "${TAG}" --repo "${GH_REPO}" --title "Hoshi EN ${TAG}" --notes-file release_notes.md
+            gh release edit "${TAG}" --repo "${GH_REPO}" --title "${APP_LABEL} (${TAG})" --notes-file release_notes.md
           else
             gh release create "${TAG}" \
               --repo "${GH_REPO}" \
               --target "${COMMIT_SHA}" \
-              --title "Hoshi EN ${TAG}" \
+              --title "${APP_LABEL} (${TAG})" \
               --notes-file release_notes.md
           fi
 
