@@ -63,8 +63,14 @@ class DictionaryLanguagesNativeTest {
 
     @Test fun englishDeinflectsIrregularPhrasalPlaceholdersAndGuardsOvergeneration() = withScratch { root ->
         val terms = dictionary(root, "EnglishEnhanced", """[
+            ["give","","","v",0,["hand over"],1,""],
             ["give up","","","v",0,["surrender"],1,""],
+            ["take","","","v",0,["grasp"],1,""],
             ["take off","","","v",0,["remove"],1,""],
+            ["good","","","",0,["fine"],1,""],
+            ["B","","","",0,["letter B"],1,""],
+            ["Bet","","","",0,["capitalized Bet"],1,""],
+            ["y\u2019all","","","",0,["you all"],1,""],
             ["cover one's tracks","","","v",0,["hide evidence"],1,""],
             ["can","","","v",0,["be able to"],1,""],
             ["use","","","",0,["employ"],1,""],
@@ -79,9 +85,15 @@ class DictionaryLanguagesNativeTest {
         ]""")
         withSession("en", arrayOf(terms)) { session ->
             assertTrue(lookup(session, "Gave up").any { it.term.expression == "give up" && it.matched == "Gave up" })
+            assertTrue(lookup(session, "gave  up").any { it.term.expression == "give up" && it.matched == "gave  up" })
             assertTrue(lookup(session, "took it off").any { it.term.expression == "take off" && it.matched == "took it off" })
+            assertEquals("take", lookup(session, "took office").first().term.expression)
+            assertTrue(lookup(session, "took office").none { it.term.expression == "take off" })
             assertTrue(lookup(session, "covered his tracks").any { it.term.expression == "cover one's tracks" && it.matched == "covered his tracks" })
             assertTrue(lookup(session, "can\u2019t").any { it.term.expression == "can" && it.matched == "can\u2019t" })
+            assertTrue(lookup(session, "y'all").any { it.term.expression == "y\u2019all" && it.matched == "y'all" })
+            assertTrue(lookup(session, "best").none { it.term.expression == "B" && it.matched == "best" })
+            assertTrue(lookup(session, "better").none { it.term.expression == "Bet" && it.matched == "better" })
 
             val used = lookup(session, "used")
             assertTrue(used.any { it.term.expression == "use" && it.matched == "used" })

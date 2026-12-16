@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.sasayaki
 
+import java.util.Locale
 import moe.antimony.hoshi.epub.SasayakiMatch
 import moe.antimony.hoshi.epub.SasayakiMatchData
 import moe.antimony.hoshi.epub.filteredReaderText
@@ -35,16 +36,60 @@ internal object SasayakiCueAudioRangeResolver {
         val index = cues.indexOfFirst { it.id == cue.id }
         if (index < 0) return cue.audioRange()
 
-        var start = index
-        var end = index
-        val filteredSentence = sentence.filteredReaderText()
-        while (start > cues.indices.first && filteredSentence.contains(cues[start - 1].text.filteredReaderText())) {
-            start -= 1
+        val filteredSentence = sentence.filteredReaderText().lowercase(Locale.ROOT)
+        val targetText = cues[index].text.filteredReaderText().lowercase(Locale.ROOT)
+        if (filteredSentence.isEmpty() || targetText.isEmpty()) {
+            return cue.audioRange()
         }
-        while (end < cues.indices.last && filteredSentence.contains(cues[end + 1].text.filteredReaderText())) {
-            end += 1
+
+        val occurrences = buildList {
+            var searchFrom = 0
+            while (searchFrom <= filteredSentence.length - targetText.length) {
+                val found = filteredSentence.indexOf(targetText, searchFrom)
+                if (found < 0) break
+                add(found)
+                searchFrom = found + 1
+            }
         }
-        return SasayakiCueAudioRange(startTime = cues[start].startTime, endTime = cues[end].endTime)
+        if (occurrences.isEmpty()) {
+            return cue.audioRange()
+        }
+
+        var bestStart = index
+        var bestEnd = index
+        var bestScore = -1
+        for (targetStart in occurrences) {
+            var start = index
+            var end = index
+            var sentenceStart = targetStart
+            var sentenceEnd = targetStart + targetText.length
+            var matchedChars = targetText.length
+
+            while (start > cues.indices.first) {
+                val previousText = cues[start - 1].text.filteredReaderText().lowercase(Locale.ROOT)
+                if (previousText.isEmpty() || sentenceStart < previousText.length) break
+                val found = filteredSentence.lastIndexOf(previousText, sentenceStart - previousText.length)
+                if (found < 0) break
+                sentenceStart = found
+                matchedChars += previousText.length
+                start -= 1
+            }
+            while (end < cues.indices.last) {
+                val nextText = cues[end + 1].text.filteredReaderText().lowercase(Locale.ROOT)
+                if (nextText.isEmpty() || sentenceEnd > filteredSentence.length - nextText.length) break
+                val found = filteredSentence.indexOf(nextText, sentenceEnd)
+                if (found < 0) break
+                sentenceEnd = found + nextText.length
+                matchedChars += nextText.length
+                end += 1
+            }
+            if (matchedChars > bestScore) {
+                bestScore = matchedChars
+                bestStart = start
+                bestEnd = end
+            }
+        }
+        return SasayakiCueAudioRange(startTime = cues[bestStart].startTime, endTime = cues[bestEnd].endTime)
     }
 
     private fun SasayakiMatch.audioRange(): SasayakiCueAudioRange =

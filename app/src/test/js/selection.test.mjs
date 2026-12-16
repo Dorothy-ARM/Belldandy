@@ -490,6 +490,108 @@ test('english reader selection keeps word-internal apostrophes', () => {
         scanTextFromOffset("can't stop.", 1, { language: 'en' }),
         "can't stop",
     );
+    assert.equal(
+        scanTextFromOffset('don\u2018t stop.', 1, { language: 'en' }),
+        'don\u2018t stop',
+    );
+    assert.equal(
+        scanTextFromOffset('can\u02BCt stop.', 1, { language: 'en' }),
+        'can\u02BCt stop',
+    );
+    assert.equal(
+        scanTextFromOffset('caf\u00E9\u2019s menu.', 2, { language: 'en' }),
+        'caf\u00E9\u2019s menu',
+    );
+});
+
+test('english reader selection keeps dotted abbreviations without swallowing sentence periods', () => {
+    assert.equal(
+        scanTextFromOffset('Ph.D. thesis.', 0, { language: 'en' }),
+        'Ph.D. thesis',
+    );
+    assert.equal(
+        scanTextFromOffset('U.S. economy.', 0, { language: 'en' }),
+        'U.S. economy',
+    );
+    assert.equal(
+        scanTextFromOffset('e.g., cats', 0, { language: 'en' }),
+        'e.g.',
+    );
+    assert.equal(
+        scanTextFromOffset('Hello. Next', 0, { language: 'en' }),
+        'Hello',
+    );
+    const { selection, textNode } = loadSelection('She earned a Ph.D. in physics. Next sentence.');
+    selection.configure({ language: 'en' });
+    const ctx = selection.getSentenceContext(textNode, 'She earned a '.length);
+    assert.equal(ctx.sentence, 'She earned a Ph.D. in physics.');
+    assert.equal(ctx.sentenceOffset, 'She earned a '.length);
+});
+
+test('english reader selection trims mid-word tail when maxLength cuts inside a following word', () => {
+    const { document, selection, textNode } = loadSelection('took office yesterday');
+    document.pointElement = hitElement([]);
+    selection.configure({ language: 'en' });
+    selection.postTextSelected = () => {};
+    selection.clearSelection = () => {};
+    selection.getCharacterAtPoint = () => ({ node: textNode, offset: 0 });
+    assert.equal(selection.selectText(1, 1, 8), 'took');
+});
+
+test('english reader selection bridges inline tags around apostrophes without crossing blocks or br', () => {
+    const fixture = loadSelection('don');
+    const { document, selection, textNode } = fixture;
+    const paragraph = textNode.parentElement;
+    const em = {
+        nodeType: 1,
+        tagName: 'EM',
+        parentElement: paragraph,
+        parentNode: paragraph,
+        closest(selector) {
+            return paragraph.closest(selector);
+        },
+    };
+    textNode.parentElement = em;
+    textNode.parentNode = em;
+    textNode.nextSibling = null;
+    const suffix = { nodeType: 3, textContent: '\u2019t stop.', parentElement: paragraph, parentNode: paragraph, nextSibling: null };
+    em.nextSibling = suffix;
+    document.createTreeWalker = () => treeWalker([textNode, suffix]);
+    document.pointElement = hitElement([]);
+    selection.configure({ language: 'en' });
+    selection.postTextSelected = () => {};
+    selection.clearSelection = () => {};
+
+    selection.getCharacterAtPoint = () => ({ node: textNode, offset: 0 });
+    assert.equal(selection.selectText(1, 1, 80), 'don\u2019t stop');
+
+    selection.selection = null;
+    selection.getCharacterAtPoint = () => ({ node: suffix, offset: 1 });
+    assert.equal(selection.selectText(1, 1, 80), 'don\u2019t stop');
+
+    // <p>hello<br>world</p> must never merge across <br> in either direction.
+    const br = { nodeType: 1, tagName: 'BR', parentElement: paragraph, parentNode: paragraph };
+    const beforeBr = { nodeType: 3, textContent: 'hello', parentElement: paragraph, parentNode: paragraph, nextSibling: br };
+    const afterBr = { nodeType: 3, textContent: 'world', parentElement: paragraph, parentNode: paragraph, nextSibling: null };
+    br.nextSibling = afterBr;
+    document.createTreeWalker = () => treeWalker([beforeBr, afterBr]);
+
+    selection.selection = null;
+    selection.getCharacterAtPoint = () => ({ node: afterBr, offset: 2 });
+    assert.equal(selection.selectText(1, 1, 80), 'world');
+
+    selection.selection = null;
+    selection.getCharacterAtPoint = () => ({ node: beforeBr, offset: 0 });
+    assert.equal(selection.selectText(1, 1, 80), 'hello');
+
+    const divA = { nodeType: 1, closest(s) { return s.includes('div') ? this : null; } };
+    const divB = { nodeType: 1, closest(s) { return s.includes('div') ? this : null; } };
+    const nodeA = { nodeType: 3, textContent: 'foo', parentElement: divA };
+    const nodeB = { nodeType: 3, textContent: 'bar', parentElement: divB };
+    document.createTreeWalker = () => treeWalker([nodeA, nodeB]);
+    selection.selection = null;
+    selection.getCharacterAtPoint = () => ({ node: nodeB, offset: 1 });
+    assert.equal(selection.selectText(1, 1, 80), 'bar');
 });
 
 test('japanese reader selection still honors the non-Japanese scan toggle', () => {

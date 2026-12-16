@@ -209,6 +209,25 @@ class ProfileDictionarySettingsRepositoryTest {
         assertEquals(".legacy { color: green; }", settings.customCSS)
     }
 
+    @Test
+    fun freshEnglishProfileDefaultsToThirtyTwoScanLengthWhileJapaneseStaysSixteen() = runBlocking {
+        val profileRepository = ProfileRepository(tempFolder.newFolder("en-default-scan"))
+        val repository = repository(profileRepository)
+
+        assertEquals(16, repository.settings.first().scanLength)
+
+        val english = profileRepository.createProfile("English", "en")
+        profileRepository.activateGlobal(english.id)
+
+        assertEquals(32, repository.settings.first().scanLength)
+
+        repository.update { it.copy(scanLength = 24) }
+        assertEquals(24, repository.settings.first().scanLength)
+
+        profileRepository.activateGlobal(profileRepository.state.value.defaultProfileId)
+        assertEquals(16, repository.settings.first().scanLength)
+    }
+
     private fun repository(
         profileRepository: ProfileRepository,
         ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,

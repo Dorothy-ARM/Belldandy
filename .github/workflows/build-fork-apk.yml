@@ -187,6 +187,12 @@ jobs:
       - name: Restore Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Run WebView JS selection tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test app/src/test/js/selection.test.mjs
+
       - name: Run full JVM unit tests and Android Lint
         env:
           INPUT_BUILD_TYPE: ${{ inputs.build_type }}
@@ -656,7 +662,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if tag_json="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" 2>/dev/null)"; then
+          tag_err="$(mktemp)"
+          if tag_json="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" 2>"${tag_err}")"; then
             existing_tag_sha="$(printf '%s' "${tag_json}" | jq -r '.object.sha // empty')"
             tag_type="$(printf '%s' "${tag_json}" | jq -r '.object.type // empty')"
             if [[ "${tag_type}" == "tag" && -n "${existing_tag_sha}" ]]; then
@@ -666,7 +673,12 @@ jobs:
               echo "Tag ${TAG} already points to ${existing_tag_sha}, refusing to attach APK from ${COMMIT_SHA}. Choose a new tag name." >&2
               exit 1
             fi
+          elif ! grep -q "HTTP 404" "${tag_err}"; then
+            echo "Failed to inspect tag ${TAG} (non-404 error), refusing to proceed:" >&2
+            cat "${tag_err}" >&2
+            exit 1
           fi
+          rm -f "${tag_err}"
 
           if [[ "${PKG_NAME}" != "moe.antimony.hoshi" ]]; then
             pkg_note=" (installs side-by-side with official Hoshi Reader)"

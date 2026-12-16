@@ -72,6 +72,53 @@ class SasayakiCueAudioRangeResolverTest {
         assertEquals(12.75, range.endTime, 0.0001)
     }
 
+    @Test
+    fun expandsEnglishCueAudioCaseInsensitivelyAcrossSplitSentenceCues() {
+        val target = cue(id = "a", start = 10.0, end = 12.5, text = "THE QUICK BROWN FOX")
+        val matchData = SasayakiMatchData(
+            matches = listOf(
+                cue(id = "prev", start = 8.0, end = 9.5, text = "EARLIER LINE."),
+                target,
+                cue(id = "b", start = 12.5, end = 14.0, text = "JUMPS AWAY"),
+                cue(id = "next", start = 15.0, end = 17.0, text = "NEXT SENTENCE."),
+            ),
+            unmatched = 0,
+        )
+
+        val range = SasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = target,
+            sentence = "The quick brown fox jumps away.",
+            delay = 0.0,
+        )
+
+        assertEquals(10.0, range.startTime, 0.0001)
+        assertEquals(14.0, range.endTime, 0.0001)
+    }
+
+    @Test
+    fun doesNotSwallowAdjacentSentenceWhoseLowercasedTextIsASubstringOfCurrentSentence() {
+        val target = cue(id = "first", start = 5.0, end = 6.5, text = "I know.")
+        val matchData = SasayakiMatchData(
+            matches = listOf(
+                cue(id = "prev", start = 3.0, end = 4.5, text = "Know"),
+                target,
+                cue(id = "next", start = 7.0, end = 8.0, text = "No."),
+            ),
+            unmatched = 0,
+        )
+
+        val range = SasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = target,
+            sentence = "I know.",
+            delay = 0.0,
+        )
+
+        assertEquals(5.0, range.startTime, 0.0001)
+        assertEquals(6.5, range.endTime, 0.0001)
+    }
+
     private fun cue(
         id: String,
         start: Double,

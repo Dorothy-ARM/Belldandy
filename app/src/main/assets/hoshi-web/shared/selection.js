@@ -203,7 +203,7 @@ window.hoshiSelection = {
             ? char => fn.call(policy, char, this)
             : () => true;
         const bindTextBoundary = (fn, characterBoundary) => {
-            if (fn) return (text, offset, char) => fn.call(policy, text, offset, this, char);
+            if (fn) return (text, offset, char, context) => fn.call(policy, text, offset, this, char, context);
             if (characterBoundary) return (text, offset, char = this.codePointAt(text, offset)) =>
                 characterBoundary.call(policy, char, this);
             return () => true;
@@ -266,17 +266,131 @@ window.hoshiSelection = {
         return policy.selectionStartForHit ? policy.selectionStartForHit(normalizedHit, this) : normalizedHit;
     },
 
+    isNonInlineBreakElement(el) {
+        if (!el || el.nodeType !== 1) return false;
+        const tag = (el.tagName || el.localName || '').toLowerCase();
+        if (['br', 'hr', 'img', 'image', 'svg', 'video', 'audio', 'iframe', 'table', 'p', 'div', 'li', 'blockquote',
+            'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'td', 'th', 'section', 'article', 'pre'].includes(tag)) {
+            return true;
+        }
+        if (typeof window?.getComputedStyle === 'function') {
+            try {
+                const display = window.getComputedStyle(el)?.display;
+                if (display && display !== 'inline' && display !== 'contents' && !display.startsWith('ruby')) {
+                    return true;
+                }
+            } catch {}
+        }
+        return false;
+    },
+
+    hasNonInlineBreakBetween(earlierNode, laterNode, root) {
+        if (!earlierNode || !laterNode || earlierNode === laterNode) return false;
+        if (!this.sameBlockContainer(earlierNode, laterNode)) return true;
+        const parentOf = (n) => n?.parentNode ?? n?.parentElement ?? null;
+        if (earlierNode.nextSibling === undefined && parentOf(earlierNode)?.nextSibling === undefined) {
+            return false;
+        }
+        let current = earlierNode;
+        for (let guard = 0; guard < 128 && current && current !== root; guard++) {
+            let sibling = current.nextSibling ?? null;
+            while (sibling) {
+                if (sibling === laterNode) return false;
+                if (typeof sibling.contains === 'function' && sibling.contains(laterNode)) {
+                    let chain = parentOf(laterNode);
+                    while (chain && chain !== sibling) {
+                        if (this.isNonInlineBreakElement(chain)) return true;
+                        chain = parentOf(chain);
+                    }
+                    return this.isNonInlineBreakElement(sibling);
+                }
+                if (this.isNonInlineBreakElement(sibling)) return true;
+                if (sibling.nodeType === 1 && typeof sibling.querySelector === 'function' &&
+                    sibling.querySelector('br, hr, img, image, svg, video, audio, iframe, table')) {
+                    return true;
+                }
+                sibling = sibling.nextSibling ?? null;
+            }
+            const parent = parentOf(current);
+            if (!parent || parent === root) break;
+            if (this.isNonInlineBreakElement(parent)) return true;
+            current = parent;
+        }
+        return false;
+    },
+
+    sameBlockContainer(a, b) {
+        const blockSelector = 'p, div, li, blockquote, h1, h2, h3, h4, h5, h6, td, th, tr, section, article, .glossary-content, .expr-tag';
+        const blockFor = (n) => {
+            const el = n?.nodeType === Node.TEXT_NODE ? n.parentElement : n;
+            return el?.closest?.(blockSelector) ?? null;
+        };
+        return blockFor(a) === blockFor(b);
+    },
+
+    previousCodePointContext(node, offset, container) {
+        if (!node) return null;
+        const text = node.textContent || '';
+        if (offset > 0) {
+            const prevOffset = this.previousCodePointStartOffset(text, offset);
+            return { node, offset: prevOffset, char: this.codePointAt(text, prevOffset) };
+        }
+        const root = container || this.findParagraph(node) || document.body;
+        if (!root || typeof document.createTreeWalker !== 'function') return null;
+        const walker = this.createWalker(root);
+        walker.currentNode = node;
+        if (walker.currentNode !== node) return null;
+        let prev = walker.previousNode();
+        while (prev) {
+            if (this.hasNonInlineBreakBetween(prev, node, root)) return null;
+            const prevText = prev.textContent || '';
+            if (prevText.length > 0) {
+                const prevOffset = this.previousCodePointStartOffset(prevText, prevText.length);
+                return { node: prev, offset: prevOffset, char: this.codePointAt(prevText, prevOffset) };
+            }
+            prev = walker.previousNode();
+        }
+        return null;
+    },
+
+    nextCodePointContext(node, offset, container) {
+        if (!node) return null;
+        const text = node.textContent || '';
+        const nextOffset = this.nextCodePointOffset(text, offset);
+        if (nextOffset < text.length) {
+            return { node, offset: nextOffset, char: this.codePointAt(text, nextOffset) };
+        }
+        const root = container || this.findParagraph(node) || document.body;
+        if (!root || typeof document.createTreeWalker !== 'function') return null;
+        const walker = this.createWalker(root);
+        walker.currentNode = node;
+        if (walker.currentNode !== node) return null;
+        let next = walker.nextNode();
+        while (next) {
+            if (this.hasNonInlineBreakBetween(node, next, root)) return null;
+            const nextText = next.textContent || '';
+            if (nextText.length > 0) {
+                return { node: next, offset: 0, char: this.codePointAt(nextText, 0) };
+            }
+            next = walker.nextNode();
+        }
+        return null;
+    },
+
     findWordStart(hit) {
-        const text = hit.node.textContent;
-        let offset = this.codePointStartOffset(text, hit.offset);
-        while (offset > 0) {
-            const previous = this.previousCodePointStartOffset(text, offset);
-            if (this.isWordStartBoundaryAt(text, previous)) {
+        const container = this.findParagraph(hit.node) || document.body;
+        let node = hit.node;
+        let offset = this.codePointStartOffset(node.textContent || '', hit.offset);
+        for (let steps = 0; steps < 256; steps++) {
+            const prev = this.previousCodePointContext(node, offset, container);
+            if (!prev) break;
+            if (this.isWordStartBoundaryAt(prev.node.textContent || '', prev.offset, prev.char, { node: prev.node, container })) {
                 break;
             }
-            offset = previous;
+            node = prev.node;
+            offset = prev.offset;
         }
-        return { node: hit.node, offset };
+        return { node, offset };
     },
 
     codePointStartOffset(text, offset) {
@@ -430,7 +544,7 @@ window.hoshiSelection = {
             charRange.setStart(node, start);
             charRange.setEnd(node, end);
             if (this.inCharRange(charRange, rectX, rectY)) {
-                if (this.isHitBoundaryAt(text, start)) {
+                if (this.isHitBoundaryAt(text, start, undefined, { node, container: this.findParagraph(node) || document.body })) {
                     return null;
                 }
                 return { node, offset: start };
@@ -438,6 +552,15 @@ window.hoshiSelection = {
         }
 
         return null;
+    },
+
+    isSentenceDelimiterAt(text, offset, node, container) {
+        const char = text[offset];
+        if (!this.sentenceDelimiters.includes(char)) return false;
+        if (this.languagePolicy?.isSentenceBoundaryAt) {
+            return this.languagePolicy.isSentenceBoundaryAt(text, offset, this, char, { node, container });
+        }
+        return true;
     },
 
     getSentenceContext(startNode, startOffset) {
@@ -453,7 +576,7 @@ window.hoshiSelection = {
             const text = node.textContent;
             let foundStart = false;
             for (let i = limit - 1; i >= 0; i--) {
-                if (this.sentenceDelimiters.includes(text[i])) {
+                if (this.isSentenceDelimiterAt(text, i, node, container)) {
                     partsBefore.push(text.slice(i + 1, limit));
                     foundStart = true;
                     break;
@@ -479,7 +602,7 @@ window.hoshiSelection = {
             let foundEnd = false;
 
             for (let i = start; i < text.length; i++) {
-                if (this.sentenceDelimiters.includes(text[i])) {
+                if (this.isSentenceDelimiterAt(text, i, node, container)) {
                     let end = i + 1;
 
                     while (end < text.length) {
@@ -611,7 +734,7 @@ window.hoshiSelection = {
 
             while (offset < content.length && text.length < maxLength) {
                 const char = this.codePointAt(content, offset);
-                if (this.isScanBoundaryAt(content, offset, char)) {
+                if (this.isScanBoundaryAt(content, offset, char, { node, container })) {
                     break;
                 }
                 text += char;
@@ -626,8 +749,23 @@ window.hoshiSelection = {
                 break;
             }
 
-            node = walker.nextNode();
+            const nextNode = walker.nextNode();
+            if (nextNode && this.hasNonInlineBreakBetween(node, nextNode, container)) {
+                break;
+            }
+            node = nextNode;
             offset = 0;
+        }
+
+        if (text.length >= maxLength && node && typeof this.languagePolicy?.trimTruncatedSelection === 'function') {
+            let trailingChar = '';
+            if (offset < node.textContent.length) {
+                trailingChar = this.codePointAt(node.textContent, offset);
+            } else if (offset > 0) {
+                const lastOffset = this.previousCodePointStartOffset(node.textContent, offset);
+                trailingChar = this.nextCodePointContext(node, lastOffset, container)?.char ?? '';
+            }
+            text = this.languagePolicy.trimTruncatedSelection(text, trailingChar, this);
         }
 
         if (!text) {

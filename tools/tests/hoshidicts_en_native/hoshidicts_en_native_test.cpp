@@ -134,9 +134,20 @@ void test_english_preprocessor() {
   const auto nbsp = en.preprocess("Gave\xc2\xa0up");
   EXPECT(has_preprocessed(nbsp, "gave up"), "NBSP should normalize to ASCII space");
 
+  const auto double_sp = en.preprocess("Gave  \xc2\xa0up");
+  EXPECT(has_preprocessed(double_sp, "gave up"), "consecutive whitespace should collapse to single ASCII space");
+
   const auto plain = en.preprocess("walk");
   EXPECT(plain.size() == 2 && has_preprocessed(plain, "walk") && has_preprocessed(plain, "Walk"),
          "plain lowercase ASCII should not generate extra typography variants");
+
+  // Word-boundary lookup guard
+  EXPECT(en.preprocess_for_lookup("took off", U'i').empty(), "mid-word cut before letter must be skipped");
+  EXPECT(en.preprocess_for_lookup("took ", U'o').empty(), "trailing whitespace cut must be skipped");
+  EXPECT(en.preprocess_for_lookup("don'", U't').empty(), "mid-contraction apostrophe cut must be skipped");
+  EXPECT(en.preprocess_for_lookup("won", U'\u2019').empty(), "pre-apostrophe contraction stem cut must be skipped");
+  EXPECT(!en.preprocess_for_lookup("took", U' ').empty(), "word cut before space must be allowed");
+  EXPECT(!en.preprocess_for_lookup("James'", U' ').empty(), "trailing plural possessive apostrophe before space must be allowed");
 }
 
 void test_irregular_and_blocking() {
@@ -205,6 +216,14 @@ void test_stem_exclude_and_double_inflection() {
   EXPECT(has_deinflection(sunny, "sun"), "sunny -> sun");
   EXPECT(!has_deinflection(sunny, "sunn"), "sunny must not deinflect to sunn");
   EXPECT(!has_deinflection(sunny, "sunne"), "sunny must not deinflect to sunne");
+  EXPECT(has_deinflection(en.deinflect("sunnier"), "sun"), "sunnier -> sunny -> sun");
+  EXPECT(has_deinflection(en.deinflect("sunnily"), "sun"), "sunnily -> sunny -> sun");
+
+  // Capitalized forms must not bypass irregular blocking or stemExclude
+  EXPECT(!has_deinflection(en.deinflect("Best"), "B"), "Best must not bypass irregular block to B");
+  EXPECT(!has_deinflection(en.deinflect("Better"), "Bet"), "Better must not bypass irregular block to Bet");
+  EXPECT(!has_deinflection(en.deinflect("Used"), "Us"), "Used must not bypass stemExclude to Us");
+  EXPECT(!has_deinflection(en.deinflect("Bigger"), "Bigg"), "Bigger must not bypass stemExclude to Bigg");
 
   // Doubled consonant wholeWord exceptions
   EXPECT(has_deinflection(en.deinflect("added"), "add"), "added -> add");
@@ -326,11 +345,29 @@ void test_lookup_and_redirect_guard() {
   const std::string term_bank = R"([
     ["use","","","",0,["to employ"],1,""],
     ["us","","","",0,["pronoun us"],1,""],
+    ["Us","","","",0,["capitalized Us"],1,""],
     ["big","","","",0,["large"],1,""],
     ["bigg","","","",0,["barley"],1,""],
+    ["Bigg","","","",0,["capitalized Bigg"],1,""],
     ["bigge","","","",0,["surname"],1,""],
+    ["good","","","",0,["fine"],1,""],
+    ["B","","","",0,["letter B"],1,""],
+    ["b","","","",0,["lowercase b"],1,""],
+    ["Bet","","","",0,["capitalized Bet"],1,""],
+    ["bet","","","",0,["wager"],1,""],
+    ["Bett","","","",0,["capitalized Bett"],1,""],
+    ["sun","","","",0,["star"],1,""],
     ["can","","","v",0,["be able to"],1,""],
+    ["will","","","v",0,["future auxiliary"],1,""],
+    ["win","","","v",0,["to triumph"],1,""],
+    ["don't","","","",0,["do not"],1,""],
+    ["y’all","","","",0,["you all"],1,""],
+    ["take","","","v",0,["to grasp"],1,""],
+    ["take off","","","v",0,["to depart"],1,""],
+    ["give","","","v",0,["to hand over"],1,""],
     ["give up","","","v",0,["surrender"],1,""],
+    ["pick","","","v",0,["to choose"],1,""],
+    ["pick up","","","v",0,["to lift"],1,""],
     ["cover one's tracks","","","v",0,["hide evidence"],1,""],
     ["seed","","","v",0,[["see",["past participle"]],"to sow seeds"],1,""],
     ["see","","","v",0,["to perceive"],1,""],
@@ -397,6 +434,88 @@ void test_lookup_and_redirect_guard() {
            return r.term.expression == "cover one's tracks" && r.matched == "Covered his tracks";
          }),
          "Covered his tracks -> cover one's tracks (full matched)");
+
+  // Word-boundary protection in real Lookup::lookup (must never cut inside following English word)
+  const auto took_office = en_lookup.lookup("took office", 16, 32);
+  EXPECT(!took_office.empty() && took_office.front().term.expression == "take" && took_office.front().matched == "took",
+         "took office must resolve to take (matched=took), not take off");
+  EXPECT(std::ranges::none_of(took_office, [](const LookupResult& r) { return r.term.expression == "take off"; }),
+         "took office must not falsely match take off");
+
+  const auto gave_updates = en_lookup.lookup("gave updates", 16, 32);
+  EXPECT(!gave_updates.empty() && gave_updates.front().term.expression == "give" &&
+             gave_updates.front().matched == "gave",
+         "gave updates must resolve to give (matched=gave)");
+  EXPECT(std::ranges::none_of(gave_updates, [](const LookupResult& r) { return r.term.expression == "give up"; }),
+         "gave updates must not falsely match give up");
+
+  const auto picked_upstairs = en_lookup.lookup("picked it upstairs", 16, 32);
+  EXPECT(std::ranges::none_of(picked_upstairs, [](const LookupResult& r) { return r.term.expression == "pick up"; }),
+         "picked it upstairs must not falsely match pick up");
+
+  // Capitalized preprocessor variants must not leak B/Bet/Us/Bigg in end-to-end Lookup::lookup
+  const auto best_res = en_lookup.lookup("best", 16, 32);
+  EXPECT(std::ranges::any_of(best_res, [](const LookupResult& r) { return r.term.expression == "good" && r.matched == "best"; }),
+         "best -> good");
+  EXPECT(std::ranges::none_of(best_res, [](const LookupResult& r) {
+           return (r.term.expression == "B" || r.term.expression == "b") && r.matched == "best";
+         }),
+         "best must not leak B/b via capitalized preprocessor variant");
+
+  const auto better_res = en_lookup.lookup("better", 16, 32);
+  EXPECT(std::ranges::any_of(better_res, [](const LookupResult& r) { return r.term.expression == "good" && r.matched == "better"; }),
+         "better -> good");
+  EXPECT(std::ranges::none_of(better_res, [](const LookupResult& r) {
+           return (r.term.expression == "Bet" || r.term.expression == "bet" || r.term.expression == "Bett") &&
+                  r.matched == "better";
+         }),
+         "better must not leak Bet/bet/Bett via capitalized preprocessor variant");
+
+  const auto used_cap_res = en_lookup.lookup("Used", 16, 32);
+  EXPECT(std::ranges::none_of(used_cap_res, [](const LookupResult& r) {
+           return (r.term.expression == "Us" || r.term.expression == "us") && r.matched == "Used";
+         }),
+         "Used must not leak Us/us");
+
+  // Double-space collapsing + bidirectional apostrophe + -y chain end-to-end
+  const auto double_space_res = en_lookup.lookup("gave  up", 16, 32);
+  EXPECT(std::ranges::any_of(double_space_res, [](const LookupResult& r) {
+           return r.term.expression == "give up" && r.matched == "gave  up";
+         }),
+         "gave  up -> give up (full matched)");
+
+  const auto left_quote_dont = en_lookup.lookup("don\xe2\x80\x98t", 16, 32);
+  EXPECT(std::ranges::any_of(left_quote_dont, [](const LookupResult& r) {
+           return r.term.expression == "don't" && r.matched == "don\xe2\x80\x98t";
+         }),
+         "don<U+2018>t -> don't");
+
+  const auto mod_ap_cant = en_lookup.lookup("can\xca\xbct", 16, 32);
+  EXPECT(std::ranges::any_of(mod_ap_cant, [](const LookupResult& r) {
+           return r.term.expression == "can" && r.matched == "can\xca\xbct";
+         }),
+         "can<U+02BC>t -> can");
+
+  const auto ascii_to_curly = en_lookup.lookup("y'all", 16, 32);
+  EXPECT(std::ranges::any_of(ascii_to_curly, [](const LookupResult& r) {
+           return r.term.expression == "y\xe2\x80\x99" "all" && r.matched == "y'all";
+         }),
+         "ASCII y'all -> typographic y<U+2019>all dict headword");
+
+  const std::string curly_wont = "won\xe2\x80\x99t";
+  const auto wont_res = en_lookup.lookup(curly_wont, 16, 32);
+  EXPECT(std::ranges::any_of(wont_res, [&](const LookupResult& r) {
+           return r.term.expression == "will" && r.matched == curly_wont;
+         }),
+         "won<U+2019>t -> will");
+  EXPECT(std::ranges::none_of(wont_res, [](const LookupResult& r) { return r.term.expression == "win"; }),
+         "won<U+2019>t must not leak win from pre-apostrophe prefix won");
+
+  const auto sunnier_res = en_lookup.lookup("sunnier", 16, 32);
+  EXPECT(std::ranges::any_of(sunnier_res, [](const LookupResult& r) {
+           return r.term.expression == "sun" && r.matched == "sunnier";
+         }),
+         "sunnier -> sunny -> sun");
 
   // BUG-6175 redirect guard on English session (strict matched checks)
   const auto seeded_res = en_lookup.lookup("seeded", 16, 32);

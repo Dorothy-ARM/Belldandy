@@ -37,7 +37,12 @@ internal data class StatisticsSessionDraft(
             val m = minutes.toIntOrNull()?.takeIf { it in 0..59 } ?: return null
             return (h.toLong() * 60 + m).takeIf { it <= Int.MAX_VALUE }?.toInt()
         }
-    val countChanged: Boolean get() = characters != initialCharacters
+    val countChanged: Boolean
+        get() {
+            val current = characters.toIntOrNull()
+            val initial = initialCharacters.toIntOrNull()
+            return if (current != null && initial != null) current != initial else characters != initialCharacters
+        }
     val durationChanged: Boolean get() = hours != initialHours || minutes != initialMinutes
     val parsedRawCharacters: Int?
         get() {

@@ -47,10 +47,10 @@ index 172118f..ef3acfa 100644
  
  }
 diff --git a/src/language/en/deinflector.cpp b/src/language/en/deinflector.cpp
-index 8134030..bf5af82 100644
+index 8134030..8220c40 100644
 --- a/src/language/en/deinflector.cpp
 +++ b/src/language/en/deinflector.cpp
-@@ -1,314 +1,838 @@
+@@ -1,314 +1,842 @@
  #include <algorithm>
 -#include <optional>
 +#include <cctype>
@@ -231,30 +231,6 @@ index 8134030..bf5af82 100644
 -bool is_js_word_char(char c) {
 -  const auto ch = static_cast<unsigned char>(c);
 -  return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
-+bool stem_admitted(StemExcludeKind kind, std::string_view stem) {
-+  switch (kind) {
-+    case StemExcludeKind::None:
-+      return true;
-+    case StemExcludeKind::VerbBare:
-+      return !stem_excluded_bare(stem, "bdgklmnprstz", "bdgkmnprt");
-+    case StemExcludeKind::VerbSilentE:
-+      return !stem_excluded_silent_e(stem, "bdgklmnprstz");
-+    case StemExcludeKind::DegreeBare:
-+      return !stem_excluded_bare(stem, "bdgmnt", "bdgmnt");
-+    case StemExcludeKind::DegreeSilentE:
-+      return !stem_excluded_silent_e(stem, "bdgmnt");
-+    case StemExcludeKind::YAdjBare:
-+      return !stem_excluded_bare(stem, "glmnprst", "gmnprt");
-+    case StemExcludeKind::YAdjSilentE:
-+      return !stem_excluded_silent_e(stem, "glmnprst");
-+  }
-+  return true;
- }
- 
--bool is_js_word_boundary(std::string_view text, size_t offset) {
--  const bool before = offset > 0 && is_js_word_char(text[offset - 1]);
--  const bool after = offset < text.size() && is_js_word_char(text[offset]);
--  return before != after;
 +std::string ascii_lower(std::string_view s) {
 +  std::string out(s);
 +  for (char& c : out) {
@@ -263,6 +239,34 @@ index 8134030..bf5af82 100644
 +    }
 +  }
 +  return out;
+ }
+ 
+-bool is_js_word_boundary(std::string_view text, size_t offset) {
+-  const bool before = offset > 0 && is_js_word_char(text[offset - 1]);
+-  const bool after = offset < text.size() && is_js_word_char(text[offset]);
+-  return before != after;
++bool stem_admitted(StemExcludeKind kind, std::string_view stem) {
++  if (kind == StemExcludeKind::None) {
++    return true;
++  }
++  const std::string lowered = ascii_lower(stem);
++  switch (kind) {
++    case StemExcludeKind::None:
++      return true;
++    case StemExcludeKind::VerbBare:
++      return !stem_excluded_bare(lowered, "bdgklmnprstz", "bdgkmnprt");
++    case StemExcludeKind::VerbSilentE:
++      return !stem_excluded_silent_e(lowered, "bdgklmnprstz");
++    case StemExcludeKind::DegreeBare:
++      return !stem_excluded_bare(lowered, "bdgmnt", "bdgmnt");
++    case StemExcludeKind::DegreeSilentE:
++      return !stem_excluded_silent_e(lowered, "bdgmnt");
++    case StemExcludeKind::YAdjBare:
++      return !stem_excluded_bare(lowered, "glmnprst", "gmnprt");
++    case StemExcludeKind::YAdjSilentE:
++      return !stem_excluded_silent_e(lowered, "glmnprst");
++  }
++  return true;
  }
  
 -bool starts_with_at(std::string_view text, size_t offset, std::string_view prefix) {
@@ -463,7 +467,8 @@ index 8134030..bf5af82 100644
 +                         .placeholder_applied = next_placeholder_applied});
 +      }
 +    };
-+
+ 
+-  std::vector<DeinflectionResult> deinflect(const std::string& text) const { return engine_.deinflect(text); }
 +    add_deinflection_result(results, text, 0, {});
 +
 +    for (size_t qi = 0; qi < queue.size(); ++qi) {
@@ -714,8 +719,7 @@ index 8134030..bf5af82 100644
 +        }
 +      }
 +    }
- 
--  std::vector<DeinflectionResult> deinflect(const std::string& text) const { return engine_.deinflect(text); }
++
 +    return results;
 +  }
  
@@ -725,8 +729,11 @@ index 8134030..bf5af82 100644
 +    const int id = static_cast<int>(groups_.size());
 +    groups_.push_back({.name = std::move(name), .description = std::move(description)});
 +    return id;
-+  }
-+
+   }
+ 
+-  void add_suffix_rules(int group_id, const std::vector<SuffixSpec>& rules) {
+-    for (const auto& rule : rules) {
+-      engine_.add_suffix_rule(rule.from, rule.to, rule.conditions_in, rule.conditions_out, group_id);
 +  void add_suffix_rule(std::string_view from, std::string_view to, uint32_t conditions_in, uint32_t conditions_out,
 +                       int group_id, bool phrasal_verb = false, bool phrase_head = false,
 +                       StemExcludeKind stem_exclude = StemExcludeKind::None) {
@@ -741,11 +748,8 @@ index 8134030..bf5af82 100644
 +                                  .phrasal_verb = phrasal_verb,
 +                                  .phrase_head = phrase_head,
 +                                  .stem_exclude = stem_exclude});
-   }
- 
--  void add_suffix_rules(int group_id, const std::vector<SuffixSpec>& rules) {
--    for (const auto& rule : rules) {
--      engine_.add_suffix_rule(rule.from, rule.to, rule.conditions_in, rule.conditions_out, group_id);
++  }
++
 +  void add_whole_word_rule(std::string_view from, std::string_view to, uint32_t conditions_in, uint32_t conditions_out,
 +                           int group_id, bool phrasal_verb = false, bool phrase_head = false,
 +                           bool blocks_regular = false) {
@@ -763,13 +767,8 @@ index 8134030..bf5af82 100644
 +                                  .phrasal_verb = phrasal_verb,
 +                                  .phrase_head = phrase_head,
 +                                  .stem_exclude = StemExcludeKind::None});
-   }
- 
--  void add_phrasal_verb_rules(int group_id, const std::vector<SuffixSpec>& rules) {
--    for (const auto& rule : rules) {
--      engine_.add_custom_rule([from = rule.from, to = rule.to](
--                                  const std::string& text) { return phrasal_verb_suffix_inflection(text, from, to); },
--                              V, V_PHR, group_id);
++  }
++
 +  void add_prefix_rule(std::string from, std::string to, uint32_t conditions_in, uint32_t conditions_out,
 +                       int group_id) {
 +    prefix_rules_.push_back({.from = std::move(from),
@@ -777,8 +776,13 @@ index 8134030..bf5af82 100644
 +                             .conditions_in = conditions_in,
 +                             .conditions_out = conditions_out,
 +                             .group_id = group_id});
-+  }
-+
+   }
+ 
+-  void add_phrasal_verb_rules(int group_id, const std::vector<SuffixSpec>& rules) {
+-    for (const auto& rule : rules) {
+-      engine_.add_custom_rule([from = rule.from, to = rule.to](
+-                                  const std::string& text) { return phrasal_verb_suffix_inflection(text, from, to); },
+-                              V, V_PHR, group_id);
 +  void add_doubled_consonant_rules(std::string_view consonants, std::string_view suffix, uint32_t conditions_in,
 +                                   uint32_t conditions_out, int group_id, bool phrasal_verb = false) {
 +    for (char c : consonants) {
@@ -800,7 +804,7 @@ index 8134030..bf5af82 100644
 +    if (rule.is_whole_word || irregular_block_masks_.empty()) {
 +      return false;
 +    }
-+    const auto it = irregular_block_masks_.find(std::string(word));
++    const auto it = irregular_block_masks_.find(ascii_lower(word));
 +    return it != irregular_block_masks_.end() && (it->second & rule.conditions_in) != 0;
 +  }
  
@@ -1032,7 +1036,7 @@ index 8134030..bf5af82 100644
 +    id = add_group("-y", "Adjective formed from a verb or noun");
 +    add_suffix_rule("y", "", ADJ, N | V, id, false, false, StemExcludeKind::YAdjBare);
 +    add_suffix_rule("y", "e", ADJ, N | V, id, false, false, StemExcludeKind::YAdjSilentE);
-+    add_doubled_consonant_rules("glmnprst", "y", 0, N | V, id);
++    add_doubled_consonant_rules("glmnprst", "y", ADJ, N | V, id);
  
 +    // prefixes
      id = add_group("un-", "Negative form of an adjective, adverb, or verb");
@@ -1104,7 +1108,7 @@ index 8134030..bf5af82 100644
  
  namespace language::en {
  
-@@ -317,4 +841,4 @@ std::vector<DeinflectionResult> deinflect(const std::string& text) {
+@@ -317,4 +845,4 @@ std::vector<DeinflectionResult> deinflect(const std::string& text) {
    return deinflector.deinflect(text);
  }
  
@@ -1640,17 +1644,24 @@ index c720379..a2f3f96 100644
      return conditions;
    }();
 diff --git a/src/language/en/preprocessor.cpp b/src/language/en/preprocessor.cpp
-index a768161..7707108 100644
+index a768161..b68bb8a 100644
 --- a/src/language/en/preprocessor.cpp
 +++ b/src/language/en/preprocessor.cpp
-@@ -54,8 +54,43 @@ std::string capitalize_first(std::string_view text) {
+@@ -54,8 +54,58 @@ std::string capitalize_first(std::string_view text) {
    return result;
  }
  
++bool is_space_codepoint(utf8proc_int32_t codepoint) {
++  return codepoint == ' ' || (codepoint >= 0x09 && codepoint <= 0x0D) || codepoint == 0x00A0 || codepoint == 0x1680 ||
++         (codepoint >= 0x2000 && codepoint <= 0x200A) || codepoint == 0x2028 || codepoint == 0x2029 ||
++         codepoint == 0x202F || codepoint == 0x205F || codepoint == 0x3000;
++}
++
 +std::vector<std::string> normalize_typography(const std::string& text) {
 +  std::string normalized;
 +  normalized.reserve(text.size());
 +  bool changed = false;
++  bool prev_space = false;
 +
 +  size_t offset = 0;
 +  while (offset < text.size()) {
@@ -1665,12 +1676,20 @@ index a768161..7707108 100644
 +    if (codepoint == 0x2018 || codepoint == 0x2019 || codepoint == 0x02BC) {
 +      normalized.push_back('\'');
 +      changed = true;
-+    } else if (codepoint == 0x00A0 || (codepoint >= 0x2002 && codepoint <= 0x200A) || codepoint == 0x202F ||
-+               codepoint == 0x205F || codepoint == 0x3000) {
-+      normalized.push_back(' ');
-+      changed = true;
++      prev_space = false;
++    } else if (is_space_codepoint(codepoint)) {
++      if (prev_space) {
++        changed = true;
++      } else {
++        normalized.push_back(' ');
++        if (codepoint != ' ') {
++          changed = true;
++        }
++        prev_space = true;
++      }
 +    } else {
 +      normalized.append(text.data() + offset, static_cast<size_t>(size));
++      prev_space = false;
 +    }
 +    offset += static_cast<size_t>(size);
 +  }
@@ -1687,6 +1706,98 @@ index a768161..7707108 100644
        {.process = [](const std::string& str) { return std::vector<std::string>{str, unicode_lower(str)}; }},
        {.process = [](const std::string& str) { return std::vector<std::string>{str, capitalize_first(str)}; }},
    };
+@@ -70,6 +120,20 @@ std::vector<TextVariant> preprocess(const std::string& text) {
+   return language::internal::process_text_variants(text, preprocessors());
+ }
+ 
+-std::vector<TextVariant> postprocess(const std::string& text) { return {{.text = text, .steps = 0}}; }
++std::vector<TextVariant> postprocess(const std::string& text) {
++  if (text.find('\'') == std::string::npos) {
++    return {{.text = text, .steps = 0}};
++  }
++  std::string typographic;
++  typographic.reserve(text.size() + 4);
++  for (char c : text) {
++    if (c == '\'') {
++      typographic.append("\xe2\x80\x99");
++    } else {
++      typographic.push_back(c);
++    }
++  }
++  return {{.text = text, .steps = 0}, {.text = std::move(typographic), .steps = 1}};
++}
+ 
+ }
+diff --git a/src/language/en/processor.cpp b/src/language/en/processor.cpp
+index 9dbf8f9..89a0d0a 100644
+--- a/src/language/en/processor.cpp
++++ b/src/language/en/processor.cpp
+@@ -1,15 +1,65 @@
++#include <utf8.h>
++
+ #include <string_view>
+ 
+ #include "en.hpp"
+ 
+ namespace {
+ 
++// Space-delimited alphabetic scripts aligned with Fushi word_scan.cpp so English
++// phrase lookup never truncates mid-word (e.g. "took office" must not cut "took off").
++bool is_space_delimited_letter(char32_t c) {
++  if ((c >= 0x0041 && c <= 0x005A) || (c >= 0x0061 && c <= 0x007A)) return true;
++  if (c == 0x00AA || c == 0x00B5 || c == 0x00BA) return true;
++  if ((c >= 0x00C0 && c <= 0x00D6) || (c >= 0x00D8 && c <= 0x00F6) || (c >= 0x00F8 && c <= 0x02AF)) return true;
++  if (c >= 0x1E00 && c <= 0x1EFF) return true;
++  if (c >= 0x0370 && c <= 0x03FF) return true;
++  if (c >= 0x1F00 && c <= 0x1FFF) return true;
++  if (c >= 0x0400 && c <= 0x052F) return true;
++  if ((c >= 0x0531 && c <= 0x0556) || (c >= 0x0561 && c <= 0x0587)) return true;
++  if ((c >= 0x05D0 && c <= 0x05EA) || (c >= 0x05EF && c <= 0x05F2)) return true;
++  if ((c >= 0x0620 && c <= 0x063F) || (c >= 0x0641 && c <= 0x064A) || c == 0x066E || c == 0x066F ||
++      (c >= 0x0671 && c <= 0x06D3) || c == 0x06D5 || c == 0x06EE || c == 0x06EF || (c >= 0x06FA && c <= 0x06FC) ||
++      c == 0x06FF || (c >= 0x0750 && c <= 0x077F) || (c >= 0x08A0 && c <= 0x08BD)) {
++    return true;
++  }
++  if ((c >= 0x10A0 && c <= 0x10C5) || (c >= 0x10D0 && c <= 0x10FA)) return true;
++  return false;
++}
++
++bool is_scan_whitespace(char32_t c) {
++  return c == 0x20 || (c >= 0x09 && c <= 0x0D) || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
++         c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
++}
++
++bool is_word_apostrophe(char32_t c) {
++  return c == '\'' || c == 0x2018 || c == 0x2019 || c == 0x02BC;
++}
++
+ class EnglishLanguageProcessor final : public LanguageProcessor {
+  public:
+   std::string_view id() const override { return "en"; }
+ 
+   std::vector<TextVariant> preprocess(const std::string& text) const override { return language::en::preprocess(text); }
+ 
++  std::vector<TextVariant> preprocess_for_lookup(const std::string& text, char32_t next_char) const override {
++    if (text.empty()) {
++      return {};
++    }
++    auto end_it = text.end();
++    const char32_t last_char = utf8::prior(end_it, text.begin());
++    if (is_scan_whitespace(last_char)) {
++      return {};
++    }
++    if (next_char != 0 &&
++        ((is_space_delimited_letter(last_char) &&
++          (is_space_delimited_letter(next_char) || is_word_apostrophe(next_char))) ||
++         (is_word_apostrophe(last_char) && is_space_delimited_letter(next_char)))) {
++      return {};
++    }
++    return preprocess(text);
++  }
++
+   std::vector<DeinflectionResult> deinflect(const std::string& text) const override {
+     return language::en::deinflect(text);
+   }
 diff --git a/src/lookup.cpp b/src/lookup.cpp
 index f612578..ca7181d 100644
 --- a/src/lookup.cpp

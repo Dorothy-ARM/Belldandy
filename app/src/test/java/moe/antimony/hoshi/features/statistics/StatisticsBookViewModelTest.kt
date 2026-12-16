@@ -285,6 +285,17 @@ class StatisticsBookViewModelTest {
         runCurrent()
         assertEquals(1_000, repository.storedBook!!.sessions.getValue("2026-09-17").value!!.charactersRead)
         assertEquals(2_700.0, repository.storedBook!!.sessions.getValue("2026-09-17").value!!.readingTime, 0.0)
+        // Re-formatting the same word count with leading zeros must not rewrite raw characters.
+        repository.editSession("en-book", "2026-09-17", 501, null)
+        model.load("en-book")
+        runCurrent()
+        model.edit("2026-09-17")
+        assertEquals("101", model.uiState.value.draft?.characters)
+        model.changeDraft { it.copy(characters = "0101", minutes = "50") }
+        model.saveSession()
+        runCurrent()
+        assertEquals(501, repository.storedBook!!.sessions.getValue("2026-09-17").value!!.charactersRead)
+        assertEquals(3_000.0, repository.storedBook!!.sessions.getValue("2026-09-17").value!!.readingTime, 0.0)
     }
 
     private fun book() = StatisticsBookRecords("book", "Book", false, mapOf(

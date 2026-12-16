@@ -75,6 +75,12 @@ jobs:
           "${cmake_bin}" --build /tmp/hoshi-en-native-host -j "$(nproc)"
           "${ctest_bin}" --test-dir /tmp/hoshi-en-native-host --output-on-failure
 
+      - name: Run WebView JS selection tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test app/src/test/js/selection.test.mjs
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:

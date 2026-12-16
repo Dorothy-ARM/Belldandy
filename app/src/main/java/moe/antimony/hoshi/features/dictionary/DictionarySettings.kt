@@ -23,6 +23,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.content.ContentLanguageProfile
+import moe.antimony.hoshi.profiles.HoshiProfile
 import moe.antimony.hoshi.profiles.ProfileRepository
 
 @Serializable
@@ -106,12 +108,21 @@ data class DictionarySettings(
     )
 
     companion object {
+        const val DEFAULT_SCAN_LENGTH = 16
+        const val DEFAULT_ENGLISH_SCAN_LENGTH = 32
         const val MIN_MAX_RESULTS = 1
         const val MAX_MAX_RESULTS = 50
         const val MIN_SCAN_LENGTH = 1
         const val MAX_SCAN_LENGTH = 64
         const val MIN_SEARCH_TEXT_SIZE = 12
         const val MAX_SEARCH_TEXT_SIZE = 48
+
+        fun defaultForLanguage(dictionaryLanguageId: String?): DictionarySettings =
+            if (dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
+                DictionarySettings(scanLength = DEFAULT_ENGLISH_SCAN_LENGTH)
+            } else {
+                DictionarySettings()
+            }
     }
 }
 
@@ -138,7 +149,7 @@ class DictionarySettingsRepository(
     val settings: Flow<DictionarySettings> =
         combine(dataStore.data, profileRepository.state, version) { preferences, state, _ ->
             lock.withLock {
-                readProfile(state.effectiveProfile.id).withGlobalPreferences(preferences)
+                readProfile(state.effectiveProfile).withGlobalPreferences(preferences)
             }
         }
 
@@ -155,7 +166,7 @@ class DictionarySettingsRepository(
         lock.withLock {
             val preferences = dataStore.data.first()
             for (profile in targets) {
-                val current = readProfile(profile.id).withGlobalPreferences(preferences)
+                val current = readProfile(profile).withGlobalPreferences(preferences)
                 val updated = transform(current).normalized()
                 if (updated == current) continue
                 if (updated.withGlobalPreferences(preferences) != current) {
@@ -167,11 +178,12 @@ class DictionarySettingsRepository(
         }
     }
 
-    private suspend fun readProfile(id: String): DictionarySettings = withContext(ioDispatcher) {
-        val file = profileRepository.dictionarySettingsFile(id)
-        if (!file.isFile) return@withContext DictionarySettings()
+    private suspend fun readProfile(profile: HoshiProfile): DictionarySettings = withContext(ioDispatcher) {
+        val defaults = DictionarySettings.defaultForLanguage(profile.dictionaryLanguageId)
+        val file = profileRepository.dictionarySettingsFile(profile.id)
+        if (!file.isFile) return@withContext defaults
         runCatching { json.decodeFromString<DictionarySettings>(file.readText()).normalized() }
-            .getOrDefault(DictionarySettings())
+            .getOrDefault(defaults)
     }
 
     private suspend fun saveProfile(id: String, settings: DictionarySettings) = withContext(ioDispatcher) {

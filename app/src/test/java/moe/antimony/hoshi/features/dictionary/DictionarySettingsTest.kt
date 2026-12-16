@@ -75,6 +75,15 @@ class DictionarySettingsTest {
     }
 
     @Test
+    fun defaultForLanguageUsesLongerScanLengthOnlyForEnglish() {
+        assertEquals(32, DictionarySettings.defaultForLanguage(ContentLanguageProfile.EnglishLanguageId).scanLength)
+        assertEquals(16, DictionarySettings.defaultForLanguage(ContentLanguageProfile.JapaneseLanguageId).scanLength)
+        assertEquals(16, DictionarySettings.defaultForLanguage(ContentLanguageProfile.ChineseLanguageId).scanLength)
+        assertEquals(16, DictionarySettings.defaultForLanguage(ContentLanguageProfile.KoreanLanguageId).scanLength)
+        assertEquals(16, DictionarySettings.defaultForLanguage(null).scanLength)
+    }
+
+    @Test
     fun otherLanguageScanningSettingIsVisibleForCjkProfiles() {
         assertEquals(moe.antimony.hoshi.R.string.dictionary_scan_non_japanese, scanOtherLanguageTextLabel(ContentLanguageProfile.Japanese))
         assertEquals(null, scanOtherLanguageTextLabel(ContentLanguageProfile.English))
