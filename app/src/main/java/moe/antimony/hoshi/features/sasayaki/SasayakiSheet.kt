@@ -499,6 +499,13 @@ private fun SasayakiResourcesTab(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    sasayakiSubtitleCueMatchSummary(subtitleMatchData)?.let { cueSummary ->
+                        Text(
+                            stringResource(R.string.sasayaki_subtitle_cue_match_format, cueSummary),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 SasayakiSubtitleExportControl(bookTitle, subtitleMatchData, subtitleExportViewModel)
             }

@@ -5,6 +5,7 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.SasayakiMatchData
+import moe.antimony.hoshi.epub.SasayakiMatchSource
 import moe.antimony.hoshi.epub.SasayakiSidecarRepository
 
 internal enum class SasayakiSheetTab(@param:StringRes val labelRes: Int) {
@@ -36,6 +37,13 @@ internal data class SasayakiMatchDependencies(
 internal fun sasayakiSubtitleMatchSummary(matchData: SasayakiMatchData?, characterCount: Int? = null): String? =
     if (matchData != null && characterCount != null && characterCount > 0) {
         matchData.characterCoverageText(characterCount)
+    } else {
+        null
+    }
+
+internal fun sasayakiSubtitleCueMatchSummary(matchData: SasayakiMatchData?): String? =
+    if (matchData != null && matchData.source == SasayakiMatchSource.Subtitles) {
+        matchData.subtitleCueMatchText()
     } else {
         null
     }

@@ -119,6 +119,270 @@ class SasayakiCueAudioRangeResolverTest {
         assertEquals(6.5, range.endTime, 0.0001)
     }
 
+    @Test
+    fun expandsFuzzyMatchedEnglishSplitSentenceCuesAcrossContiguousBookOffsets() {
+        val prev = SasayakiMatch(
+            id = "prev",
+            startTime = 8.0,
+            endTime = 9.5,
+            text = "Earlier sentence.",
+            chapterIndex = 0,
+            start = 0,
+            length = 15,
+        )
+        val target = SasayakiMatch(
+            id = "a",
+            startTime = 10.0,
+            endTime = 12.5,
+            text = "Mr. Dursley had a very large mustache",
+            chapterIndex = 0,
+            start = 15,
+            length = "mrdursleyhadaverylargemoustache".length,
+        )
+        val next = SasayakiMatch(
+            id = "b",
+            startTime = 12.5,
+            endTime = 14.5,
+            text = "and spied on his neighbors.",
+            chapterIndex = 0,
+            start = target.start + target.length,
+            length = "andspiedonhisneighbours".length,
+        )
+        val after = SasayakiMatch(
+            id = "after",
+            startTime = 15.0,
+            endTime = 17.0,
+            text = "Next sentence entirely.",
+            chapterIndex = 0,
+            start = next.start + next.length,
+            length = 20,
+        )
+        val matchData = SasayakiMatchData(
+            matches = listOf(prev, target, next, after),
+            unmatched = 0,
+        )
+
+        val range = SasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = target,
+            sentence = "Mr. Dursley had a very large moustache and spied on his neighbours.",
+            delay = 0.0,
+        )
+
+        assertEquals(10.0, range.startTime, 0.0001)
+        assertEquals(14.5, range.endTime, 0.0001)
+    }
+
+    @Test
+    fun fuzzyFallbackDoesNotExpandAcrossNonContiguousBookOffsets() {
+        val target = SasayakiMatch(
+            id = "a",
+            startTime = 10.0,
+            endTime = 12.5,
+            text = "Mr. Dursley had a very large mustache",
+            chapterIndex = 0,
+            start = 0,
+            length = "mrdursleyhadaverylargemoustache".length,
+        )
+        val distantNext = SasayakiMatch(
+            id = "b",
+            startTime = 22.0,
+            endTime = 24.5,
+            text = "and spied on his neighbors.",
+            chapterIndex = 0,
+            start = 500,
+            length = "andspiedonhisneighbours".length,
+        )
+        val matchData = SasayakiMatchData(
+            matches = listOf(target, distantNext),
+            unmatched = 0,
+        )
+
+        val range = SasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = target,
+            sentence = "Mr. Dursley had a very large moustache and spied on his neighbours.",
+            delay = 0.0,
+        )
+
+        assertEquals(10.0, range.startTime, 0.0001)
+        assertEquals(12.5, range.endTime, 0.0001)
+    }
+
+    @Test
+    fun fuzzyFallbackDoesNotAlterJapaneseExpansionBehavior() {
+        val target = SasayakiMatch(
+            id = "a",
+            startTime = 1.0,
+            endTime = 2.0,
+            text = "僕は",
+            chapterIndex = 0,
+            start = 0,
+            length = 2,
+        )
+        val next = SasayakiMatch(
+            id = "b",
+            startTime = 2.0,
+            endTime = 5.0,
+            text = "昨日学校へ行った彼は",
+            chapterIndex = 0,
+            start = 2,
+            length = 10,
+        )
+        val matchData = SasayakiMatchData(matches = listOf(target, next), unmatched = 0)
+
+        val range = SasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = target,
+            sentence = "僕は昨日学校へ行った。",
+            delay = 0.0,
+        )
+
+        assertEquals(1.0, range.startTime, 0.0001)
+        assertEquals(2.0, range.endTime, 0.0001)
+    }
+
+    @Test
+    fun fuzzyTargetMatchDoesNotSwallowNonContiguousExactSubstringNextCue() {
+        val target = SasayakiMatch(
+            id = "a",
+            startTime = 10.0,
+            endTime = 12.0,
+            text = "Her favorite colour",
+            chapterIndex = 0,
+            start = 0,
+            length = "herfavouritecolour".length,
+        )
+        val distantRed = SasayakiMatch(
+            id = "b",
+            startTime = 14.0,
+            endTime = 15.0,
+            text = "Red.",
+            chapterIndex = 0,
+            start = "herfavouritecolourwasreddish".length,
+            length = 3,
+        )
+        val matchData = SasayakiMatchData(matches = listOf(target, distantRed), unmatched = 0)
+
+        val range = SasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = target,
+            sentence = "Her favourite colour was reddish.",
+            delay = 0.0,
+        )
+
+        assertEquals(10.0, range.startTime, 0.0001)
+        assertEquals(12.0, range.endTime, 0.0001)
+    }
+
+    @Test
+    fun expandsEnglishCuesContainingHtmlQuoteEntities() {
+        val target = SasayakiMatch(
+            id = "a",
+            startTime = 10.0,
+            endTime = 12.0,
+            text = "He said &quot;yes&quot;",
+            chapterIndex = 0,
+            start = 0,
+            length = "hesaidyes".length,
+        )
+        val next = SasayakiMatch(
+            id = "b",
+            startTime = 12.0,
+            endTime = 13.5,
+            text = "and left.",
+            chapterIndex = 0,
+            start = "hesaidyes".length,
+            length = "andleft".length,
+        )
+        val matchData = SasayakiMatchData(matches = listOf(target, next), unmatched = 0)
+
+        val range = SasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = target,
+            sentence = """He said "yes" and left.""",
+            delay = 0.0,
+        )
+
+        assertEquals(10.0, range.startTime, 0.0001)
+        assertEquals(13.5, range.endTime, 0.0001)
+    }
+
+    @Test
+    fun exactTargetFollowedByFuzzyCueDoesNotSwallowNonContiguousExactSubstringCue() {
+        val first = SasayakiMatch(
+            id = "a",
+            startTime = 10.0,
+            endTime = 11.0,
+            text = "She said",
+            chapterIndex = 0,
+            start = 0,
+            length = "shesaid".length,
+        )
+        val fuzzyMid = SasayakiMatch(
+            id = "b",
+            startTime = 11.0,
+            endTime = 13.0,
+            text = "her favorite colour",
+            chapterIndex = 0,
+            start = first.start + first.length,
+            length = "herfavouritecolour".length,
+        )
+        val distantRed = SasayakiMatch(
+            id = "c",
+            startTime = 16.0,
+            endTime = 17.0,
+            text = "Red.",
+            chapterIndex = 0,
+            start = "shesaidherfavouritecolourwasreddish".length,
+            length = 3,
+        )
+        val matchData = SasayakiMatchData(matches = listOf(first, fuzzyMid, distantRed), unmatched = 0)
+
+        val range = SasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = first,
+            sentence = "She said her favourite colour was reddish.",
+            delay = 0.0,
+        )
+
+        assertEquals(10.0, range.startTime, 0.0001)
+        assertEquals(13.0, range.endTime, 0.0001)
+    }
+
+    @Test
+    fun englishDialogueInsideJapaneseBookDoesNotFuzzySwallowJapaneseContinuation() {
+        val target = SasayakiMatch(
+            id = "a",
+            startTime = 1.0,
+            endTime = 2.0,
+            text = "Welcome",
+            chapterIndex = 0,
+            start = 0,
+            length = "welcome".length,
+        )
+        val next = SasayakiMatch(
+            id = "b",
+            startTime = 2.0,
+            endTime = 5.0,
+            text = "to Wonderland。私は",
+            chapterIndex = 0,
+            start = "welcome".length,
+            length = "towonderland私は".length,
+        )
+        val matchData = SasayakiMatchData(matches = listOf(target, next), unmatched = 0)
+
+        val range = SasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = target,
+            sentence = "Welcome to Wonderland。",
+            delay = 0.0,
+        )
+
+        assertEquals(1.0, range.startTime, 0.0001)
+        assertEquals(2.0, range.endTime, 0.0001)
+    }
+
     private fun cue(
         id: String,
         start: Double,

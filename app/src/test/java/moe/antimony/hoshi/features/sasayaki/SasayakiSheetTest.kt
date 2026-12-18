@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.sasayaki
 import androidx.compose.ui.semantics.Role
 import moe.antimony.hoshi.epub.SasayakiMatch
 import moe.antimony.hoshi.epub.SasayakiMatchData
+import moe.antimony.hoshi.epub.SasayakiMatchSource
 import moe.antimony.hoshi.epub.SasayakiPlaybackData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -74,6 +75,24 @@ class SasayakiSheetTest {
         val matchData = SasayakiMatchData(emptyList(), unmatched = 1)
         assertNull(sasayakiSubtitleMatchSummary(matchData))
         assertNull(sasayakiSubtitleMatchSummary(matchData, characterCount = 0))
+    }
+
+    @Test
+    fun subtitleCueMatchSummaryFormatsMatchedSubtitlesForSubtitleSourceOnly() {
+        val subtitleMatch = SasayakiMatchData(
+            matches = listOf(
+                SasayakiMatch("0", 0.0, 1.0, "Hello", 0, 0, 5),
+                SasayakiMatch("1", 1.0, 2.0, "World", 0, 5, 5),
+            ),
+            unmatched = 1,
+            source = SasayakiMatchSource.Subtitles,
+        )
+        val transcriptionMatch = subtitleMatch.copy(source = SasayakiMatchSource.Transcription)
+
+        assertEquals("2/3 (66.7%)", sasayakiSubtitleCueMatchSummary(subtitleMatch))
+        assertNull(sasayakiSubtitleCueMatchSummary(transcriptionMatch))
+        assertNull(sasayakiSubtitleCueMatchSummary(SasayakiMatchData(emptyList(), unmatched = 0, source = SasayakiMatchSource.Subtitles)))
+        assertNull(sasayakiSubtitleCueMatchSummary(null))
     }
 
     @Test

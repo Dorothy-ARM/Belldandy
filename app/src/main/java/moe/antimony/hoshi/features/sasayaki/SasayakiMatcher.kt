@@ -60,6 +60,9 @@ object SasayakiMatcher {
     )
 
     fun match(book: EpubBook, cues: List<SasayakiCue>): SasayakiMatchData {
+        if (SasayakiEnglishProjection.shouldUseEnglishAlignment(book = book, cues = cues)) {
+            return SasayakiEnglishAligner.match(book = book, cues = cues)
+        }
         val chapterTexts = mutableListOf<IntArray>()
         val chapters = mutableListOf<ChapterRange>()
         var sourceLength = 0

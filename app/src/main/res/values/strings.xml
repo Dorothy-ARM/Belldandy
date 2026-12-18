@@ -859,6 +859,7 @@
     <string name="sasayaki_srt_saved">SRT file saved.</string>
     <string name="sasayaki_srt_export_failed">Could not export subtitles. Please try again.</string>
     <string name="sasayaki_current_match">Current Match</string>
+    <string name="sasayaki_subtitle_cue_match_format">Subtitles: %1$s</string>
     <string name="sasayaki_no_subtitle_match">No match</string>
     <string name="sasayaki_no_chapters">No chapters found in this audiobook.</string>
     <string name="sasayaki_unknown_chapter">Chapter</string>
