@@ -619,6 +619,7 @@ internal object SasayakiEnglishAligner {
 
         // Final invariant enforcement: strictly ordered, non-overlapping, in-bounds chapter coordinates.
         val matches = ArrayList<SasayakiMatch>(projectedCues.size)
+        val matchedCueIndices = ArrayList<Int>(projectedCues.size)
         var prevAbsEnd = -1
         for (i in projectedCues.indices) {
             val span = placements[i] ?: continue
@@ -636,6 +637,20 @@ internal object SasayakiEnglishAligner {
                 start = span.start - span.chapter.start,
                 length = len,
             )
+            matchedCueIndices += i
+        }
+
+        // Guard against wrong-book SRTs accidentally colliding on a few stray short common words
+        // when Stage 0 found no trusted start cluster. Legitimate short-dialogue books still pass
+        // via adjacent consecutive cue coherence or strong overall match ratio.
+        if (startCluster == null && projectedCues.size >= 6 && matches.isNotEmpty() &&
+            !hasUnanchoredCoherence(matches, matchedCueIndices)
+        ) {
+            return SasayakiMatchData(
+                matches = emptyList(),
+                unmatched = cues.size,
+                source = SasayakiMatchSource.Subtitles,
+            )
         }
 
         return SasayakiMatchData(
@@ -643,6 +658,26 @@ internal object SasayakiEnglishAligner {
             unmatched = cues.size - matches.size,
             source = SasayakiMatchSource.Subtitles,
         )
+    }
+
+    private fun hasUnanchoredCoherence(
+        matches: List<SasayakiMatch>,
+        cueIndices: List<Int>,
+    ): Boolean {
+        if (matches.any { it.length >= startSingleAnchorMinLen }) return true
+        for (i in 1 until matches.size) {
+            if (cueIndices[i] == cueIndices[i - 1] + 1) {
+                val prev = matches[i - 1]
+                val cur = matches[i]
+                if (prev.chapterIndex == cur.chapterIndex &&
+                    cur.start - (prev.start + prev.length) in 0..2 &&
+                    prev.length + cur.length >= startMinProbeLen
+                ) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private fun nextSearchableCueText(
@@ -737,6 +772,59 @@ internal object SasayakiEnglishAligner {
         missedCharsSinceHit: Int,
     ): SpanMatch? {
         val canonical = projected.canonicalText
+        if (projected.hasHeadingKeyword) {
+            val query = canonical ?: projected.text
+            if (query.isNotEmpty()) {
+                val effectiveStart = if (query.size <= shortCueMaxLen) cursor else searchFrom
+                val headingEnd = minOf(windowEnd, effectiveStart + query.size + headingSliceWindow)
+                if (headingEnd > effectiveStart) {
+                    val startChapter = index.chapterContaining(effectiveStart.coerceIn(0, index.source.lastIndex))
+                    if (startChapter != null) {
+                        var inspectedNonEmpty = 0
+                        for (ci in startChapter.listIndex until index.chapters.size) {
+                            val ch = index.chapters[ci]
+                            if (ch.length == 0) continue
+                            if (ch.start >= headingEnd) break
+                            val chLb = maxOf(ch.start, effectiveStart)
+                            val chUb = minOf(ch.end, headingEnd)
+                            if (chUb > chLb) {
+                                val slice = SasayakiEnglishProjection.canonicalizeProjectedHeadingSlice(
+                                    source = index.source,
+                                    wordStart = index.wordStart,
+                                    wordEnd = index.wordEnd,
+                                    blockStart = index.blockStart,
+                                    lb = chLb,
+                                    ub = chUb,
+                                )
+                                if (slice != null) {
+                                    var scan = 0
+                                    while (scan + query.size <= slice.text.size) {
+                                        val pos = findExact(slice.text, query, scan, slice.text.size)
+                                        if (pos < 0) break
+                                        if (slice.wordStart[pos] && slice.wordEnd[pos + query.size - 1]) {
+                                            val origStart = slice.origStart[pos]
+                                            val origEnd = slice.origEnd[pos + query.size - 1]
+                                            if (origEnd > origStart && index.findChapter(origStart, origEnd - origStart) == ch) {
+                                                return SpanMatch(
+                                                    start = origStart,
+                                                    end = origEnd,
+                                                    chapter = ch,
+                                                    score = 1.0,
+                                                    exact = true,
+                                                )
+                                            }
+                                        }
+                                        scan = pos + 1
+                                    }
+                                }
+                            }
+                            inspectedNonEmpty += 1
+                            if (inspectedNonEmpty >= 2) break
+                        }
+                    }
+                }
+            }
+        }
         if (canonical != null) {
             val direct = findLocalExactMatch(
                 index = index,
@@ -752,57 +840,6 @@ internal object SasayakiEnglishAligner {
             if (direct != null && index.isWordBounded(direct.start, direct.end)) {
                 return direct
             }
-        }
-        if (!projected.hasHeadingKeyword) return null
-
-        val query = canonical ?: projected.text
-        if (query.isEmpty()) return null
-        val effectiveStart = if (query.size <= shortCueMaxLen) cursor else searchFrom
-        val headingEnd = minOf(windowEnd, effectiveStart + query.size + headingSliceWindow)
-        if (headingEnd <= effectiveStart) return null
-
-        val startChapter = index.chapterContaining(effectiveStart.coerceIn(0, index.source.lastIndex))
-            ?: return null
-        var inspectedNonEmpty = 0
-        for (ci in startChapter.listIndex until index.chapters.size) {
-            val ch = index.chapters[ci]
-            if (ch.length == 0) continue
-            if (ch.start >= headingEnd) break
-            val chLb = maxOf(ch.start, effectiveStart)
-            val chUb = minOf(ch.end, headingEnd)
-            if (chUb > chLb) {
-                val slice = SasayakiEnglishProjection.canonicalizeProjectedHeadingSlice(
-                    source = index.source,
-                    wordStart = index.wordStart,
-                    wordEnd = index.wordEnd,
-                    blockStart = index.blockStart,
-                    lb = chLb,
-                    ub = chUb,
-                )
-                if (slice != null) {
-                    var scan = 0
-                    while (scan + query.size <= slice.text.size) {
-                        val pos = findExact(slice.text, query, scan, slice.text.size)
-                        if (pos < 0) break
-                        if (slice.wordStart[pos] && slice.wordEnd[pos + query.size - 1]) {
-                            val origStart = slice.origStart[pos]
-                            val origEnd = slice.origEnd[pos + query.size - 1]
-                            if (origEnd > origStart && index.findChapter(origStart, origEnd - origStart) == ch) {
-                                return SpanMatch(
-                                    start = origStart,
-                                    end = origEnd,
-                                    chapter = ch,
-                                    score = 1.0,
-                                    exact = true,
-                                )
-                            }
-                        }
-                        scan = pos + 1
-                    }
-                }
-            }
-            inspectedNonEmpty += 1
-            if (inspectedNonEmpty >= 2) break
         }
         return null
     }
@@ -1412,20 +1449,9 @@ internal object SasayakiEnglishAligner {
         if (projected.isLowConfidence) return null
 
         // 1b. Deterministic spoken-year & chapter-heading canonical exact match inside [lb, ub).
+        // Check CanonicalSlice first for headings so mixed forms (e.g. `Chapter 1` + `Chapter I`)
+        // are both normalized and properly caught as ambiguous.
         val canonical = projected.canonicalText
-        if (canonical != null && gapLen >= canonical.size) {
-            val canonPos = findUniqueWordBoundedExact(index, canonical, lb, ub)
-            if (canonPos == exactAmbiguous) return null
-            if (canonPos >= 0 && isShortGapExactAllowed(canonical.size, canonPos, lb, ub, edgeKind)) {
-                return SpanMatch(
-                    start = canonPos,
-                    end = canonPos + canonical.size,
-                    chapter = chapter,
-                    score = 1.0,
-                    exact = true,
-                )
-            }
-        }
         if (projected.hasHeadingKeyword && gapLen <= headingSliceWindow) {
             val query = canonical ?: chars
             val slice = SasayakiEnglishProjection.canonicalizeProjectedHeadingSlice(
@@ -1436,35 +1462,61 @@ internal object SasayakiEnglishAligner {
                 lb = lb,
                 ub = ub,
             )
-            if (slice != null && slice.text.size >= query.size) {
-                var scan = 0
-                var foundStart = exactNotFound
-                var foundEnd = exactNotFound
-                while (scan + query.size <= slice.text.size) {
-                    val pos = findExact(slice.text, query, scan, slice.text.size)
-                    if (pos < 0) break
-                    if (slice.wordStart[pos] && slice.wordEnd[pos + query.size - 1]) {
-                        if (foundStart >= 0) {
-                            foundStart = exactAmbiguous
-                            break
+            if (slice != null) {
+                if (slice.text.size >= query.size) {
+                    var scan = 0
+                    var foundStart = exactNotFound
+                    var foundEnd = exactNotFound
+                    while (scan + query.size <= slice.text.size) {
+                        val pos = findExact(slice.text, query, scan, slice.text.size)
+                        if (pos < 0) break
+                        if (slice.wordStart[pos] && slice.wordEnd[pos + query.size - 1]) {
+                            if (foundStart >= 0) {
+                                foundStart = exactAmbiguous
+                                break
+                            }
+                            foundStart = slice.origStart[pos]
+                            foundEnd = slice.origEnd[pos + query.size - 1]
                         }
-                        foundStart = slice.origStart[pos]
-                        foundEnd = slice.origEnd[pos + query.size - 1]
+                        scan = pos + 1
                     }
-                    scan = pos + 1
+                    if (foundStart == exactAmbiguous) return null
+                    if (foundStart >= 0 && foundEnd > foundStart &&
+                        isShortGapExactAllowed(foundEnd - foundStart, foundStart, lb, ub, edgeKind)
+                    ) {
+                        return SpanMatch(
+                            start = foundStart,
+                            end = foundEnd,
+                            chapter = chapter,
+                            score = 1.0,
+                            exact = true,
+                        )
+                    }
                 }
-                if (foundStart == exactAmbiguous) return null
-                if (foundStart >= 0 && foundEnd > foundStart &&
-                    isShortGapExactAllowed(foundEnd - foundStart, foundStart, lb, ub, edgeKind)
-                ) {
+            } else if (canonical != null && gapLen >= canonical.size) {
+                val canonPos = findUniqueWordBoundedExact(index, canonical, lb, ub)
+                if (canonPos == exactAmbiguous) return null
+                if (canonPos >= 0 && isShortGapExactAllowed(canonical.size, canonPos, lb, ub, edgeKind)) {
                     return SpanMatch(
-                        start = foundStart,
-                        end = foundEnd,
+                        start = canonPos,
+                        end = canonPos + canonical.size,
                         chapter = chapter,
                         score = 1.0,
                         exact = true,
                     )
                 }
+            }
+        } else if (canonical != null && gapLen >= canonical.size) {
+            val canonPos = findUniqueWordBoundedExact(index, canonical, lb, ub)
+            if (canonPos == exactAmbiguous) return null
+            if (canonPos >= 0 && isShortGapExactAllowed(canonical.size, canonPos, lb, ub, edgeKind)) {
+                return SpanMatch(
+                    start = canonPos,
+                    end = canonPos + canonical.size,
+                    chapter = chapter,
+                    score = 1.0,
+                    exact = true,
+                )
             }
         }
 

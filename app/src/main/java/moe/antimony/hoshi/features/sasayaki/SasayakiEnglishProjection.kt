@@ -170,13 +170,14 @@ internal object SasayakiEnglishProjection {
             } else {
                 listOf(0)
             }
+            val perOffsetLimit = if (sampleOffsets.size == 1) bookSamplePerPoint * 3 else bookSamplePerPoint
             for (startOffset in sampleOffsets) {
                 var sampled = 0
                 var i = startOffset
                 if (i in 1 until visible.length && Character.isLowSurrogate(visible[i])) {
                     i += 1
                 }
-                while (i < visible.length && sampled < bookSamplePerPoint) {
+                while (i < visible.length && sampled < perOffsetLimit) {
                     val cp = visible.codePointAt(i)
                     i += Character.charCount(cp)
                     if (!cp.isReaderMatchableCodePoint()) continue
@@ -307,7 +308,16 @@ internal object SasayakiEnglishProjection {
                 continue
             }
             when (current) {
-                is TextNode -> out.append(current.wholeText)
+                is TextNode -> {
+                    val rawText = current.wholeText
+                    if (rawText.indexOf('\n') >= 0 || rawText.indexOf('\r') >= 0) {
+                        for (c in rawText) {
+                            out.append(if (c == '\n' || c == '\r') ' ' else c)
+                        }
+                    } else {
+                        out.append(rawText)
+                    }
+                }
                 is Element -> {
                     val tag = current.normalName()
                     if (tag in skippedTags) continue

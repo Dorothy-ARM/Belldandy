@@ -1062,4 +1062,137 @@ class SasayakiEnglishAlignerTest {
         assertTrue("Expected non-English matcher path to abort promptly during chapter extraction", aborted)
         assertEquals(2, checks)
     }
+
+    @Test
+    fun wrongBookSrtWithCommonShortWordsProducesZeroMatches() {
+        val book = EpubBook(
+            title = "Wizard Of Oz Excerpt",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>Dorothy and Toto waited near the porch. You are not afraid, are you? No, where did Uncle Henry go?</p></body></html>",
+                ),
+            ),
+        )
+        val wrongBookCues = listOf(
+            SasayakiCue("0", 0.0, 2.0, "Harry Potter stepped quietly onto platform nine and three quarters."),
+            SasayakiCue("1", 2.0, 3.0, "and,"),
+            SasayakiCue("2", 3.0, 4.0, "No."),
+            SasayakiCue("3", 4.0, 5.0, "You are not."),
+            SasayakiCue("4", 5.0, 6.0, "Where?"),
+            SasayakiCue("5", 6.0, 8.0, "Hogwarts Express whistled loudly as the steam rose above the tracks."),
+        )
+
+        val result = SasayakiMatcher.match(book, wrongBookCues)
+
+        assertEquals(0, result.matches.size)
+        assertEquals(wrongBookCues.size, result.unmatched)
+    }
+
+    @Test
+    fun allShortDialogueBookStillMatchesFullyWithoutStartCluster() {
+        val lines = listOf("Hello.", "Who are you?", "Come in.", "Sit down.", "Thank you.", "Good night.")
+        val book = EpubBook(
+            title = "Short Dialogue Play",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body>${lines.joinToString("") { "<p>$it</p>" }}</body></html>",
+                ),
+            ),
+        )
+        val cues = lines.mapIndexed { i, text -> SasayakiCue("$i", i.toDouble(), i + 1.0, text) }
+
+        val result = SasayakiMatcher.match(book, cues)
+
+        assertEquals(listOf("0", "1", "2", "3", "4", "5"), result.matches.map { it.id })
+        assertEquals(0, result.unmatched)
+    }
+
+    @Test
+    fun sourceNewlineInsideSingleHeadingElementStillMatchesCanonicalHeading() {
+        val book = EpubBook(
+            title = "Wrapped Heading",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><h1>Chapter\nXIV</h1><h2>Chapter Twenty\nFour</h2><p>Dorothy stepped into the bright hall.</p></body></html>",
+                ),
+            ),
+        )
+        val cues = listOf(
+            SasayakiCue("0", 0.0, 2.0, "Chapter 14."),
+            SasayakiCue("1", 2.0, 4.0, "Chapter 24."),
+            SasayakiCue("2", 4.0, 7.0, "Dorothy stepped into the bright hall."),
+        )
+
+        val result = SasayakiMatcher.match(book, cues)
+
+        assertEquals(listOf("0", "1", "2"), result.matches.map { it.id })
+        assertEquals("chapterxiv".length, result.matches[0].length)
+        assertEquals("chaptertwentyfour".length, result.matches[1].length)
+    }
+
+    @Test
+    fun mixedArabicAndRomanDuplicateHeadingsBeforeAnchorAreRejectedAsAmbiguous() {
+        val book = EpubBook(
+            title = "Mixed Ambiguous Headings",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = """
+                        <html><body>
+                          <p>Chapter 1</p>
+                          <p>Chapter I</p>
+                          <p>Dorothy walked briskly down the quiet village street.</p>
+                          <p>She waited quietly by the wooden fence until sunset.</p>
+                        </body></html>
+                    """.trimIndent(),
+                ),
+            ),
+        )
+        val cues = listOf(
+            SasayakiCue("ambig", 0.0, 1.5, "Chapter One."),
+            SasayakiCue("a1", 1.5, 4.0, "Dorothy walked briskly down the quiet village street."),
+            SasayakiCue("a2", 4.0, 6.5, "She waited quietly by the wooden fence until sunset."),
+        )
+
+        val result = SasayakiMatcher.match(book, cues)
+
+        assertEquals(listOf("a1", "a2"), result.matches.map { it.id })
+        assertEquals(1, result.unmatched)
+    }
+
+    @Test
+    fun shortSingleChapterJapaneseBookWithEnglishFrontmatterUnder4500CharsStaysOffEnglishAligner() {
+        val frontmatter = "ALL RIGHTS RESERVED COPYRIGHT TOKYO PUBLISHING HOUSE ".repeat(31) // ~1643 chars
+        val japaneseBody = "彼女は静かな図書室の窓辺に座り、遠い街の明かりを見つめていた。".repeat(85) // ~2635 chars (total ~4278 < 4500)
+        val book = EpubBook(
+            title = "Short Single Chapter JP",
+            language = null,
+            chapters = listOf(
+                EpubChapter(
+                    id = "all",
+                    href = "all.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>$frontmatter</p><p>$japaneseBody</p></body></html>",
+                ),
+            ),
+        )
+        val enCues = listOf(SasayakiCue("0", 0.0, 2.0, "All rights reserved copyright Tokyo publishing house."))
+
+        assertFalse(SasayakiEnglishProjection.shouldUseEnglishAlignment(book, enCues))
+    }
 }
