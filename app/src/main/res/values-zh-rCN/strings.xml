@@ -856,6 +856,8 @@
     <string name="sasayaki_select_srt_file">请选择 .srt 字幕文件。</string>
     <string name="sasayaki_selected_srt">已选择 SRT</string>
     <string name="sasayaki_open_srt_failed">无法打开所选 SRT。</string>
+    <string name="sasayaki_no_valid_subtitles">所选文件中没有有效的字幕条目。</string>
+    <string name="sasayaki_no_matched_subtitles">没有字幕匹配到这本书，已保留之前的匹配结果。</string>
     <string name="sasayaki_match_failed">无法匹配有声书字幕。</string>
     <string name="sasayaki_file">文件</string>
     <string name="sasayaki_no_file_selected">未选择文件</string>

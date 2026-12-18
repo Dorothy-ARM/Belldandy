@@ -493,18 +493,33 @@ private fun SasayakiResourcesTab(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Text(
-                        sasayakiSubtitleMatchSummary(subtitleMatchData, matchDependencies?.characterCount)
-                            ?: stringResource(R.string.sasayaki_no_subtitle_match),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    sasayakiSubtitleCueMatchSummary(subtitleMatchData)?.let { cueSummary ->
+                    val characterSummary = sasayakiSubtitleMatchSummary(subtitleMatchData, matchDependencies?.characterCount)
+                    val cueSummary = sasayakiSubtitleCueMatchSummary(subtitleMatchData)
+                    if (characterSummary == null && cueSummary == null) {
                         Text(
-                            stringResource(R.string.sasayaki_subtitle_cue_match_format, cueSummary),
-                            style = MaterialTheme.typography.bodySmall,
+                            stringResource(R.string.sasayaki_no_subtitle_match),
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    } else {
+                        characterSummary?.let { summary ->
+                            Text(
+                                summary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        cueSummary?.let { summary ->
+                            Text(
+                                stringResource(R.string.sasayaki_subtitle_cue_match_format, summary),
+                                style = if (characterSummary == null) {
+                                    MaterialTheme.typography.bodyMedium
+                                } else {
+                                    MaterialTheme.typography.bodySmall
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 SasayakiSubtitleExportControl(bookTitle, subtitleMatchData, subtitleExportViewModel)

@@ -50,6 +50,7 @@ internal object SasayakiCueAudioRangeResolver {
         if (index < 0) return cue.audioRange()
 
         val isEnglishSubtitle = matchData.source == SasayakiMatchSource.Subtitles &&
+            SasayakiEnglishProjection.isLatinDominantMatchData(matchData) &&
             !SasayakiEnglishProjection.containsCjkOrHangul(sentence) &&
             !SasayakiEnglishProjection.containsCjkOrHangul(cues[index].text) &&
             SasayakiEnglishProjection.isLatinDominantText(sentence) &&

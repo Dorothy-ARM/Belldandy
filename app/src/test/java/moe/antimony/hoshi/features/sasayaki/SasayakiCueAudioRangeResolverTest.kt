@@ -383,6 +383,45 @@ class SasayakiCueAudioRangeResolverTest {
         assertEquals(2.0, range.endTime, 0.0001)
     }
 
+    @Test
+    fun pureEnglishQuoteInsideJapaneseBookStaysOnExactResolverWithoutFuzzyExpansion() {
+        val jp1 = SasayakiMatch("j1", 0.0, 2.0, "少女は看板の文字を読み上げた。", 0, 0, 14)
+        val jp2 = SasayakiMatch("j2", 2.0, 4.0, "そこには英語でこう書かれていた。", 0, 14, 15)
+        val target = SasayakiMatch(
+            id = "e1",
+            startTime = 4.0,
+            endTime = 5.0,
+            text = "Welcome",
+            chapterIndex = 0,
+            start = 29,
+            length = "welcome".length,
+        )
+        val fuzzyEnglishNext = SasayakiMatch(
+            id = "e2",
+            startTime = 5.0,
+            endTime = 7.0,
+            text = "to Wonderlands.",
+            chapterIndex = 0,
+            start = target.start + target.length,
+            length = "towonderland".length,
+        )
+        val jp3 = SasayakiMatch("j3", 7.0, 9.0, "彼女は静かに扉を開けた。", 0, 60, 11)
+        val matchData = SasayakiMatchData(
+            matches = listOf(jp1, jp2, target, fuzzyEnglishNext, jp3),
+            unmatched = 0,
+        )
+
+        val range = SasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = target,
+            sentence = "Welcome to Wonderland.",
+            delay = 0.0,
+        )
+
+        assertEquals(4.0, range.startTime, 0.0001)
+        assertEquals(5.0, range.endTime, 0.0001)
+    }
+
     private fun cue(
         id: String,
         start: Double,

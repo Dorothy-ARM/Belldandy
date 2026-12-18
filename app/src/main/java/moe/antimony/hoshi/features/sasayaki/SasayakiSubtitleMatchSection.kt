@@ -68,19 +68,33 @@ internal fun SasayakiSubtitleMatchSection(
         }
         scope.launch {
             runCatching {
-                withContext(Dispatchers.IO) {
+                val (book, cues) = withContext(Dispatchers.IO) {
                     val srtBytes = context.contentResolver.openInputStream(uri).use { input ->
                         requireNotNull(input) { resources.getString(R.string.sasayaki_open_srt_failed) }.readBytes()
                     }
-                    val book = activeDependencies.epubBookParser.parse(activeDependencies.bookEntry)
-                    val nextMatch = SasayakiMatcher.match(
+                    val parsedCues = SasayakiParser.parseCues(srtBytes)
+                    require(parsedCues.isNotEmpty()) {
+                        resources.getString(R.string.sasayaki_no_valid_subtitles)
+                    }
+                    val parsedBook = activeDependencies.epubBookParser.parse(activeDependencies.bookEntry)
+                    parsedBook to parsedCues
+                }
+                val nextMatch = withContext(Dispatchers.Default) {
+                    val matchContext = currentCoroutineContext()
+                    SasayakiMatcher.match(
                         book = book,
-                        cues = SasayakiParser.parseCues(srtBytes),
+                        cues = cues,
+                        checkCancellation = { matchContext.ensureActive() },
                     )
+                }
+                require(nextMatch.matches.isNotEmpty()) {
+                    resources.getString(R.string.sasayaki_no_matched_subtitles)
+                }
+                withContext(Dispatchers.IO) {
                     currentCoroutineContext().ensureActive()
                     activeDependencies.bookRepository.saveSasayakiMatch(activeDependencies.bookEntry.root, nextMatch)
-                    nextMatch
                 }
+                nextMatch
             }.onSuccess { nextMatch ->
                 onMatchUpdated(nextMatch)
                 matchUiState = matchUiState.finishMatching(errorMessage = null)

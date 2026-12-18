@@ -43,4 +43,73 @@ class SasayakiParserTest {
 
         assertEquals(listOf("1"), cues.map { it.id })
     }
+
+    @Test
+    fun handlesExtraBlankLinesWhitespaceSeparatorsAndCrEndings() {
+        val srt = "\uFEFF1\r00:00:01,500 --> 00:00:03,000\rFirst line.\r   \r\r2\r01:02.250 --> 01:04.750\rSecond line.\r\t\r"
+
+        val cues = SasayakiParser.parseCues(srt.toByteArray())
+
+        assertEquals(2, cues.size)
+        assertEquals(1.5, cues[0].startTime, 0.0001)
+        assertEquals(3.0, cues[0].endTime, 0.0001)
+        assertEquals("First line.", cues[0].text)
+        assertEquals(62.25, cues[1].startTime, 0.0001)
+        assertEquals(64.75, cues[1].endTime, 0.0001)
+        assertEquals("Second line.", cues[1].text)
+    }
+
+    @Test
+    fun parsesCuesWithoutSequenceNumbersAndWithTrailingPositionSettings() {
+        val srt = """
+            00:00:01,000 --> 00:00:02,500 align:start position:10%
+            No index line here.
+
+            2
+            00:00:03,000 --> 00:00:05,000 X1:40 X2:600
+            With positioning settings.
+        """.trimIndent()
+
+        val cues = SasayakiParser.parseCues(srt.toByteArray())
+
+        assertEquals(2, cues.size)
+        assertEquals("No index line here.", cues[0].text)
+        assertEquals(1.0, cues[0].startTime, 0.0001)
+        assertEquals(2.5, cues[0].endTime, 0.0001)
+        assertEquals("With positioning settings.", cues[1].text)
+        assertEquals(3.0, cues[1].startTime, 0.0001)
+        assertEquals(5.0, cues[1].endTime, 0.0001)
+    }
+
+    @Test
+    fun rejectsMalformedOrReversedTimestampsWithoutDroppingValidNeighbors() {
+        val srt = """
+            1
+            00:00:05,000 --> 00:00:04,000
+            Reversed timestamps.
+
+            2
+            -00:00:01,000 --> 00:00:02,000
+            Negative timestamp.
+
+            3
+            00:00:01,000 --> 00:00:02,000 --> 00:00:03,000
+            Extra arrow.
+
+            4
+            00:00:10,000 --> 00:00:12,500
+            Valid surviving cue.
+
+            5
+            00:00:13,000 --> 00:00:13,000
+            Zero duration cue.
+        """.trimIndent()
+
+        val cues = SasayakiParser.parseCues(srt.toByteArray())
+
+        assertEquals(1, cues.size)
+        assertEquals("Valid surviving cue.", cues[0].text)
+        assertEquals(10.0, cues[0].startTime, 0.0001)
+        assertEquals(12.5, cues[0].endTime, 0.0001)
+    }
 }

@@ -19,6 +19,7 @@ internal object SasayakiEnglishAligner {
     private const val startCueScanLimit = 48
     private const val startExactProbeAttempts = 24
     private const val startMinProbeLen = 12
+    private const val startSingleAnchorMinLen = 24
     private const val startFuzzyMinProbeLen = 16
     private const val startMaxFuzzyProbes = 8
     private const val startMaxExactHitsPerProbe = 8
@@ -62,10 +63,13 @@ internal object SasayakiEnglishAligner {
     private const val maxSingleGapWork = 140_000L
     private const val maxTotalGapWork = 4_000_000L
     private const val maxEdgeBackfillChars = 1_200
-    private const val maxEdgeBackfillCues = 8
+    private const val maxEdgeBackfillCues = 24
     private const val trailingBackfillChars = 320
     private const val trailingBackfillCues = 4
     private const val edgeShortMaxAnchorDistance = 16
+    private const val headingSliceWindow = 640
+    private const val maxSnapOffset = 8
+    private const val snapTolerance = 0.12
 
     private const val gapMinLenForFuzzy = 8
     private const val gapFuzzySimLong = 0.72
@@ -80,6 +84,7 @@ internal object SasayakiEnglishAligner {
 
     private data class ChapterRange(
         val chapterIndex: Int,
+        val listIndex: Int,
         val start: Int,
         val length: Int,
     ) {
@@ -254,6 +259,7 @@ internal object SasayakiEnglishAligner {
         val source: IntArray,
         val wordStart: BooleanArray,
         val wordEnd: BooleanArray,
+        val blockStart: BooleanArray,
         val chapters: List<ChapterRange>,
     ) {
         fun findChapter(pos: Int, length: Int): ChapterRange? {
@@ -294,11 +300,16 @@ internal object SasayakiEnglishAligner {
                 wordStart[start] && wordEnd[endExclusive - 1]
     }
 
-    fun match(book: EpubBook, cues: List<SasayakiCue>): SasayakiMatchData {
+    fun match(
+        book: EpubBook,
+        cues: List<SasayakiCue>,
+        checkCancellation: () -> Unit = {},
+    ): SasayakiMatchData {
+        checkCancellation()
         if (cues.isEmpty()) {
             return SasayakiMatchData(matches = emptyList(), unmatched = 0, source = SasayakiMatchSource.Subtitles)
         }
-        val projectedChapters = SasayakiEnglishProjection.projectChapters(book)
+        val projectedChapters = SasayakiEnglishProjection.projectChapters(book, checkCancellation)
         val totalSourceLength = projectedChapters.sumOf { it.text.size }
         if (totalSourceLength == 0) {
             return SasayakiMatchData(matches = emptyList(), unmatched = cues.size, source = SasayakiMatchSource.Subtitles)
@@ -307,18 +318,35 @@ internal object SasayakiEnglishAligner {
         val source = IntArray(totalSourceLength)
         val wordStart = BooleanArray(totalSourceLength)
         val wordEnd = BooleanArray(totalSourceLength)
+        val blockStart = BooleanArray(totalSourceLength)
         val chapters = ArrayList<ChapterRange>(projectedChapters.size)
         var offset = 0
         for (projected in projectedChapters) {
             val len = projected.text.size
-            chapters += ChapterRange(chapterIndex = projected.chapterIndex, start = offset, length = len)
+            chapters += ChapterRange(
+                chapterIndex = projected.chapterIndex,
+                listIndex = chapters.size,
+                start = offset,
+                length = len,
+            )
             projected.text.copyInto(source, destinationOffset = offset)
             projected.wordStart.copyInto(wordStart, destinationOffset = offset)
             projected.wordEnd.copyInto(wordEnd, destinationOffset = offset)
+            projected.blockStart.copyInto(blockStart, destinationOffset = offset)
             offset += len
         }
-        val index = BookIndex(source = source, wordStart = wordStart, wordEnd = wordEnd, chapters = chapters)
-        val projectedCues = cues.map(SasayakiEnglishProjection::projectCue)
+        val index = BookIndex(
+            source = source,
+            wordStart = wordStart,
+            wordEnd = wordEnd,
+            blockStart = blockStart,
+            chapters = chapters,
+        )
+        val projectedCues = ArrayList<SasayakiEnglishProjection.ProjectedCue>(cues.size)
+        for (i in cues.indices) {
+            if ((i and 63) == 0) checkCancellation()
+            projectedCues += SasayakiEnglishProjection.projectCue(cues[i])
+        }
         val scratch = AlignScratch()
         val placements = arrayOfNulls<SpanMatch>(projectedCues.size)
 
@@ -339,6 +367,7 @@ internal object SasayakiEnglishAligner {
             minRemainingRatio = startMinRemainingRatio,
             maxFuzzyProbes = startMaxFuzzyProbes,
             fuzzyBudget = startFuzzyBudget,
+            checkCancellation = checkCancellation,
         )
 
         var cueIndex = 0
@@ -372,6 +401,7 @@ internal object SasayakiEnglishAligner {
                     chapter = firstAnchor.chapter,
                     edgeKind = EdgeKind.Leading,
                     totalWork = edgeWork,
+                    checkCancellation = checkCancellation,
                 )
             }
             cueIndex = firstAnchor.cueIndex + 1
@@ -389,6 +419,7 @@ internal object SasayakiEnglishAligner {
         val recoveryFuzzyBudget = intArrayOf(resyncTotalFuzzyBudget)
 
         while (cueIndex < projectedCues.size) {
+            if ((cueIndex and 31) == 0) checkCancellation()
             val projected = projectedCues[cueIndex]
             val chars = projected.text
             if (!projected.isSearchable) {
@@ -399,7 +430,7 @@ internal object SasayakiEnglishAligner {
 
             val searchFrom = if (lastMatchedCue >= 0 && chars.size >= 6) {
                 val prevSpan = placements[lastMatchedCue]
-                val maxBacktrack = if (prevSpan != null) {
+                val maxBacktrack = if (prevSpan != null && cursor < prevSpan.chapter.end) {
                     minOf(tailOverlapBacktrack, (prevSpan.end - prevSpan.start) / 3)
                 } else {
                     0
@@ -425,6 +456,19 @@ internal object SasayakiEnglishAligner {
             )
 
             if (matched == null && !projected.isLowConfidence &&
+                (projected.canonicalText != null || projected.hasHeadingKeyword)
+            ) {
+                matched = findLocalCanonicalExactMatch(
+                    index = index,
+                    projected = projected,
+                    cursor = cursor,
+                    searchFrom = searchFrom,
+                    windowEnd = windowEnd,
+                    missedCharsSinceHit = missedCharsSinceHit,
+                )
+            }
+
+            if (matched == null && !projected.isLowConfidence &&
                 chars.size in localFuzzyMinLen..maxFuzzyCueLen
             ) {
                 val fuzzyEnd = minOf(source.size, cursor + chars.size + localFuzzyWindow)
@@ -436,6 +480,24 @@ internal object SasayakiEnglishAligner {
                     windowEnd = fuzzyEnd,
                     scratch = scratch,
                 )
+            }
+
+            if (matched == null && !projected.isLowConfidence && !projected.hasHeadingKeyword) {
+                val canonical = projected.canonicalText
+                if (canonical != null && canonical.size in localFuzzyMinLen..maxFuzzyCueLen) {
+                    val fuzzyEnd = minOf(source.size, cursor + canonical.size + localFuzzyWindow)
+                    val candidate = findLocalFuzzyMatch(
+                        index = index,
+                        chars = canonical,
+                        cursor = cursor,
+                        searchFrom = searchFrom,
+                        windowEnd = fuzzyEnd,
+                        scratch = scratch,
+                    )
+                    if (candidate != null && sameAsciiDigits(canonical, index.source, candidate.start, candidate.end)) {
+                        matched = candidate
+                    }
+                }
             }
 
             if (matched != null) {
@@ -488,6 +550,7 @@ internal object SasayakiEnglishAligner {
                         minRemainingRatio = 0.0,
                         maxFuzzyProbes = resyncMaxFuzzyPerAttempt,
                         fuzzyBudget = recoveryFuzzyBudget,
+                        checkCancellation = checkCancellation,
                     )
                 } else {
                     null
@@ -526,6 +589,7 @@ internal object SasayakiEnglishAligner {
             cues = projectedCues,
             placements = placements,
             scratch = scratch,
+            checkCancellation = checkCancellation,
         )
 
         // Stage 2b: Conservative trailing same-chapter backfill after last matched cue.
@@ -548,6 +612,7 @@ internal object SasayakiEnglishAligner {
                     chapter = anchor.chapter,
                     edgeKind = EdgeKind.Trailing,
                     totalWork = tailWork,
+                    checkCancellation = checkCancellation,
                 )
             }
         }
@@ -663,6 +728,85 @@ internal object SasayakiEnglishAligner {
         }
     }
 
+    private fun findLocalCanonicalExactMatch(
+        index: BookIndex,
+        projected: SasayakiEnglishProjection.ProjectedCue,
+        cursor: Int,
+        searchFrom: Int,
+        windowEnd: Int,
+        missedCharsSinceHit: Int,
+    ): SpanMatch? {
+        val canonical = projected.canonicalText
+        if (canonical != null) {
+            val direct = findLocalExactMatch(
+                index = index,
+                chars = canonical,
+                cursor = cursor,
+                searchFrom = searchFrom,
+                windowEnd = windowEnd,
+                missedCharsSinceHit = missedCharsSinceHit,
+                isLowConfidence = false,
+                hasPreviousMatch = false,
+                nextCueText = null,
+            )
+            if (direct != null && index.isWordBounded(direct.start, direct.end)) {
+                return direct
+            }
+        }
+        if (!projected.hasHeadingKeyword) return null
+
+        val query = canonical ?: projected.text
+        if (query.isEmpty()) return null
+        val effectiveStart = if (query.size <= shortCueMaxLen) cursor else searchFrom
+        val headingEnd = minOf(windowEnd, effectiveStart + query.size + headingSliceWindow)
+        if (headingEnd <= effectiveStart) return null
+
+        val startChapter = index.chapterContaining(effectiveStart.coerceIn(0, index.source.lastIndex))
+            ?: return null
+        var inspectedNonEmpty = 0
+        for (ci in startChapter.listIndex until index.chapters.size) {
+            val ch = index.chapters[ci]
+            if (ch.length == 0) continue
+            if (ch.start >= headingEnd) break
+            val chLb = maxOf(ch.start, effectiveStart)
+            val chUb = minOf(ch.end, headingEnd)
+            if (chUb > chLb) {
+                val slice = SasayakiEnglishProjection.canonicalizeProjectedHeadingSlice(
+                    source = index.source,
+                    wordStart = index.wordStart,
+                    wordEnd = index.wordEnd,
+                    blockStart = index.blockStart,
+                    lb = chLb,
+                    ub = chUb,
+                )
+                if (slice != null) {
+                    var scan = 0
+                    while (scan + query.size <= slice.text.size) {
+                        val pos = findExact(slice.text, query, scan, slice.text.size)
+                        if (pos < 0) break
+                        if (slice.wordStart[pos] && slice.wordEnd[pos + query.size - 1]) {
+                            val origStart = slice.origStart[pos]
+                            val origEnd = slice.origEnd[pos + query.size - 1]
+                            if (origEnd > origStart && index.findChapter(origStart, origEnd - origStart) == ch) {
+                                return SpanMatch(
+                                    start = origStart,
+                                    end = origEnd,
+                                    chapter = ch,
+                                    score = 1.0,
+                                    exact = true,
+                                )
+                            }
+                        }
+                        scan = pos + 1
+                    }
+                }
+            }
+            inspectedNonEmpty += 1
+            if (inspectedNonEmpty >= 2) break
+        }
+        return null
+    }
+
     private fun selectResyncProbeStart(
         cues: List<SasayakiEnglishProjection.ProjectedCue>,
         windowStart: Int,
@@ -730,8 +874,14 @@ internal object SasayakiEnglishAligner {
 
         val startChapter = index.chapterContaining(cursor.coerceIn(0, index.source.lastIndex))
         val clampedEnd = if (startChapter != null) {
-            val nextChapterIdx = index.chapters.indexOfFirst { it.chapterIndex == startChapter.chapterIndex } + 1
-            val limit = index.chapters.getOrNull(nextChapterIdx)?.end ?: startChapter.end
+            var limit = startChapter.end
+            for (ci in (startChapter.listIndex + 1) until index.chapters.size) {
+                val nextChapter = index.chapters[ci]
+                if (nextChapter.length > 0) {
+                    limit = nextChapter.end
+                    break
+                }
+            }
             minOf(windowEnd, limit)
         } else {
             windowEnd
@@ -741,6 +891,7 @@ internal object SasayakiEnglishAligner {
         val peaks = slidingDicePeaks(chars, index.source, searchFrom, clampedEnd, scratch)
         if (peaks.bestPos < 0 || peaks.bestScore < localFuzzyDicePrefilter) return null
 
+        val minSim = if (n >= 20) localFuzzyEditSimLong else localFuzzyEditSimMedium
         val bestCandidate = refineDicePeak(
             index = index,
             chars = chars,
@@ -748,10 +899,10 @@ internal object SasayakiEnglishAligner {
             windowStart = searchFrom,
             windowEnd = clampedEnd,
             cursor = cursor,
+            minSim = minSim,
             scratch = scratch,
         ) ?: return null
 
-        val minSim = if (n >= 20) localFuzzyEditSimLong else localFuzzyEditSimMedium
         if (bestCandidate.score < minSim) return null
 
         if (peaks.secondPos >= 0 && peaks.secondScore >= localFuzzyDicePrefilter &&
@@ -764,6 +915,7 @@ internal object SasayakiEnglishAligner {
                 windowStart = searchFrom,
                 windowEnd = clampedEnd,
                 cursor = cursor,
+                minSim = minSim,
                 scratch = scratch,
             )
             if (secondCandidate != null && secondCandidate.score >= bestCandidate.score - localFuzzyAmbiguityMargin) {
@@ -780,11 +932,13 @@ internal object SasayakiEnglishAligner {
         windowStart: Int,
         windowEnd: Int,
         cursor: Int,
+        minSim: Double,
         scratch: AlignScratch,
     ): SpanMatch? {
         val n = chars.size
         if (n > maxFuzzyCueLen) return null
-        val chapter = index.chapterContaining(peakPos) ?: return null
+        val midPos = (peakPos + n / 2).coerceIn(windowStart, (windowEnd - 1).coerceAtLeast(windowStart))
+        val chapter = index.chapterContaining(midPos) ?: index.chapterContaining(peakPos) ?: return null
         val margin = maxOf(14, n / 4)
         val lb = maxOf(chapter.start, maxOf(windowStart, peakPos - margin))
         val ub = minOf(chapter.end, minOf(windowEnd, peakPos + n + margin))
@@ -792,7 +946,7 @@ internal object SasayakiEnglishAligner {
         if (n.toLong() * (ub - lb).toLong() > maxSingleDpCells) return null
 
         val rawSpan = bestEditSpan(chars, index.source, index.wordStart, lb, ub, scratch) ?: return null
-        val snapped = snapSpanToWordBoundaries(chars, index, rawSpan, lb, ub, scratch)
+        val snapped = snapSpanToWordBoundaries(chars, index, rawSpan, lb, ub, minSim, scratch)
         val spanLen = snapped.end - snapped.start
         if (spanLen * 100 < n * 75 || spanLen * 100 > n * 130) return null
         val startOk = index.wordStart[snapped.start] || abs(snapped.start - cursor) <= 2
@@ -821,6 +975,7 @@ internal object SasayakiEnglishAligner {
         minRemainingRatio: Double,
         maxFuzzyProbes: Int,
         fuzzyBudget: IntArray,
+        checkCancellation: () -> Unit = {},
     ): ClusterResult? {
         if (sourceStart >= sourceEnd || exactBudget[0] <= 0) return null
         val perProbeHits = ArrayList<List<AnchorHit>>(maxExactAttempts)
@@ -830,6 +985,7 @@ internal object SasayakiEnglishAligner {
         val scanEnd = minOf(cues.size, fromCue + cueScanLimit)
         var i = fromCue
         while (i < scanEnd && exactAttempted < maxExactAttempts && exactBudget[0] > 0) {
+            checkCancellation()
             val projected = cues[i]
             val idx = i
             i += 1
@@ -863,6 +1019,7 @@ internal object SasayakiEnglishAligner {
                         windowStart = sourceStart,
                         windowEnd = sourceEnd,
                         cursor = peaks.bestPos,
+                        minSim = 0.82,
                         scratch = scratch,
                     )
                     if (refined != null && refined.score >= 0.82) {
@@ -936,10 +1093,17 @@ internal object SasayakiEnglishAligner {
         }
         if (bestChain.isEmpty()) return null
 
-        val requiredStartSupport = minOf(3, kept.size)
-        if (minRemainingRatio > 0.0 && bestChain.size < requiredStartSupport) {
-            val allUnique = keptUnique.all { it }
-            if (!(bestChain.size >= 2 && allUnique)) return null
+        if (minRemainingRatio > 0.0) {
+            if (kept.size == 1) {
+                val only = bestChain.singleOrNull() ?: return null
+                if (!only.exact || !keptUnique[0] || only.length < startSingleAnchorMinLen) return null
+            } else {
+                val requiredStartSupport = minOf(3, kept.size)
+                if (bestChain.size < requiredStartSupport) {
+                    val allUnique = keptUnique.all { it }
+                    if (!(bestChain.size >= 2 && allUnique)) return null
+                }
+            }
         }
 
         return ClusterResult(
@@ -1037,10 +1201,12 @@ internal object SasayakiEnglishAligner {
         cues: List<SasayakiEnglishProjection.ProjectedCue>,
         placements: Array<SpanMatch?>,
         scratch: AlignScratch,
+        checkCancellation: () -> Unit = {},
     ) {
         val totalWork = longArrayOf(0L)
         var i = 0
         while (i < cues.size) {
+            checkCancellation()
             if (placements[i] != null) {
                 i += 1
                 continue
@@ -1063,6 +1229,7 @@ internal object SasayakiEnglishAligner {
                         chapter = left.chapter,
                         edgeKind = EdgeKind.None,
                         totalWork = totalWork,
+                        checkCancellation = checkCancellation,
                     )
                 } else if (right.chapter.start > left.chapter.start) {
                     val leftTailEnd = left.chapter.end
@@ -1081,6 +1248,7 @@ internal object SasayakiEnglishAligner {
                             chapter = left.chapter,
                             edgeKind = EdgeKind.Trailing,
                             totalWork = totalWork,
+                            checkCancellation = checkCancellation,
                         )
                         for (k in j - 1 downTo i) {
                             if (placements[k] != null) {
@@ -1102,6 +1270,7 @@ internal object SasayakiEnglishAligner {
                             chapter = right.chapter,
                             edgeKind = EdgeKind.Leading,
                             totalWork = totalWork,
+                            checkCancellation = checkCancellation,
                         )
                     }
                 }
@@ -1122,6 +1291,7 @@ internal object SasayakiEnglishAligner {
         chapter: ChapterRange,
         edgeKind: EdgeKind,
         totalWork: LongArray,
+        checkCancellation: () -> Unit = {},
     ) {
         val runCount = runEndExclusive - runStart
         val regionLen = regionEnd - regionStart
@@ -1142,7 +1312,10 @@ internal object SasayakiEnglishAligner {
         }
 
         val local = arrayOfNulls<SpanMatch>(runCount)
+        var processed = 0
         for (cueIdx in order) {
+            if ((processed and 7) == 0) checkCancellation()
+            processed += 1
             val projected = cues[cueIdx]
             if (!projected.isSearchable) continue
             val offsetInRun = cueIdx - runStart
@@ -1237,9 +1410,148 @@ internal object SasayakiEnglishAligner {
 
         // Low-confidence cues (`＊`) only recover via exact unique match, never fuzzy guess.
         if (projected.isLowConfidence) return null
-        if (n > maxFuzzyCueLen) return null
+
+        // 1b. Deterministic spoken-year & chapter-heading canonical exact match inside [lb, ub).
+        val canonical = projected.canonicalText
+        if (canonical != null && gapLen >= canonical.size) {
+            val canonPos = findUniqueWordBoundedExact(index, canonical, lb, ub)
+            if (canonPos == exactAmbiguous) return null
+            if (canonPos >= 0 && isShortGapExactAllowed(canonical.size, canonPos, lb, ub, edgeKind)) {
+                return SpanMatch(
+                    start = canonPos,
+                    end = canonPos + canonical.size,
+                    chapter = chapter,
+                    score = 1.0,
+                    exact = true,
+                )
+            }
+        }
+        if (projected.hasHeadingKeyword && gapLen <= headingSliceWindow) {
+            val query = canonical ?: chars
+            val slice = SasayakiEnglishProjection.canonicalizeProjectedHeadingSlice(
+                source = index.source,
+                wordStart = index.wordStart,
+                wordEnd = index.wordEnd,
+                blockStart = index.blockStart,
+                lb = lb,
+                ub = ub,
+            )
+            if (slice != null && slice.text.size >= query.size) {
+                var scan = 0
+                var foundStart = exactNotFound
+                var foundEnd = exactNotFound
+                while (scan + query.size <= slice.text.size) {
+                    val pos = findExact(slice.text, query, scan, slice.text.size)
+                    if (pos < 0) break
+                    if (slice.wordStart[pos] && slice.wordEnd[pos + query.size - 1]) {
+                        if (foundStart >= 0) {
+                            foundStart = exactAmbiguous
+                            break
+                        }
+                        foundStart = slice.origStart[pos]
+                        foundEnd = slice.origEnd[pos + query.size - 1]
+                    }
+                    scan = pos + 1
+                }
+                if (foundStart == exactAmbiguous) return null
+                if (foundStart >= 0 && foundEnd > foundStart &&
+                    isShortGapExactAllowed(foundEnd - foundStart, foundStart, lb, ub, edgeKind)
+                ) {
+                    return SpanMatch(
+                        start = foundStart,
+                        end = foundEnd,
+                        chapter = chapter,
+                        score = 1.0,
+                        exact = true,
+                    )
+                }
+            }
+        }
 
         // 2. Sellers semi-global edit-distance match for cues with enough textual evidence.
+        matchGapCueFuzzy(
+            index = index,
+            chars = chars,
+            lb = lb,
+            ub = ub,
+            chapter = chapter,
+            isEdgeRegion = isEdgeRegion,
+            scratch = scratch,
+            totalWork = totalWork,
+        )?.let { return it }
+
+        if (canonical != null && !projected.hasHeadingKeyword) {
+            matchGapCueFuzzy(
+                index = index,
+                chars = canonical,
+                lb = lb,
+                ub = ub,
+                chapter = chapter,
+                isEdgeRegion = isEdgeRegion,
+                scratch = scratch,
+                totalWork = totalWork,
+            )?.takeIf { sameAsciiDigits(canonical, index.source, it.start, it.end) }?.let { return it }
+        }
+        return null
+    }
+
+    /** Ensures canonicalized fuzzy fallbacks never substitute a different year or chapter number. */
+    private fun sameAsciiDigits(
+        needle: IntArray,
+        source: IntArray,
+        start: Int,
+        end: Int,
+    ): Boolean {
+        var ni = 0
+        var si = start
+        while (true) {
+            while (ni < needle.size && needle[ni] !in '0'.code..'9'.code) ni += 1
+            while (si < end && source[si] !in '0'.code..'9'.code) si += 1
+            val nDone = ni >= needle.size
+            val sDone = si >= end
+            if (nDone || sDone) return nDone == sDone
+            if (needle[ni] != source[si]) return false
+            ni += 1
+            si += 1
+        }
+    }
+
+    private fun isShortGapExactAllowed(
+        len: Int,
+        exactPos: Int,
+        lb: Int,
+        ub: Int,
+        edgeKind: EdgeKind,
+    ): Boolean {
+        val gapLen = ub - lb
+        return when {
+            len <= shortCueStrictMaxLen -> when (edgeKind) {
+                EdgeKind.None -> gapLen <= 8
+                EdgeKind.Leading -> exactPos + len == ub
+                EdgeKind.Trailing -> exactPos == lb
+            }
+            len <= shortCueMaxLen -> when (edgeKind) {
+                EdgeKind.None -> gapLen <= 48
+                EdgeKind.Leading -> ub - (exactPos + len) <= edgeShortMaxAnchorDistance
+                EdgeKind.Trailing -> exactPos - lb <= edgeShortMaxAnchorDistance
+            }
+            else -> true
+        }
+    }
+
+    private fun matchGapCueFuzzy(
+        index: BookIndex,
+        chars: IntArray,
+        lb: Int,
+        ub: Int,
+        chapter: ChapterRange,
+        isEdgeRegion: Boolean,
+        scratch: AlignScratch,
+        totalWork: LongArray,
+    ): SpanMatch? {
+        val n = chars.size
+        val gapLen = ub - lb
+        if (n > maxFuzzyCueLen) return null
         val allowTightShortFuzzy = !isEdgeRegion && n in 5 until gapMinLenForFuzzy && gapLen <= n * 2 + 12
         if (n < gapMinLenForFuzzy && !allowTightShortFuzzy) return null
         if (gapLen < (n + 1) / 2) return null
@@ -1248,17 +1560,17 @@ internal object SasayakiEnglishAligner {
         if (work > maxSingleDpCells || totalWork[0] + work > maxTotalGapWork) return null
         totalWork[0] += work
 
-        val rawSpan = bestEditSpan(chars, index.source, index.wordStart, lb, ub, scratch) ?: return null
-        val snapped = snapSpanToWordBoundaries(chars, index, rawSpan, lb, ub, scratch)
-        val spanLen = snapped.end - snapped.start
-        if (spanLen * 100 < n * 65 || spanLen * 100 > n * 145) return null
-
         val minSim = when {
             isEdgeRegion -> edgeFuzzyMinSim
             allowTightShortFuzzy -> gapFuzzySimTightShort
             n >= 16 -> gapFuzzySimLong
             else -> gapFuzzySimMedium
         }
+
+        val rawSpan = bestEditSpan(chars, index.source, index.wordStart, lb, ub, scratch) ?: return null
+        val snapped = snapSpanToWordBoundaries(chars, index, rawSpan, lb, ub, minSim, scratch)
+        val spanLen = snapped.end - snapped.start
+        if (spanLen * 100 < n * 65 || spanLen * 100 > n * 145) return null
         if (snapped.similarity < minSim) return null
 
         val startBounded = index.wordStart[snapped.start] || snapped.start == lb
@@ -1503,6 +1815,7 @@ internal object SasayakiEnglishAligner {
         span: EditSpan,
         lb: Int,
         ub: Int,
+        minSim: Double,
         scratch: AlignScratch,
     ): EditSpan {
         if (index.wordStart[span.start] && index.wordEnd[span.end - 1]) return span
@@ -1512,8 +1825,8 @@ internal object SasayakiEnglishAligner {
         if (index.wordStart[span.start]) {
             startCandidates[startCount++] = span.start
         } else {
-            val leftWs = findNearestWordStart(index.wordStart, span.start, maxOf(lb, span.start - 5), -1)
-            val rightWs = findNearestWordStart(index.wordStart, span.start, minOf(span.end - 1, span.start + 5), 1)
+            val leftWs = findNearestWordStart(index.wordStart, span.start, maxOf(lb, span.start - maxSnapOffset), -1)
+            val rightWs = findNearestWordStart(index.wordStart, span.start, minOf(span.end - 1, span.start + maxSnapOffset), 1)
             if (leftWs >= 0) startCandidates[startCount++] = leftWs
             if (rightWs >= 0 && rightWs != leftWs) startCandidates[startCount++] = rightWs
             if (startCount == 0) startCandidates[startCount++] = span.start
@@ -1524,8 +1837,8 @@ internal object SasayakiEnglishAligner {
         if (index.wordEnd[span.end - 1]) {
             endCandidates[endCount++] = span.end
         } else {
-            val leftWe = findNearestWordEnd(index.wordEnd, span.end, maxOf(lb + 1, span.end - 5), -1)
-            val rightWe = findNearestWordEnd(index.wordEnd, span.end, minOf(ub, span.end + 5), 1)
+            val leftWe = findNearestWordEnd(index.wordEnd, span.end, maxOf(lb + 1, span.end - maxSnapOffset), -1)
+            val rightWe = findNearestWordEnd(index.wordEnd, span.end, minOf(ub, span.end + maxSnapOffset), 1)
             if (leftWe >= 0) endCandidates[endCount++] = leftWe
             if (rightWe >= 0 && rightWe != leftWe) endCandidates[endCount++] = rightWe
             if (endCount == 0) endCandidates[endCount++] = span.end
@@ -1541,7 +1854,7 @@ internal object SasayakiEnglishAligner {
                 val sim = exactEditSimilarity(needle, index.source, s, e, scratch)
                 val bounded = index.wordStart[s] && index.wordEnd[e - 1]
                 val better = when {
-                    bounded && !bestBounded && sim >= span.similarity - 0.03 -> true
+                    bounded && !bestBounded && sim >= minSim && sim >= span.similarity - snapTolerance -> true
                     bounded == bestBounded && sim > best.similarity + 1e-9 -> true
                     else -> false
                 }

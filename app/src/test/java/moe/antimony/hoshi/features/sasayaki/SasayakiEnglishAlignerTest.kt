@@ -606,4 +606,460 @@ class SasayakiEnglishAlignerTest {
             largeAllocation < smallAllocation * 2.25,
         )
     }
+
+    @Test
+    fun snapsTrailingWordSpellingDifferenceToWordBoundary() {
+        val book = EpubBook(
+            title = "Trailing Spelling Snap",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = """
+                        <html><body>
+                          <p>The old sailor smiled at the quiet harbor.</p>
+                          <p>He knew the boy was Johnnie.</p>
+                          <p>He was a very fine fellow.</p>
+                          <p>The wind cooled his tired legs.</p>
+                          <p>She walked back to the wooden house.</p>
+                        </body></html>
+                    """.trimIndent(),
+                ),
+            ),
+        )
+        val cues = listOf(
+            SasayakiCue("0", 0.0, 2.0, "The old sailor smiled at the quiet harbor."),
+            SasayakiCue("1", 2.0, 4.0, "He knew the boy was Johnny."),
+            SasayakiCue("2", 4.0, 6.0, "He was a very fine fella."),
+            SasayakiCue("3", 6.0, 8.0, "The wind cooled his tired lea."),
+            SasayakiCue("4", 8.0, 10.0, "She walked back to the wooden house."),
+        )
+
+        val result = SasayakiMatcher.match(book, cues)
+
+        assertEquals(listOf("0", "1", "2", "3", "4"), result.matches.map { it.id })
+        assertEquals(0, result.unmatched)
+        assertEquals("heknewtheboywasjohnnie".length, result.matches[1].length)
+        assertEquals("hewasaveryfinefellow".length, result.matches[2].length)
+        assertEquals("thewindcooledhistiredlegs".length, result.matches[3].length)
+        assertTrue(result.matches.zipWithNext().all { (a, b) -> a.start + a.length == b.start })
+    }
+
+    @Test
+    fun matchesSpokenYearsAndContextScopedRomanChapterHeadingsWithoutBreakingPronounI() {
+        val book = EpubBook(
+            title = "Years And Roman Chapters",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = """
+                        <html><body>
+                          <p>Chicago, April, 1900.</p>
+                          <p>In 1849 many travelers crossed the western plains.</p>
+                          <p>The part I liked best was the quiet ending.</p>
+                        </body></html>
+                    """.trimIndent(),
+                ),
+                EpubChapter(
+                    id = "ch2",
+                    href = "ch2.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = """
+                        <html><body>
+                          <p>Chapter XIV</p>
+                          <p>The Winged Monkeys</p>
+                          <p>Dorothy looked up at the golden cap in her hands.</p>
+                          <p>Part II</p>
+                          <p>Chapter XXIV</p>
+                          <p>Home Again</p>
+                        </body></html>
+                    """.trimIndent(),
+                ),
+            ),
+        )
+        val cues = listOf(
+            SasayakiCue("0", 0.0, 2.0, "Chicago, April, nineteen hundred."),
+            SasayakiCue("1", 2.0, 5.0, "In eighteen forty-nine many travelers crossed the western plains."),
+            SasayakiCue("2", 5.0, 8.0, "The part I liked best was the quiet ending."),
+            SasayakiCue("3", 8.0, 10.0, "Chapter Fourteen."),
+            SasayakiCue("4", 10.0, 12.0, "The Winged Monkeys."),
+            SasayakiCue("5", 12.0, 15.0, "Dorothy looked up at the golden cap in her hands."),
+            SasayakiCue("6", 15.0, 16.5, "Part Two."),
+            SasayakiCue("7", 16.5, 18.0, "Chapter Twenty-Four."),
+            SasayakiCue("8", 18.0, 19.5, "Home Again."),
+        )
+
+        val result = SasayakiMatcher.match(book, cues)
+
+        assertEquals(listOf("0", "1", "2", "3", "4", "5", "6", "7", "8"), result.matches.map { it.id })
+        assertEquals(0, result.unmatched)
+        // Exact DOM offsets for digits & Roman numerals in the EPUB:
+        assertEquals("chicagoapril1900".length, result.matches[0].length)
+        assertEquals("chapterxiv".length, result.matches[3].length)
+        assertEquals("partii".length, result.matches[6].length)
+        assertEquals("chapterxxiv".length, result.matches[7].length)
+        // Pronoun guard: "the part I liked" must NOT canonicalize "I" to "1".
+        assertEquals(null, SasayakiEnglishProjection.canonicalizeSpokenNumbersAndHeadings("The part I liked best."))
+        assertEquals(null, SasayakiEnglishProjection.canonicalizeSpokenNumbersAndHeadings("A book I've read twice."))
+    }
+
+    @Test
+    fun missingLanguageJapaneseBookWithLongEnglishTitlePageAndThreeLetterCjkTagsStayOnExactMatcher() {
+        val jpBookNoLang = EpubBook(
+            title = "Japanese Novel With English Frontmatter",
+            language = null,
+            chapters = listOf(
+                EpubChapter(
+                    id = "cover",
+                    href = "cover.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>${"COPYRIGHT ALL RIGHTS RESERVED PUBLISHED IN TOKYO ".repeat(10)}</p></body></html>",
+                ),
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>${"彼女は静かな図書室の窓辺に座り、遠い街の明かりを見つめていた。".repeat(20)}</p></body></html>",
+                ),
+                EpubChapter(
+                    id = "ch2",
+                    href = "ch2.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>${"夜の風がカーテンを揺らし、古い時計の音が部屋に響いていた。".repeat(20)}</p></body></html>",
+                ),
+            ),
+        )
+        val enCues = listOf(SasayakiCue("0", 0.0, 2.0, "Copyright all rights reserved published in Tokyo."))
+        assertFalse(SasayakiEnglishProjection.shouldUseEnglishAlignment(jpBookNoLang, enCues))
+
+        for (code in listOf("jpn", "zho", "chi", "kor", "ja-JP", "zh-Hans")) {
+            val taggedBook = EpubBook(
+                title = "Tagged CJK",
+                language = code,
+                chapters = listOf(
+                    EpubChapter("ch1", "ch1.xhtml", "application/xhtml+xml", "<html><body><p>English epigraph text here.</p></body></html>"),
+                ),
+            )
+            assertFalse("Expected $code to stay off English aligner", SasayakiEnglishProjection.shouldUseEnglishAlignment(taggedBook, enCues))
+        }
+    }
+
+    @Test
+    fun singleRepeatedShortAnchorDoesNotJumpIntoMiddleOfBook() {
+        val repeated = "Good morning sir."
+        val book = EpubBook(
+            title = "Repeated Short Line",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = """
+                        <html><body>
+                          <p>${"Completely different opening story text before anything happens. ".repeat(30)}</p>
+                          <p>$repeated</p>
+                          <p>${"More unrelated middle chapter content filling the middle section. ".repeat(30)}</p>
+                          <p>$repeated</p>
+                          <p>${"Ending narrative paragraph completely different from the transcript. ".repeat(30)}</p>
+                        </body></html>
+                    """.trimIndent(),
+                ),
+            ),
+        )
+        val cues = listOf(
+            SasayakiCue("0", 0.0, 2.0, "Wrong audiobook introduction not in this novel at all."),
+            SasayakiCue("1", 2.0, 4.0, repeated),
+            SasayakiCue("2", 4.0, 6.0, "Another completely unrelated sentence from another book."),
+        )
+
+        val result = SasayakiMatcher.match(book, cues)
+
+        assertEquals(0, result.matches.size)
+        assertEquals(3, result.unmatched)
+    }
+
+    @Test
+    fun cooperativeCancellationAbortsMatchingPromptly() {
+        val book = EpubBook(
+            title = "Cancelable Book",
+            language = "en",
+            chapters = List(10) { idx ->
+                EpubChapter(
+                    id = "ch$idx",
+                    href = "ch$idx.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>${"Dorothy walked along the yellow brick road through Oz. ".repeat(40)}</p></body></html>",
+                )
+            },
+        )
+        val cues = List(200) { idx ->
+            SasayakiCue("$idx", idx.toDouble(), idx + 1.0, "Dorothy walked along the yellow brick road through Oz.")
+        }
+        var checks = 0
+        var aborted = false
+        try {
+            SasayakiMatcher.match(book, cues) {
+                checks += 1
+                if (checks >= 3) throw IllegalStateException("cancelled-for-test")
+            }
+        } catch (error: IllegalStateException) {
+            aborted = error.message == "cancelled-for-test"
+        }
+        assertTrue("Expected matcher to invoke checkCancellation and abort", aborted)
+    }
+
+    @Test
+    fun extractVisibleChapterTextHandlesDeeplyNestedHtmlWithoutStackOverflow() {
+        val depth = 2_500
+        val deepHtml = buildString(depth * 11 + 64) {
+            append("<html><body>")
+            repeat(depth) { append("<div>") }
+            append("Deeply nested sentence survives.")
+            repeat(depth) { append("</div>") }
+            append("</body></html>")
+        }
+        val chapter = EpubChapter(
+            id = "deep",
+            href = "deep.xhtml",
+            mediaType = "application/xhtml+xml",
+            html = deepHtml,
+        )
+
+        val extracted = SasayakiEnglishProjection.extractVisibleChapterText(chapter)
+
+        assertTrue(extracted.contains("Deeply nested sentence survives."))
+    }
+
+    @Test
+    fun localFuzzySearchSkipsEmptyDividerChapterBetweenAdjacentChapters() {
+        // Keep cursor strictly inside ch1 after cue 0 (via un-narrated trailing footnote)
+        // so findLocalFuzzyMatch must skip the empty divider chapter to reach ch2.
+        val book = EpubBook(
+            title = "Empty Divider Chapter",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>Dorothy stepped carefully through the open garden gate.</p><p>Printed footnote skipped in audio.</p></body></html>",
+                ),
+                EpubChapter(
+                    id = "divider",
+                    href = "divider.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><img src='plate1.png'/></body></html>",
+                ),
+                EpubChapter(
+                    id = "ch2",
+                    href = "ch2.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>Her favourite colour was bright emerald green across the valley.</p></body></html>",
+                ),
+            ),
+        )
+        val cues = listOf(
+            SasayakiCue("0", 0.0, 3.0, "Dorothy stepped carefully through the open garden gate."),
+            SasayakiCue("1", 3.0, 6.0, "Her favorite color was bright emerald green across the valley."),
+        )
+
+        val result = SasayakiMatcher.match(book, cues)
+
+        assertEquals(listOf("0", "1"), result.matches.map { it.id })
+        assertEquals(listOf(0, 2), result.matches.map { it.chapterIndex })
+    }
+
+    @Test
+    fun crossChapterDicePeakMidpointResolvesToNextChapter() {
+        // Cue 0 ends 2 chars before ch1 ends, and cue 1's wider Dice window overlaps those 2 chars
+        // while matching a fuzzy sentence in ch2. Midpoint chapter resolution must land in ch2.
+        val book = EpubBook(
+            title = "Cross Chapter Dice Peak",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>Dorothy stepped carefully through the open garden gate. Go.</p></body></html>",
+                ),
+                EpubChapter(
+                    id = "ch2",
+                    href = "ch2.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>Her favourite colour was bright emerald green across the valley.</p></body></html>",
+                ),
+            ),
+        )
+        val cues = listOf(
+            SasayakiCue("0", 0.0, 3.0, "Dorothy stepped carefully through the open garden gate."),
+            SasayakiCue("1", 3.0, 6.0, "Her favorite color was bright emerald green across the valley."),
+        )
+
+        val result = SasayakiMatcher.match(book, cues)
+
+        assertEquals(listOf("0", "1"), result.matches.map { it.id })
+        assertEquals(listOf(0, 1), result.matches.map { it.chapterIndex })
+        assertEquals(0, result.matches[1].start)
+        assertEquals("herfavouritecolourwasbrightemeraldgreenacrossthevalley".length, result.matches[1].length)
+    }
+
+    @Test
+    fun canonicalMatchingRejectsMismatchedChapterNumbersAndYearsAndAmbiguousHeadings() {
+        val book = EpubBook(
+            title = "Canonical Guardrails",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = """
+                        <html><body>
+                          <p>Chapter 2</p>
+                          <p>Chapter 1</p>
+                          <p>Chapter 1</p>
+                          <p>Dorothy walked briskly down the quiet village street.</p>
+                          <p>In 1848 many travelers crossed the western plains.</p>
+                          <p>She waited quietly by the wooden fence until sunset.</p>
+                        </body></html>
+                    """.trimIndent(),
+                ),
+            ),
+        )
+        val cues = listOf(
+            SasayakiCue("wrong-ch", 0.0, 1.0, "Chapter Three."),
+            SasayakiCue("ambig-ch", 1.0, 2.0, "Chapter One."),
+            SasayakiCue("anchor1", 2.0, 4.0, "Dorothy walked briskly down the quiet village street."),
+            SasayakiCue("wrong-year", 4.0, 7.0, "In eighteen forty-nine many travelers crossed the western plains."),
+            SasayakiCue("anchor2", 7.0, 9.0, "She waited quietly by the wooden fence until sunset."),
+        )
+
+        val result = SasayakiMatcher.match(book, cues)
+
+        assertEquals(listOf("anchor1", "anchor2"), result.matches.map { it.id })
+        assertEquals(3, result.unmatched)
+    }
+
+    @Test
+    fun canonicalHeadingSliceDoesNotMergeCompoundNumberAcrossBlockBoundary() {
+        val book = EpubBook(
+            title = "Block Boundary Heading",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = """
+                        <html><body>
+                          <h1>Chapter Twenty</h1>
+                          <p>One day the young boy walked down to the clear river.</p>
+                          <p>He watched the silver fish swimming beneath the bridge.</p>
+                          <p>Later that evening he returned home before the rain began.</p>
+                        </body></html>
+                    """.trimIndent(),
+                ),
+            ),
+        )
+        val cues = listOf(
+            SasayakiCue("bad-heading", 0.0, 1.5, "Chapter 21."),
+            SasayakiCue("line1", 1.5, 4.0, "One day the young boy walked down to the clear river."),
+            SasayakiCue("line2", 4.0, 6.5, "He watched the silver fish swimming beneath the bridge."),
+            SasayakiCue("line3", 6.5, 9.0, "Later that evening he returned home before the rain began."),
+        )
+
+        val result = SasayakiMatcher.match(book, cues)
+
+        assertEquals(listOf("line1", "line2", "line3"), result.matches.map { it.id })
+        assertEquals(1, result.unmatched)
+    }
+
+    @Test
+    fun matchesSpokenYearTwoThousandAndNineteenHundredAndFive() {
+        val book = EpubBook(
+            title = "Year Variants",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = """
+                        <html><body>
+                          <p>In the year 2000 the bridge finally opened to traffic.</p>
+                          <p>The letter was dated 1905 in neat blue ink.</p>
+                        </body></html>
+                    """.trimIndent(),
+                ),
+            ),
+        )
+        val cues = listOf(
+            SasayakiCue("0", 0.0, 3.0, "In the year two thousand the bridge finally opened to traffic."),
+            SasayakiCue("1", 3.0, 6.0, "The letter was dated nineteen hundred and five in neat blue ink."),
+        )
+
+        val result = SasayakiMatcher.match(book, cues)
+
+        assertEquals(listOf("0", "1"), result.matches.map { it.id })
+        assertEquals(0, result.unmatched)
+        assertEquals("intheyear2000thebridgefinallyopenedtotraffic".length, result.matches[0].length)
+        assertEquals("theletterwasdated1905inneatblueink".length, result.matches[1].length)
+    }
+
+    @Test
+    fun singleChapterMissingLanguageJapaneseBookWithLongEnglishFrontmatterStaysOffEnglishAligner() {
+        val frontmatter = "ALL RIGHTS RESERVED COPYRIGHT TOKYO PUBLISHING HOUSE ENGLISH EDITION NOTICE ".repeat(30)
+        val japaneseBody = "彼女は静かな図書室の窓辺に座り、遠い街の明かりをじっと見つめていた。".repeat(250)
+        val book = EpubBook(
+            title = "Single Chapter JP Book",
+            language = null,
+            chapters = listOf(
+                EpubChapter(
+                    id = "all",
+                    href = "all.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>$frontmatter</p><p>$japaneseBody</p></body></html>",
+                ),
+            ),
+        )
+        val enCues = listOf(SasayakiCue("0", 0.0, 2.0, "All rights reserved copyright Tokyo publishing house."))
+
+        assertFalse(SasayakiEnglishProjection.shouldUseEnglishAlignment(book, enCues))
+    }
+
+    @Test
+    fun cooperativeCancellationAbortsJapaneseMatchingBeforeProcessingAllChapters() {
+        val book = EpubBook(
+            title = "Cancelable Japanese Book",
+            language = "ja",
+            chapters = List(10) { idx ->
+                EpubChapter(
+                    id = "ch$idx",
+                    href = "ch$idx.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>彼女は静かな部屋で本を読んでいた。</p></body></html>",
+                )
+            },
+        )
+        val cues = listOf(SasayakiCue("0", 0.0, 2.0, "彼女は静かな部屋で本を読んでいた。"))
+        var checks = 0
+        var aborted = false
+        try {
+            SasayakiMatcher.match(book, cues) {
+                checks += 1
+                if (checks >= 2) throw IllegalStateException("jp-cancelled")
+            }
+        } catch (error: IllegalStateException) {
+            aborted = error.message == "jp-cancelled"
+        }
+        assertTrue("Expected non-English matcher path to abort promptly during chapter extraction", aborted)
+        assertEquals(2, checks)
+    }
 }

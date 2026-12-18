@@ -59,17 +59,27 @@ object SasayakiMatcher {
         val cursor: Int,
     )
 
-    fun match(book: EpubBook, cues: List<SasayakiCue>): SasayakiMatchData {
+    fun match(
+        book: EpubBook,
+        cues: List<SasayakiCue>,
+        checkCancellation: () -> Unit = {},
+    ): SasayakiMatchData {
+        checkCancellation()
         if (SasayakiEnglishProjection.shouldUseEnglishAlignment(book = book, cues = cues)) {
-            return SasayakiEnglishAligner.match(book = book, cues = cues)
+            return SasayakiEnglishAligner.match(
+                book = book,
+                cues = cues,
+                checkCancellation = checkCancellation,
+            )
         }
         val chapterTexts = mutableListOf<IntArray>()
         val chapters = mutableListOf<ChapterRange>()
         var sourceLength = 0
-        SasayakiSource.chapters(book).forEach { chapter ->
-            val codePoints = chapter.text
+        SasayakiSource.includedChapters(book).forEach { (chapterIndex, chapter) ->
+            checkCancellation()
+            val codePoints = chapter.html.filteredReaderText().codePointsArray()
             chapters += ChapterRange(
-                chapterIndex = chapter.index,
+                chapterIndex = chapterIndex,
                 start = sourceLength,
                 length = codePoints.size,
             )
@@ -115,6 +125,7 @@ object SasayakiMatcher {
         }
 
         while (cueIndex < matchCues.size) {
+            if ((cueIndex and 63) == 0) checkCancellation()
             val (cue, chars) = matchCues[cueIndex]
             if (chars.isEmpty()) {
                 unresolvedStartIndex = unresolvedStartIndex ?: cueIndex

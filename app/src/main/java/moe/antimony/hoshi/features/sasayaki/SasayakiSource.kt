@@ -19,9 +19,14 @@ object SasayakiSource {
         val variantOf: Int? = null,
     )
 
-    internal fun chapters(book: EpubBook): List<Chapter> =
+    internal fun includedChapters(book: EpubBook): List<IndexedValue<EpubChapter>> =
         book.chapters.mapIndexedNotNull { index, chapter ->
-            if (isIncluded(chapter)) Chapter(index, chapter.html, chapter.html.filteredReaderText().codePointsArray()) else null
+            if (isIncluded(chapter)) IndexedValue(index, chapter) else null
+        }
+
+    internal fun chapters(book: EpubBook): List<Chapter> =
+        includedChapters(book).map { (index, chapter) ->
+            Chapter(index, chapter.html, chapter.html.filteredReaderText().codePointsArray())
         }
 
     private fun isIncluded(chapter: EpubChapter): Boolean {

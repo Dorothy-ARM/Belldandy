@@ -871,6 +871,8 @@
     <string name="sasayaki_select_srt_file">Select an .srt subtitle file.</string>
     <string name="sasayaki_selected_srt">Selected SRT</string>
     <string name="sasayaki_open_srt_failed">Unable to open selected SRT.</string>
+    <string name="sasayaki_no_valid_subtitles">No valid subtitle entries found in the selected file.</string>
+    <string name="sasayaki_no_matched_subtitles">No subtitles matched this book. Previous match was kept.</string>
     <string name="sasayaki_match_failed">Failed to match Sasayaki subtitles.</string>
     <string name="sasayaki_file">File</string>
     <string name="sasayaki_no_file_selected">No file selected</string>
