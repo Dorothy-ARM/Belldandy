@@ -72,9 +72,9 @@
                 <div id="selection" data-display-name="Focused Sense">{{SelectionText}}</div>
                 {{/SelectionText}}
                 {{#MainDefinition}}
-                <div id="primary" data-display-name="Primary Definition">{{MainDefinition}}</div>
+                <div id="primary" class="hidden" data-display-name="Primary Definition"><template>{{MainDefinition}}</template></div>
                 {{/MainDefinition}}
-                <div id="glossaries" data-display-name="Glossaries">{{Glossary}}</div>
+                <div id="glossaries" class="hidden" data-display-name="Glossaries"><template>{{Glossary}}</template></div>
             </div>
         </div>
 
@@ -336,53 +336,63 @@
         pitchTags.appendChild(pitchTagList);
     }
 
-    // Returns the dictionary content, without the dictionary name.
-    // Compare the name and body of every entry, ignoring only Hoshi's ordinal in its header.
-    function definitionKey(item) {
-        const copy = item.cloneNode(true);
-        const header = copy.querySelector(":scope > i");
-        if (header) header.textContent = header.textContent.replace(/^\(\d+,\s*/, "(");
-        return JSON.stringify([item.dataset.dictionary, copy.innerHTML.trim()]);
+    // Keep hidden dictionary styles and images inert until their tab is opened.
+    function definitionRoot(tab) {
+        return tab?.firstElementChild?.content || tab;
     }
 
-    function definitionRows(container) {
-        return Array.from(container.querySelectorAll("li[data-dictionary]"));
+    function showDefinition(tab) {
+        if (!tab) return;
+        const source = tab.firstElementChild;
+        if (source?.tagName === "TEMPLATE") source.replaceWith(source.content);
+        tab.classList.remove("hidden");
     }
 
-    function primaryIsSense() {
-        return document.querySelector('#primary [data-hoshi-single-sense="true"]') !== null;
+    function sameDefinition(left, right) {
+        if (left.dataset.dictionary !== right.dataset.dictionary) return false;
+        let a = left.firstChild, b = right.firstChild;
+        if (a?.nodeName === "I" && b?.nodeName === "I") {
+            // Hoshi numbers the aggregate headers, including the bare "(2)" form.
+            const label = node => node.textContent.replace(/^\(\d+\)$/, "").replace(/^\(\d+,\s*/, "(");
+            if (label(a) !== label(b)) return false;
+            a = a.nextSibling;
+            b = b.nextSibling;
+        }
+        while (a && b && a.isEqualNode(b)) {
+            a = a.nextSibling;
+            b = b.nextSibling;
+        }
+        return !a && !b;
     }
 
-    function isPrimaryEqualToGloss() {
-        if (primaryIsSense()) return false;
-        const primary = document.getElementById("primary");
-        const glossary = document.getElementById("glossaries");
-        if (!primary || !glossary) return false;
-        const left = definitionRows(primary).map(definitionKey).sort();
-        const right = definitionRows(glossary).map(definitionKey).sort();
-        if (!left.length || !right.length) return primary.innerHTML.trim() === glossary.innerHTML.trim();
-        return left.length === right.length && left.every((key, i) => key === right[i]);
-    }
-
-    // Removes Unnecessary definitions
     function cleanUpDefinitions() {
-        let selection = document.getElementById("selection");
-        let primary = document.getElementById("primary");
-        let glossaries = document.getElementById("glossaries");
-        if (selection && selection.textContent === "") {
-            selection.remove();
+        const selection = document.getElementById("selection");
+        const primary = definitionRoot(document.getElementById("primary"));
+        const tab = document.getElementById("glossaries");
+        const glossary = definitionRoot(tab);
+        if (selection && !selection.hasChildNodes()) selection.remove();
+        if (!glossary.hasChildNodes()) {
+            tab.remove();
+            return;
         }
-        if (primary && primary.textContent === "") {
-            primary.remove();
-            primary = null;
+        if (!primary || primary.querySelector('[data-hoshi-single-sense="true"]')) return;
+
+        // Compare intact rows once in export order. Never hide on dictionary name alone.
+        const rows = root => root.querySelectorAll("li[data-dictionary]");
+        const originals = rows(primary);
+        if (!originals.length) {
+            if (primary.isEqualNode(glossary)) tab.remove();
+            return;
         }
-        if (glossaries && glossaries.textContent === "") {
-            glossaries.remove();
-            glossaries = null;
+        const matches = [];
+        const entries = rows(glossary);
+        for (const row of entries) {
+            if (sameDefinition(originals[matches.length], row)) matches.push(row);
+            if (matches.length === originals.length) break;
         }
-        else if (primary && glossaries && isPrimaryEqualToGloss()) {
-            glossaries.remove();
-        }
+        if (matches.length !== originals.length) return;
+        if (matches.length === entries.length) tab.remove();
+        else for (const row of matches) row.style.setProperty("display", "none", "important");
     }
 
     // Display definition corresponding to index
@@ -392,7 +402,7 @@
         );
 
         let n_defs = definitions.length;
-        if (n_defs === 1) definitions[0].classList.remove("hidden");
+        if (n_defs === 1) showDefinition(definitions[0]);
         if (n_defs <= 1) return;
 
         let currentIndex = document.head.dataset.defIndex;
@@ -402,7 +412,7 @@
         for (let idx = 0; idx < n_defs; idx++) {
             definitions[idx].classList.add("hidden");
         }
-        definitions[currentIndex].classList.remove("hidden");
+        showDefinition(definitions[currentIndex]);
 
         const defDisplayName = definitions[currentIndex].dataset.displayName;
         const indexDisplay = document.querySelector(".def-info");
@@ -437,25 +447,22 @@
 
     function clickImages() {
         const modal = document.getElementById("modal");
-        let images = Array.from(document.querySelectorAll(".image img, .image-alt img, .def-image img"));
-        /* Disable image links that were opening in a browser window */
-        const glossImageLinks = document.querySelectorAll(".definition a:has(img)");
-        glossImageLinks.forEach(link => link.href = "");
-
-        // Add listeners to images
-        for (let image of [... images, ... glossImageLinks]) {
-            image.addEventListener("click", () => {
-                const imgElement = document.createElement("img");
-                imgElement.src = image.src || image.querySelector("img").src;
-                const scaling = window.devicePixelRatio;
-                if (scaling !== 1 && lapis.dataset.imgIgnoreDisplayScaling === "on") {
-                    imgElement.style.maxHeight = `min(${image.naturalHeight/scaling}px, 100%)`;
-                    imgElement.style.maxWidth = `min(${image.naturalWidth/scaling}px, 100%)`;
-                }
-                modal.replaceChildren(imgElement);
-                modal.classList.add("active");
-            });
-        }
+        // Delegation also covers images mounted on a later tab change.
+        document.getElementById("lapis").addEventListener("click", event => {
+            const link = event.target.closest(".definition a");
+            const image = link ? link.querySelector("img") : event.target.closest(".image img, .image-alt img, .def-image img");
+            if (!image) return;
+            event.preventDefault();
+            const imgElement = document.createElement("img");
+            imgElement.src = image.src;
+            const scaling = window.devicePixelRatio;
+            if (scaling !== 1 && document.getElementById("lapis").dataset.imgIgnoreDisplayScaling === "on") {
+                imgElement.style.maxHeight = "min(" + image.naturalHeight / scaling + "px, 100%)";
+                imgElement.style.maxWidth = "min(" + image.naturalWidth / scaling + "px, 100%)";
+            }
+            modal.replaceChildren(imgElement);
+            modal.classList.add("active");
+        });
 
         modal.addEventListener("click", () => modal.classList.remove("active"));
     }
@@ -492,23 +499,13 @@
         }
     }
 
-    // Hide only matching rows. Another sense in the same dictionary must remain reachable.
-    function hideCorrectDefinition() {
-        const primary = document.getElementById("primary");
-        const glossary = document.getElementById("glossaries");
-        if (primaryIsSense() || !primary || !glossary) return;
-        const keys = new Set(definitionRows(primary).map(definitionKey));
-        const rows = definitionRows(glossary);
-        if (!rows.some(row => !keys.has(definitionKey(row)))) return;
-        rows.forEach(row => {
-            if (keys.has(definitionKey(row))) row.style.setProperty("display", "none", "important");
-        });
-    }
-
     // Fixes list numbering when using multiple primary dicts
     function movePrimaryDicts() {
-        let primaryDicts = document.querySelectorAll("#primary li[data-dictionary]");
-        let firstList = document.querySelector("#primary .yomitan-glossary > ol:has(li[data-dictionary])");
+        const primary = definitionRoot(document.getElementById("primary"));
+        const lists = primary?.querySelectorAll(".yomitan-glossary > ol");
+        if (!lists || lists.length < 2) return;
+        const primaryDicts = primary.querySelectorAll(".yomitan-glossary > ol > li[data-dictionary]");
+        const firstList = primaryDicts[0]?.parentElement;
         if (!firstList) return;
         for (let idx = 1; idx < primaryDicts.length; idx++) {
             firstList.appendChild(primaryDicts[idx]);
@@ -546,12 +543,15 @@
         addAudioButtons();
         userSettings();
         splitTags();
-        if (document.getElementById("pitch-tags").textContent.trim()) handlePitches();
+        if (document.getElementById("pitch-tags").textContent.trim()) {
+            showDefinition(document.getElementById("primary"));
+            showDefinition(document.getElementById("glossaries"));
+            handlePitches();
+        }
         setUpDefToggle();
         clickImages();
         formatFrequencyList();
         setDHHeight();
-        hideCorrectDefinition();
         movePrimaryDicts();
     }
 

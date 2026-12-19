@@ -402,6 +402,7 @@ internal class AnkiRepository(
             ErrorDiagnosticEvents.buffer.record(UiText.Resource(R.string.anki_sync_failed), error)
         },
         expectedTarget: AnkiMiningTarget? = null,
+        onReducedNote: (focusedOnly: Boolean) -> Unit = {},
     ): Boolean = withContext(io) {
         val snapshot = profileSettings.first()
         if (expectedTarget != null && expectedTarget != snapshot.miningTarget) return@withContext false
@@ -432,6 +433,7 @@ internal class AnkiRepository(
         val needsAudio = needs("{audio}")
         val wordAudio = payload.audio.takeIf { needsAudio && it.isNotBlank() }?.let { prepareWordAudio(it) }
 
+        var reducedToFocus: Boolean? = null
         suspend fun renderNote(activeBackend: AnkiNoteMedia): RenderedAnkiNote? {
             coroutineContext.ensureActive()
             val uploadedAudio = mutableMapOf<String, Result<String?>>()
@@ -461,7 +463,7 @@ internal class AnkiRepository(
             val mediaPayload = payload.copy(
                 audio = wordAudio?.let { addWordAudio(it, activeBackend, settings.backendKind) }.orEmpty(),
             )
-            val renderedFields = fieldMappings.mapValues { (_, template) ->
+            val allFields = fieldMappings.mapValues { (_, template) ->
                 AnkiHandlebarRenderer.render(
                     template = template,
                     payload = mediaPayload,
@@ -471,6 +473,19 @@ internal class AnkiRepository(
                     termDictionaries = termDictionaries,
                 )
             }
+            val tags = AnkiHandlebarRenderer.renderTags(
+                template = format.tags,
+                payload = mediaPayload,
+                context = mediaContext,
+                selectedGlossaryFallback = settings.selectedGlossaryFallback,
+                popupSelectionTextFallback = settings.popupSelectionTextFallback,
+                termDictionaries = termDictionaries,
+            ).split(Regex("\\s+")).filter { it.isNotBlank() }.toSet()
+            val renderedFields = if (!isConnect && snapshot.dictionaryLanguageId == "en") {
+                fitDirectEnglishNote(allFields, tags, noteType, fieldMappings).also { fitted ->
+                    if (fitted.size < allFields.size) reducedToFocus = "MainDefinition" !in fitted
+                }
+            } else allFields
             val dictionaryMediaNames = payload.dictionaryMedia
                 .filter { media -> media.filename.isNotEmpty() && renderedFields.values.any { media.filename in it } }
                 .associate { media ->
@@ -481,14 +496,6 @@ internal class AnkiRepository(
                     .let(::normalizeAnkiDictionaryHtml)
             }.filterValues { it.isNotBlank() }
 
-            val tags = AnkiHandlebarRenderer.renderTags(
-                template = format.tags,
-                payload = mediaPayload,
-                context = mediaContext,
-                selectedGlossaryFallback = settings.selectedGlossaryFallback,
-                popupSelectionTextFallback = settings.popupSelectionTextFallback,
-                termDictionaries = termDictionaries,
-            ).split(Regex("\\s+")).filter { it.isNotBlank() }.toSet()
             return RenderedAnkiNote(fields, tags)
         }
 
@@ -519,6 +526,7 @@ internal class AnkiRepository(
                 settings.duplicateScope, settings.checkDuplicatesAcrossAllModels)
         }
         if (added) {
+            reducedToFocus?.let(onReducedNote)
             try {
                 coroutineContext.ensureActive()
                 if (settings.ankiDroidForceSync) activeBackend.sync()

@@ -202,7 +202,26 @@ data class AnkiPopupFormat(
     val needsAudio: Boolean = false,
     val selectionFallbackNeedsAudio: Boolean = false,
     val glossaryFallbackNeedsAudio: Boolean = false,
+    val definitions: AnkiDefinitionInputs? = null,
 )
+
+data class AnkiDefinitionInputs(val aggregate: Boolean, val singles: Boolean, val sense: Boolean)
+
+internal fun Collection<String>.definitionInputs(settings: AnkiSettings): AnkiDefinitionInputs {
+    // Include tags and both reachable fallbacks. First/category mappings need the
+    // repository's ordered dictionaries, which can differ from popup order.
+    val inputs = toMutableList()
+    if (any { PopupSelectionToken in it }) inputs.add(settings.popupSelectionTextFallback)
+    if (any { it.referencesSelectedGlossary() }) inputs.add(settings.selectedGlossaryFallback)
+    return AnkiDefinitionInputs(
+        aggregate = inputs.any { "{glossary}" in it || "{glossary-brief}" in it || "{glossary-no-dictionary}" in it },
+        singles = inputs.any {
+            "{glossary-first" in it || "{selected-glossary" in it || "{single-glossary-" in it ||
+                "{monolingual-definition" in it || "{bilingual-definition" in it
+        },
+        sense = inputs.any { it.referencesSelectedSense() },
+    )
+}
 
 @Serializable
 internal data class AnkiDuplicateState(val isDuplicate: Boolean, val hasRemoteNote: Boolean)

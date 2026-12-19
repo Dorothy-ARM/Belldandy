@@ -1150,12 +1150,13 @@ html.mobile .sentence, html:not(.mobile) .sentence-alt,
 
 /* Lapis-EN: keep the headword readable beside a cover, including narrow phones. */
 #lapis .front-vocab, #lapis .front-sentence, #lapis #hint, #lapis .vocab,
-#lapis .sentence, #lapis .sentence-alt, #lapis .pitch, #lapis .definition {
+#lapis .sentence, #lapis .sentence-alt, #lapis .pitch {
   overflow-wrap: break-word;
   overflow-wrap: anywhere;
   max-width: 100%;
   line-height: 1.45;
 }
+#lapis .definition { overflow-wrap: break-word; max-width: 100%; line-height: 1.45; }
 #lapis .dh-vocab, #lapis .dh-image { min-width: 0; }
 #lapis .dh-image { max-width: min(36%, 340px); }
 #lapis .dh-image img { max-width: 100%; height: auto; object-fit: contain; }

@@ -181,7 +181,13 @@ Names without an extension are searchable types, not necessarily filenames.
   independently by ID then name. Only a missing note type gets new default mappings.
   The effective profile language travels with the in-memory Anki snapshot, never the settings file.
   English Lapis and Lapis-EN defaults leave furigana and pitch empty and use IPA and
-  raw popup text or the selected sense.
+  raw popup text or the selected sense. Explicit English Lapis-EN selection replaces
+  only empty mappings or a complete built-in preset. English popup formats describe
+  required definition inputs from active fields, tags and reachable fallbacks.
+  Rendering caches live for one media session. Only direct English writes use the
+  note size budget. Before uploading dictionary media, the exact Lapis-EN preset
+  can omit whole reference pages with a post-success notice. Custom fields never
+  get truncated. The AnkiConnect queue retains complete rendered notes.
   Reader behavior, theme/E-ink, statistics goals and TTS preferences are global;
   TTS voice routes are partitioned by content language and source, shared by profiles of the same language.
   `ReaderSettingsRepository` combines profile appearance with global behavior

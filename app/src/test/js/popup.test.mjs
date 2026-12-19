@@ -322,6 +322,51 @@ function popupContext({
     };
 }
 
+test('English exports render each full body and scope each stylesheet once per request', async () => {
+    const { context, mineEntryMessages } = popupContext();
+    const { window } = context;
+    const create = context.document.createElement;
+    context.document.createElement = tag => {
+        const element = create(tag);
+        Object.defineProperty(element, 'innerHTML', {
+            get() { return this.children.map(child => child.textContent).join(''); },
+        });
+        return element;
+    };
+    const glossaries = ['A', 'B'].map(dictionary => ({ dictionary, content: '"body"', definitionTags: 'n' }));
+    window.lookupEntries = [{ glossaries }];
+    window.dictionaryStyles = { A: '.a { color: red }', B: '.b { color: blue }' };
+    window.excludedDictionaries = ['B'];
+    const original = context.ankiGlossaries(0);
+    const calls = [];
+    for (const name of ['constructDictCss', 'renderStructuredContent']) {
+        const real = context[name];
+        context[name] = (...args) => { calls.push(name); return real(...args); };
+    }
+    async function mine(aggregate, singles, sense) {
+        window.ankiFormats = [{ id: 'en', definitions: { aggregate, singles, sense } }];
+        await context.mineEntry('run', '', [], [], [], 'run', 0, '', 'en');
+        return mineEntryMessages.at(-1).payload;
+    }
+    const full = await mine(true, true, true);
+    for (const key of Object.keys(original)) assert.equal(full[key], original[key]);
+    assert.equal(calls.filter(name => name === 'constructDictCss').length, 2);
+    assert.equal(calls.filter(name => name === 'renderStructuredContent').length, 2);
+    calls.length = 0;
+    const minimal = await mine(false, false, true);
+    assert.equal(minimal.glossary, '');
+    assert.equal(minimal.singleGlossaries, '{}');
+    assert.equal(minimal.dictionaryMedia, '[]');
+    assert.equal(calls.length, 0);
+    window.dictionaryStyles.A = '.changed { color: green }';
+    const aggregate = await mine(true, false, false);
+    assert.match(aggregate.glossary, /changed/);
+    assert.equal(aggregate.singleGlossaries, '{}');
+    const singles = await mine(false, true, false);
+    assert.equal(singles.glossary, '');
+    assert.match(singles.singleGlossaries, /changed/);
+});
+
 test('Anki aggregate glossary excludes categorized dictionaries while explicit glossaries retain them', () => {
     const { context } = popupContext();
     // Render plain glossary text with a minimal DOM; exercise both real glossary builders.

@@ -628,6 +628,13 @@ private fun ankiFormatsJson(settings: AnkiPopupSettings) = buildJsonArray {
             put("id", format.id)
             put("icon", format.icon.popupName)
             put("isValid", format.isValid)
+            format.definitions?.let { inputs ->
+                put("definitions", buildJsonObject {
+                    put("aggregate", inputs.aggregate)
+                    put("singles", inputs.singles)
+                    put("sense", inputs.sense)
+                })
+            }
             if (format.needsAudio) put("needsAudio", true)
             if (format.selectionFallbackNeedsAudio) put("selectionFallbackNeedsAudio", true)
             if (format.glossaryFallbackNeedsAudio) put("glossaryFallbackNeedsAudio", true)

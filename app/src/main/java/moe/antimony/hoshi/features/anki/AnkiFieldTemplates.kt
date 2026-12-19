@@ -82,7 +82,12 @@ object AnkiFieldTemplates {
         dictionaryLanguageId: String = "ja",
     ): Map<String, String> {
         if (!matches(noteType, dictionaryLanguageId)) return currentMappings
-        if (noteType.fields.any { field -> currentMappings[field] != null }) return currentMappings
+        if (dictionaryLanguageId == "en" && noteType.name.startsWith("Lapis-EN")) {
+            // Compare the whole preset, including any inactive or deliberately cleared fields.
+            if (currentMappings.isNotEmpty() && currentMappings !in templates.values) return currentMappings
+        } else if (noteType.fields.any { field -> currentMappings[field] != null }) {
+            return currentMappings
+        }
         return defaultMappings(noteType, dictionaryLanguageId)
     }
 }
@@ -102,4 +107,32 @@ internal fun AnkiCardFormat.refreshed(
         selectedNoteTypeName = model.name,
         fieldMappings = if (existing != null) fieldMappings else AnkiFieldTemplates.defaultMappings(model, dictionaryLanguageId),
     )
+}
+
+// Budget the joined UTF-16 fields and tags conservatively before dictionary uploads.
+// Leave room for media names, the provider request and other transactions.
+internal const val DirectNoteCharacterBudget = 400 * 1024
+internal class AnkiNoteTooLargeException : IllegalArgumentException()
+internal class AnkiReducedNote(val focusedOnly: Boolean, syncFailure: Throwable?) : Exception(syncFailure)
+
+internal fun fitDirectEnglishNote(
+    fields: Map<String, String>,
+    tags: Set<String>,
+    noteType: AnkiNoteType,
+    mappings: Map<String, String>,
+): Map<String, String> {
+    val overhead = tags.sumOf { it.length.toLong() + 1 } + noteType.fields.size
+    fun fits(values: Map<String, String>) =
+        overhead + values.values.sumOf { it.length.toLong() } <= DirectNoteCharacterBudget
+    if (fits(fields)) return fields
+    if (noteType.name != "Lapis-EN" || mappings != AnkiFieldTemplates.defaultMappings(noteType, "en") ||
+        noteType.fields.firstOrNull() != "Expression" ||
+        !mappings.keys.containsAll(listOf("SelectionText", "MainDefinition", "Glossary"))
+    ) throw AnkiNoteTooLargeException()
+
+    val primary = fields - "Glossary"
+    if (!primary["MainDefinition"].isNullOrBlank() && fits(primary)) return primary
+    val focused = primary - "MainDefinition"
+    if (!focused["SelectionText"].isNullOrBlank() && fits(focused)) return focused
+    throw AnkiNoteTooLargeException()
 }

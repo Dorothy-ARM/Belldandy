@@ -24,6 +24,65 @@ class AnkiFieldTemplatesTest {
     }
 
     @Test
+    fun oversizedEnglishNotesKeepWholePagesAndNeverLoseTheLastDefinition() {
+        val model = AnkiNoteType(7, "Lapis-EN", listOf("Expression", "SelectionText", "MainDefinition", "Glossary"))
+        val preset = AnkiFieldTemplates.defaultMappings(model, "en")
+        val full = mapOf("Expression" to "run", "SelectionText" to "move", "MainDefinition" to "first", "Glossary" to "all")
+        val huge = "英".repeat(DirectNoteCharacterBudget)
+        val large = full + ("Glossary" to huge)
+        val larger = large + ("MainDefinition" to huge)
+        fun fit(fields: Map<String, String>) = fitDirectEnglishNote(fields, setOf("hoshi"), model, preset)
+        assertEquals(full, fit(full))
+        assertEquals(full - "Glossary", fit(large))
+        assertEquals(full - "Glossary" - "MainDefinition", fit(larger))
+        assertEquals(full - "Glossary" - "SelectionText", fit(large - "SelectionText"))
+        fun rejected(block: () -> Unit) {
+            assertTrue(runCatching(block).exceptionOrNull() is AnkiNoteTooLargeException)
+        }
+        rejected { fit(larger - "SelectionText") }
+        rejected { fit(larger + ("SelectionText" to huge)) }
+        rejected { fitDirectEnglishNote(large, emptySet(), model, preset + ("Glossary" to "custom")) }
+        rejected { fitDirectEnglishNote(large, emptySet(), model.copy(name = "Lapis"), preset) }
+        rejected { fitDirectEnglishNote(full, setOf(huge), model, preset) }
+    }
+
+    @Test
+    fun definitionInputsIncludeTagsAndReachableFallbacks() {
+        val settings = AnkiSettings(
+            selectedGlossaryFallback = "{glossary-brief}",
+            popupSelectionTextFallback = "{bilingual-definition-fallback}",
+        )
+        fun inputs(vararg fields: String) = fields.toList().definitionInputs(settings)
+        assertEquals(AnkiDefinitionInputs(false, false, false), inputs("{expression}"))
+        assertEquals(AnkiDefinitionInputs(false, false, true), inputs("{selection-or-sense}"))
+        assertEquals(AnkiDefinitionInputs(true, true, true), inputs("{selected-glossary}", "tag-{selected-sense}"))
+        for (field in listOf("{popup-selection-text}", "{glossary-first}", "{single-glossary-Demo-brief}",
+            "{monolingual-definition}", "{selected-glossary-no-dictionary-fallback}")) {
+            assertEquals(AnkiDefinitionInputs(false, true, false), inputs(field))
+        }
+        assertEquals(AnkiDefinitionInputs(true, false, false), inputs("{glossary-no-dictionary}"))
+    }
+
+    @Test
+    fun englishSwitchReplacesOnlyTheCompleteOriginalPreset() {
+        val fields = ("Expression ExpressionFurigana ExpressionReading ExpressionAudio SelectionText " +
+            "MainDefinition Sentence SentenceAudio Picture Glossary PitchPosition PitchCategories Frequency FreqSort MiscInfo").split(" ")
+        val lapis = AnkiNoteType(1, "Lapis", fields)
+        val target = AnkiNoteType(2, "Lapis-EN", fields + "ContextNote")
+        val old = AnkiFieldTemplates.defaultMappings(lapis)
+        val english = AnkiFieldTemplates.defaultMappings(target, "en")
+        fun switched(current: Map<String, String>) = AnkiFieldTemplates.applyDefaultsIfUnmapped(target, current, "en")
+        assertEquals(english, switched(old))
+        assertEquals(english, switched(emptyMap()))
+        for (custom in listOf(old - "PitchPosition", old + ("Sentence" to "custom"),
+            old + ("Inactive" to "custom"), mapOf("Expression" to ""), mapOf("Other" to "custom"))) {
+            assertEquals(custom, switched(custom))
+        }
+        assertEquals(old, AnkiFieldTemplates.applyDefaultsIfUnmapped(target, old, "ja"))
+        assertEquals(old, AnkiFieldTemplates.applyDefaultsIfUnmapped(lapis, old, "en"))
+    }
+
+    @Test
     fun refreshResolvesEachBindingIndependentlyAndKeepsInactiveFields() {
         val decks = listOf(AnkiDeck(2, "Mining"))
         val model = AnkiNoteType(7, "Lapis-EN", listOf("ExpressionReading"))

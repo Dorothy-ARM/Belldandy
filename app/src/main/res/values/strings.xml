@@ -1268,6 +1268,9 @@
     <string name="reader_image_share_failed">Unable to share image.</string>
     <string name="reader_image_copy_failed">Unable to copy image.</string>
     <string name="bookshelf_update_failed">Could not update the bookshelf.</string>
+    <string name="anki_note_too_large">This note is too large to send. Select one sense or a shorter passage, or reduce the dictionary fields in the card format.</string>
+    <string name="anki_note_focus_only">Card added. The entry was too large, so only the focused definition was kept.</string>
+    <string name="anki_note_without_glossary">Card added. The entry was too large, so the combined glossary was omitted.</string>
     <string name="anki_operation_failed">Anki operation failed.</string>
     <string name="diagnostics_handled_errors">Runtime Errors</string>
     <string name="diagnostics_runtime_time">Time: %1$s</string>

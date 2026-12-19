@@ -1243,6 +1243,9 @@
     <string name="reader_image_share_failed">无法分享图片。</string>
     <string name="reader_image_copy_failed">无法复制图片。</string>
     <string name="bookshelf_update_failed">无法更新书库。</string>
+    <string name="anki_note_too_large">笔记太大，无法发送。请点选一个义项、划选更短的文本，或在卡片格式中减少词典字段。</string>
+    <string name="anki_note_focus_only">制卡成功。词条过大，释义仅保留了你划选的文本或选中的义项。</string>
+    <string name="anki_note_without_glossary">制卡成功。词条过大，已保留首本词典释义，省略了汇总词典页。</string>
     <string name="anki_operation_failed">Anki 操作失败。</string>
     <string name="diagnostics_handled_errors">报错记录</string>
     <string name="diagnostics_runtime_time">时间：%1$s</string>

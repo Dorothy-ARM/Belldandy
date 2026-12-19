@@ -42,6 +42,7 @@ internal data class AnkiUiState(
     val errorMessage: UiText? = null,
     val errorAction: AnkiErrorAction? = null,
     val termDictionaries: List<AnkiTermDictionary>? = null,
+    val dictionaryLanguageId: String = "ja",
 ) {
     val excludedDictionaries: List<String>
         get() = termDictionaries.orEmpty().filter { it.category == DictionaryCategory.Exclude }.map { it.name }
@@ -91,6 +92,9 @@ internal data class AnkiUiState(
                     needsAudio = audio.direct,
                     selectionFallbackNeedsAudio = audio.selectionFallback,
                     glossaryFallbackNeedsAudio = audio.glossaryFallback,
+                    definitions = if (dictionaryLanguageId == "en") {
+                        (mappings.values + format.tags).definitionInputs(settings)
+                    } else null,
                 )
             }
             return AnkiPopupSettings(
@@ -195,14 +199,16 @@ internal class AnkiViewModel @Inject constructor(
                 }
                 if (popupRequested) observePopupDictionaries(profileId)
             }.collectLatest { profileId ->
-                repository.profileSettings.filter { it.profileId == profileId }.map { it.settings }
-                    .settingsLoadStates().collectLatest settings@ { loadState ->
+                repository.profileSettings.filter { it.profileId == profileId }
+                    .settingsLoadStates().collectLatest settings@ { profileState ->
                     if (activeProfileId != profileId) return@settings
-                    val settings = (loadState as? SettingsLoadState.Loaded)?.value
-                    if (settings == null) {
+                    val loadState = profileState.map { it.settings }
+                    val snapshot = (profileState as? SettingsLoadState.Loaded)?.value
+                    if (snapshot == null) {
                         _uiState.update { it.copy(settingsLoadState = loadState) }
                         return@settings
                     }
+                    val settings = snapshot.settings
                     if (_uiState.value.settings.connectionIdentity != settings.connectionIdentity) {
                         invalidateFetchRequests()
                         _uiState.update { it.copy(decks = emptyList(), noteTypes = emptyList(), errorMessage = null, errorAction = null) }
@@ -221,6 +227,7 @@ internal class AnkiViewModel @Inject constructor(
                     }
                     _uiState.update { it.copy(
                         settings = settings, settingsLoadState = loadState,
+                        dictionaryLanguageId = snapshot.dictionaryLanguageId,
                         isAnkiDroidAvailable = repository.isAnkiDroidAvailable(settings.ankiDroidClient),
                     ) }
                     if (
@@ -531,12 +538,18 @@ internal class AnkiViewModel @Inject constructor(
         expectedTarget: AnkiMiningTarget? = currentMiningTarget(),
     ): Boolean {
         if (expectedTarget == null) return false
+        var focusedOnly: Boolean? = null
         var synchronizationFailure: Throwable? = null
         val added = repository.mineEntry(
             rawPayload, context, _uiState.value.availableDecks, _uiState.value.availableNoteTypes, formatId,
             onSynchronizationFailure = { synchronizationFailure = it },
+            onReducedNote = { focusedOnly = it },
             expectedTarget = expectedTarget,
         )
+        focusedOnly?.let {
+            onWarning(AnkiReducedNote(it, synchronizationFailure))
+            return added
+        }
         synchronizationFailure?.let { error ->
             reportPopupOperationFailure(error, onWarning, UiText.Resource(R.string.anki_sync_failed))
         }
