@@ -426,7 +426,7 @@ internal class AnkiRepository(
         val directEnglish = !isConnect && snapshot.dictionaryLanguageId == "en"
         // Refuse stale compact payloads if the format or connection changed while mining.
         if (payload.aggregateOmitted && (!directEnglish || '{' in format.tags ||
-                !noteType.isStandardEnglishLapis(fieldMappings))
+                !noteType.hasStandardEnglishPages(fieldMappings))
         ) throw AnkiNoteTooLargeException()
         val hasSelectedGlossary = AnkiHandlebarRenderer.hasSelectedGlossary(payload)
         fun needs(token: String) = fieldMappings.values.handlebarUsage(token, settings)

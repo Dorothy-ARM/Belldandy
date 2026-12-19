@@ -588,7 +588,9 @@ window.hoshiSelection = {
             }
 
             partsBefore.push(text.slice(0, limit));
-            node = walker.previousNode();
+            const previous = walker.previousNode();
+            if (this.languagePolicy?.respectSentenceBlocks && this.hasNonInlineBreakBetween(previous, node, container)) break;
+            node = previous;
             if (node) limit = node.textContent.length;
         }
 
@@ -621,12 +623,17 @@ window.hoshiSelection = {
 
             partsAfter.push(text.slice(start));
 
-            node = walker.nextNode();
+            const next = walker.nextNode();
+            if (this.languagePolicy?.respectSentenceBlocks && this.hasNonInlineBreakBetween(node, next, container)) break;
+            node = next;
             start = 0;
         }
 
-        const beforeText = partsBefore.reverse().join('');
-        const rawSentence = beforeText + partsAfter.join('');
+        const normalize = this.languagePolicy?.normalizeSentence;
+        const before = partsBefore.reverse().join('');
+        const raw = before + partsAfter.join('');
+        const beforeText = normalize ? normalize(before) : before;
+        const rawSentence = normalize ? normalize(raw) : raw;
         const leadingTrim = rawSentence.length - rawSentence.trimStart().length;
         let selectedOffset = Math.max(0, beforeText.length - leadingTrim);
         let sentence = rawSentence.trim();

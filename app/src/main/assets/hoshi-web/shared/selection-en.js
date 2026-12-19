@@ -96,7 +96,30 @@
             return selection.findWordStart(hit);
         },
 
+        respectSentenceBlocks: true,
+
+        normalizeSentence(text) {
+            return text.replace(/[ \t\r\n]+/g, ' ');
+        },
+
         isSentenceBoundaryAt(text, offset, selection, char, context) {
+            if (char === '\n' || char === '\r') {
+                // Gutenberg wraps source lines inside a single paragraph. Keep blank lines
+                // and explicitly preserved breaks, including verse, as hard boundaries.
+                const element = context?.node?.parentElement;
+                const whitespace = element && window.getComputedStyle?.(element)?.whiteSpace;
+                if (whitespace?.startsWith('pre') || whitespace === 'break-spaces') return true;
+                let left = char === '\n' && text[offset - 1] === '\r' ? offset - 2 : offset - 1;
+                let right = char === '\r' && text[offset + 1] === '\n' ? offset + 2 : offset + 1;
+                while (text[left] === ' ' || text[left] === '\t') left--;
+                while (text[right] === ' ' || text[right] === '\t') right++;
+                return text[left] === '\n' || text[left] === '\r' || text[right] === '\n' || text[right] === '\r';
+            }
+            if (char === '.') {
+                if (/\d/.test(text[offset - 1]) && /\d/.test(text[offset + 1])) return false;
+                if (/\b(?:Mr|Mrs|Ms|Dr|Prof|Rev|Capt|Lt|Gen|St|[A-Z])$/.test(text.slice(0, offset)) &&
+                    /^\s+[A-Z]/.test(text.slice(offset + 1))) return false;
+            }
             if (char === '.' && isAbbreviationPeriod(text, offset, char, selection, context)) {
                 return false;
             }

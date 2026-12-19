@@ -112,13 +112,25 @@ internal fun AnkiCardFormat.refreshed(
 // Budget the joined UTF-16 fields and tags conservatively before dictionary uploads.
 // Leave room for media names, the provider request and other transactions.
 internal const val DirectNoteCharacterBudget = 400 * 1024
+// The editor passes every field to its preview Activity, including hidden pages.
+// Reserve additional headroom for the editor state, HTML conversion and other IPC.
+internal const val LapisPreviewCharacterBudget = 96 * 1024
 internal class AnkiNoteTooLargeException : IllegalArgumentException()
 internal class AnkiReducedNote(val focusedOnly: Boolean, syncFailure: Throwable?) : Exception(syncFailure)
 
-internal fun AnkiNoteType.isStandardEnglishLapis(mappings: Map<String, String>): Boolean =
-    name == "Lapis-EN" && fields.firstOrNull() == "Expression" &&
-        mappings.keys.containsAll(listOf("SelectionText", "MainDefinition", "Glossary")) &&
-        mappings == AnkiFieldTemplates.defaultMappings(this, "en")
+internal fun AnkiNoteType.hasStandardEnglishPages(mappings: Map<String, String>): Boolean {
+    if (name != "Lapis-EN" || fields.firstOrNull() != "Expression") return false
+    val defaults = AnkiFieldTemplates.defaultMappings(this, "en")
+    // A card switch or alternate audio source does not change the dictionary pages.
+    // Never drop a customized page or elide inputs used by another field.
+    val required = setOf("Expression", "SelectionText", "MainDefinition", "Glossary")
+    if (required.any { it !in defaults || mappings[it] != defaults[it] }) return false
+    return mappings.all { (field, value) ->
+        value == defaults[field] || value.isBlank() ||
+            field in setOf("IsWordAndSentenceCard", "IsClickCard", "IsSentenceCard", "IsAudioCard") && '{' !in value ||
+            field == "SentenceAudio" && value == "{sentence-audio}"
+    }
+}
 
 internal fun fitDirectEnglishNote(
     fields: Map<String, String>,
@@ -128,10 +140,12 @@ internal fun fitDirectEnglishNote(
     aggregateOmitted: Boolean = false,
 ): Map<String, String> {
     val overhead = tags.sumOf { it.length.toLong() + 1 } + noteType.fields.size
+    val standardPages = noteType.hasStandardEnglishPages(mappings)
+    val limit = if (standardPages) LapisPreviewCharacterBudget else DirectNoteCharacterBudget
     fun fits(values: Map<String, String>) =
-        overhead + values.values.sumOf { it.length.toLong() } <= DirectNoteCharacterBudget
+        overhead + values.values.sumOf { it.length.toLong() } <= limit
     if (!aggregateOmitted && fits(fields)) return fields
-    if (!noteType.isStandardEnglishLapis(mappings)) throw AnkiNoteTooLargeException()
+    if (!standardPages) throw AnkiNoteTooLargeException()
 
     val primary = fields - "Glossary"
     if (!primary["MainDefinition"].isNullOrBlank() && fits(primary)) return primary

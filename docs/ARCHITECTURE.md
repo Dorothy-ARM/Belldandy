@@ -158,7 +158,8 @@ Names without an extension are searchable types, not necessarily filenames.
   tags resolve to the single `zh` profile. Content language controls dictionary
   sessions, input locale, typography and shared selection policies independently
   of the app UI language. Chinese and Korean scan from the tapped codepoint,
-  while English rewinds to the word start. The legacy `scanNonJapaneseText` key
+  while English rewinds to the word start. English sentence extraction joins soft
+  source wraps within blocks and computes the hit offset on the normalized prefix. The legacy `scanNonJapaneseText` key
   controls scanning outside the current Japanese/Chinese/Korean character ranges;
   explicit dictionary searches remain unrestricted. Reader and popup asset loaders
   must supply the same language policy, including externally loaded iframe scripts.
@@ -188,8 +189,10 @@ Names without an extension are searchable types, not necessarily filenames.
   note size budget. On overflow, the popup can flag an omitted aggregate and
   retain just the exact first configured dictionary for the standard Lapis-EN
   format. Empty oversized entries preserve dictionary order. The repository
-  checks the target again. Before uploading dictionary media, the exact Lapis-EN preset
-  can omit whole reference pages with a post-success notice. Custom fields never
+  checks the target again. Standard Lapis-EN pages use a smaller budget because the
+  editor preview receives every field. Literal card switches and sentence audio
+  can vary without changing those pages. Before uploading dictionary media the
+  repository can omit whole reference pages with a post-success notice. Custom fields never
   get truncated. The AnkiConnect queue retains complete rendered notes.
   Reader behavior, theme/E-ink, statistics goals and TTS preferences are global;
   TTS voice routes are partitioned by content language and source, shared by profiles of the same language.

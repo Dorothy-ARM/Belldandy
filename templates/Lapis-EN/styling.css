@@ -20,15 +20,15 @@
   /* Mobile font sizes */
   --mobile-main-font-size: 16px;
   --mobile-main-def-size: 16px;
-  --mobile-vocab-font-size: clamp(26px, 8vw, 44px);
-  --mobile-back-vocab-font-size: clamp(21px, 5.6vw, 29px);
+  --mobile-vocab-font-size: clamp(38px, 12vw, 60px);
+  --mobile-back-vocab-font-size: clamp(26px, 7.5vw, 34px);
   --mobile-sentence-font-size: clamp(20px, 5.8vw, 28px);
-  --mobile-back-sentence-font-size: clamp(17px, 4.6vw, 21px);
-  --mobile-hint-font-size: clamp(17px, 4.8vw, 22px);
+  --mobile-back-sentence-font-size: clamp(20px, 5.8vw, 26px);
+  --mobile-hint-font-size: clamp(20px, 5.8vw, 26px);
   --mobile-info-font-size: 16px;
 
   /* Miscellaneous */
-  --font-serif: var(--font-sans);
+  --font-serif: "Noto Serif", Georgia, "Times New Roman", serif;
   --font-sans: "Inter", "SF Pro Display", "Segoe UI", "Roboto", "Noto Sans", "Noto Sans CJK SC", "Noto Sans CJK JP", sans-serif;
   --light-mode-image-brightness: 85%;
   --dark-mode-image-brightness: 80%;
@@ -50,8 +50,8 @@
   --img-ignore-display-scaling:  "off"; /* Modal images ignore display scaling */
 
   --mobile-main-picture-position: "right"; /* "left", "right", "alt" */
-  --mobile-sentence-position: "below";
-  --mobile-audio-buttons: "fixed"; /* "fixed", "header", "alt" */
+  --mobile-sentence-position: "above";
+  --mobile-audio-buttons: "header"; /* "fixed", "header", "alt" */
 
   /* Pitch colors */
   --dark-mode-heiban: #39bae6;
@@ -389,13 +389,6 @@ main {
 .replay-button svg {
   width: 32px;
   height: 32px;
-}
-
-.mobile .audio-buttons {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  z-index: 1000;
 }
 
 .audio-buttons-alt {
@@ -1062,7 +1055,7 @@ li[data-dictionary="旺文社 全訳古語辞典"] div[data-sc小倉囲み-g] {
 }
 
 /* Default Layouts */
-html.mobile .sentence, html:not(.mobile) .sentence-alt,
+.sentence-alt,
 .audio-buttons-alt, .image-alt {
   display: none;
 }
@@ -1161,7 +1154,24 @@ html.mobile .sentence, html:not(.mobile) .sentence-alt,
 #lapis .dh-image { max-width: min(36%, 340px); }
 #lapis .dh-image img { max-width: 100%; height: auto; object-fit: contain; }
 #lapis .pitch { white-space: normal; font-family: var(--font-sans); }
-#lapis .pitch li { white-space: normal; }
+#lapis .pitch li {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0 .2em;
+  white-space: normal;
+}
+#lapis .pitch li::after { content: none; }
+#lapis .front-sentence, #lapis #hint, #lapis .sentence, #lapis .sentence-alt {
+  text-wrap: pretty;
+  word-break: normal;
+  line-height: 1.5;
+  margin-block: .35em .6em;
+}
+#lapis .definition [data-hoshi-single-sense] > ol {
+  list-style: none;
+  padding-inline-start: 0;
+  margin: 0;
+}
 #lapis .context-note {
   margin: .6em auto;
   padding: .55em .85em;

@@ -24,6 +24,24 @@ class AnkiFieldTemplatesTest {
     }
 
     @Test
+    fun editorPreviewBudgetIncludesHiddenPagesAndKeepsAudioAndCardSwitches() {
+        val model = AnkiNoteType(7, "Lapis-EN", listOf(
+            "Expression", "SelectionText", "MainDefinition", "Glossary", "IsWordAndSentenceCard", "SentenceAudio",
+        ))
+        val preset = AnkiFieldTemplates.defaultMappings(model, "en") +
+            mapOf("IsWordAndSentenceCard" to "1", "SentenceAudio" to "{sentence-audio}")
+        val focus = mapOf("Expression" to "have", "SelectionText" to "x".repeat(43000),
+            "IsWordAndSentenceCard" to "1", "SentenceAudio" to "[sound:voice.mp3]")
+        val full = focus + mapOf("MainDefinition" to "y".repeat(278797), "Glossary" to "z".repeat(278800))
+        fun fit(fields: Map<String, String>) = fitDirectEnglishNote(fields, emptySet(), model, preset)
+        assertEquals(focus, fit(full))
+        assertEquals(focus, fit(full + mapOf("MainDefinition" to "x".repeat(66519), "Glossary" to "y".repeat(66522))))
+        assertEquals(focus + ("MainDefinition" to "short"), fit(full + ("MainDefinition" to "short")))
+        assertFalse(model.hasStandardEnglishPages(preset + ("Glossary" to "my own text")))
+        assertFalse(model.hasStandardEnglishPages(preset + ("SentenceAudio" to "{glossary}")))
+    }
+
+    @Test
     fun oversizedEnglishNotesKeepWholePagesAndNeverLoseTheLastDefinition() {
         val model = AnkiNoteType(7, "Lapis-EN", listOf("Expression", "SelectionText", "MainDefinition", "Glossary"))
         val preset = AnkiFieldTemplates.defaultMappings(model, "en")

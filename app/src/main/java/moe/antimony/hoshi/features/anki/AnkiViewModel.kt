@@ -95,9 +95,9 @@ internal data class AnkiUiState(
                     definitions = if (dictionaryLanguageId == "en") {
                         val inputs = (mappings.values + format.tags).definitionInputs(settings)
                         if (settings.backendKind == AnkiBackendKind.AnkiDroid && '{' !in format.tags &&
-                            noteType?.isStandardEnglishLapis(mappings) == true
+                            noteType?.hasStandardEnglishPages(mappings) == true
                         ) inputs.copy(
-                            directBudget = DirectNoteCharacterBudget,
+                            directBudget = LapisPreviewCharacterBudget,
                             firstDictionary = termDictionaries?.firstOrNull { it.category != DictionaryCategory.Exclude }?.name,
                         ) else inputs
                     } else null,

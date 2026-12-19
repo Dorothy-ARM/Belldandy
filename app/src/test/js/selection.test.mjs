@@ -528,6 +528,28 @@ test('english reader selection keeps dotted abbreviations without swallowing sen
     assert.equal(ctx.sentenceOffset, 'She earned a '.length);
 });
 
+test('english mining joins source wraps and keeps the selected occurrence after whitespace collapse', () => {
+    const raw = '\nFolklore, legends, myths and fairy tales have followed childhood through the\r\n' +
+        '  ages, for every healthy youngster has a wholesome and instinctive love for\n' +
+        'stories fantastic, marvelous and manifestly unreal. The next sentence.';
+    const expected = raw.trim().split('. ')[0].replace(/\s+/g, ' ') + '.';
+    const { selection, textNode } = loadSelection(raw);
+    selection.configure({ language: 'en' });
+    for (const word of ['and instinctive', 'marvelous', 'Folklore']) {
+        const result = selection.getSentenceContext(textNode, raw.indexOf(word));
+        assert.equal(result.sentence, expected);
+        assert.equal(result.sentenceOffset, expected.indexOf(word));
+    }
+});
+
+test('english mining preserves blank lines, titles and decimals', () => {
+    const raw = 'Heading\n  \nDr. Smith paid $1.87 for it. Next.';
+    const { selection, textNode } = loadSelection(raw);
+    selection.configure({ language: 'en' });
+    assert.equal(selection.getSentence(textNode, raw.indexOf('paid')), 'Dr. Smith paid $1.87 for it.');
+    assert.equal(selection.getSentence(textNode, 0), 'Heading');
+});
+
 test('english reader selection trims mid-word tail when maxLength cuts inside a following word', () => {
     const { document, selection, textNode } = loadSelection('took office yesterday');
     document.pointElement = hitElement([]);
