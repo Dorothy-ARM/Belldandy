@@ -371,6 +371,15 @@
         const tab = document.getElementById("glossaries");
         const glossary = definitionRoot(tab);
         if (selection && !selection.hasChildNodes()) selection.remove();
+        // A focused Longman sense is exported without the dictionary root that
+        // defines the number gutter and colors. Restore it for older notes too.
+        for (const list of selection?.querySelectorAll(
+            '[data-hoshi-single-sense] > ol > li[data-dictionary^="LDOCE5++"] > span > ol'
+        ) || []) {
+            if (!list.querySelector(':scope > [data-sc-class~="ld-sense"], :scope > [data-sc-class~="ld-subsense"]')) continue;
+            list.parentElement.dataset.scClass = "ld";
+            list.dataset.scClass = "ld-senselist";
+        }
         if (!glossary.hasChildNodes()) {
             tab.remove();
             return;
