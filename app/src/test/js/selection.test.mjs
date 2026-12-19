@@ -528,6 +528,18 @@ test('english reader selection keeps dotted abbreviations without swallowing sen
     assert.equal(ctx.sentenceOffset, 'She earned a '.length);
 });
 
+test('switching from English back to Japanese restores hard line breaks and original offsets', () => {
+    const raw = '前の行\n猫  と猫がいる。次の文。';
+    const { selection, textNode } = loadSelection(raw);
+    const offset = raw.lastIndexOf('猫');
+    selection.configure({ language: 'en' });
+    assert.equal(selection.getSentence(textNode, offset), '前の行 猫 と猫がいる。');
+    selection.configure({ language: 'ja' });
+    const result = selection.getSentenceContext(textNode, offset);
+    assert.equal(result.sentence, '猫  と猫がいる。');
+    assert.equal(result.sentenceOffset, 4);
+});
+
 test('english mining joins source wraps and keeps the selected occurrence after whitespace collapse', () => {
     const raw = '\nFolklore, legends, myths and fairy tales have followed childhood through the\r\n' +
         '  ages, for every healthy youngster has a wholesome and instinctive love for\n' +

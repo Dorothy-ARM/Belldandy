@@ -2620,7 +2620,16 @@ fun ReaderWebView(
                 TtsWordEditor(ttsViewModel, draft, ttsBookId, sentence, onDismiss = { ttsSelection = null })
             }
         }
-        AnkiOperationErrorDialog(ankiOperationError) { ankiOperationError = null }
+        if (contentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
+            AnkiOperationErrorDialog(ankiOperationError) { ankiOperationError = null }
+        } else {
+            ankiOperationError?.let { error ->
+                AlertDialog(onDismissRequest = { ankiOperationError = null },
+                    title = { Text(stringResource(R.string.dialog_error_title)) },
+                    text = { ErrorDetailsText(stringResource(R.string.anki_operation_failed).withErrorDetails(error)) },
+                    confirmButton = { TextButton(onClick = { ankiOperationError = null }) { Text(stringResource(R.string.action_back)) } })
+            }
+        }
         ttsChapterCuesError?.let { error ->
             AlertDialog(onDismissRequest = { ttsChapterCuesError = null },
                 title = { Text(stringResource(R.string.dialog_error_title)) },
