@@ -1169,7 +1169,13 @@ li[data-dictionary="旺文社 全訳古語辞典"] div[data-sc小倉囲み-g] {
 }
 /* The editor preview may remove glossary attributes but retain both lists
    and the explicit sense number. Suppress only redundant single-row markers. */
-#lapis #selection ol:has(> li:only-child),
+#lapis #selection ol > li:only-of-type {
+  list-style: none !important;
+}
+#lapis #selection ol > li:only-of-type::marker {
+  content: "" !important;
+}
+#lapis #selection ol:has(> li:only-of-type),
 #lapis .definition [data-hoshi-single-sense] > ol {
   list-style: none;
   padding-inline-start: 0;
