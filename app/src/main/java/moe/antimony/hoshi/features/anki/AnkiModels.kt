@@ -205,7 +205,13 @@ data class AnkiPopupFormat(
     val definitions: AnkiDefinitionInputs? = null,
 )
 
-data class AnkiDefinitionInputs(val aggregate: Boolean, val singles: Boolean, val sense: Boolean)
+data class AnkiDefinitionInputs(
+    val aggregate: Boolean,
+    val singles: Boolean,
+    val sense: Boolean,
+    val directBudget: Int? = null,
+    val firstDictionary: String? = null,
+)
 
 internal fun Collection<String>.definitionInputs(settings: AnkiSettings): AnkiDefinitionInputs {
     // Include tags and both reachable fallbacks. First/category mappings need the
@@ -313,6 +319,7 @@ data class AnkiMiningPayload(
     val audio: String = "",
     val selectedDictionary: String = "",
     val dictionaryMedia: List<DictionaryMedia> = emptyList(),
+    val aggregateOmitted: Boolean = false,
 ) {
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
@@ -347,6 +354,7 @@ data class AnkiMiningPayload(
                 audio = root.string("audio"),
                 selectedDictionary = root.string("selectedDictionary"),
                 dictionaryMedia = dictionaryMedia,
+                aggregateOmitted = root.string("aggregateOmitted") == "true",
             )
         }
 

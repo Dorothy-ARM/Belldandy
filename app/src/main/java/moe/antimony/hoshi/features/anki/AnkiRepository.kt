@@ -423,6 +423,11 @@ internal class AnkiRepository(
         val fieldMappings = format.fieldMappings.activeAnkiFieldMappings(noteType)
         val payload = runCatching { AnkiMiningPayload.fromJson(rawPayload) }.getOrNull()
             ?: return@withContext false
+        val directEnglish = !isConnect && snapshot.dictionaryLanguageId == "en"
+        // Refuse stale compact payloads if the format or connection changed while mining.
+        if (payload.aggregateOmitted && (!directEnglish || '{' in format.tags ||
+                !noteType.isStandardEnglishLapis(fieldMappings))
+        ) throw AnkiNoteTooLargeException()
         val hasSelectedGlossary = AnkiHandlebarRenderer.hasSelectedGlossary(payload)
         fun needs(token: String) = fieldMappings.values.handlebarUsage(token, settings)
             .needed(payload.popupSelectionText.isNotEmpty(), hasSelectedGlossary)
@@ -481,8 +486,8 @@ internal class AnkiRepository(
                 popupSelectionTextFallback = settings.popupSelectionTextFallback,
                 termDictionaries = termDictionaries,
             ).split(Regex("\\s+")).filter { it.isNotBlank() }.toSet()
-            val renderedFields = if (!isConnect && snapshot.dictionaryLanguageId == "en") {
-                fitDirectEnglishNote(allFields, tags, noteType, fieldMappings).also { fitted ->
+            val renderedFields = if (directEnglish) {
+                fitDirectEnglishNote(allFields, tags, noteType, fieldMappings, payload.aggregateOmitted).also { fitted ->
                     if (fitted.size < allFields.size) reducedToFocus = "MainDefinition" !in fitted
                 }
             } else allFields

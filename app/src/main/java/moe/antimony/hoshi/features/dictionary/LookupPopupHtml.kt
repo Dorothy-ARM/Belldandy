@@ -633,6 +633,8 @@ private fun ankiFormatsJson(settings: AnkiPopupSettings) = buildJsonArray {
                     put("aggregate", inputs.aggregate)
                     put("singles", inputs.singles)
                     put("sense", inputs.sense)
+                    inputs.directBudget?.let { put("directBudget", it) }
+                    inputs.firstDictionary?.let { put("firstDictionary", it) }
                 })
             }
             if (format.needsAudio) put("needsAudio", true)
@@ -640,7 +642,7 @@ private fun ankiFormatsJson(settings: AnkiPopupSettings) = buildJsonArray {
             if (format.glossaryFallbackNeedsAudio) put("glossaryFallbackNeedsAudio", true)
         })
     }
-}
+}.toString().replace("<", "\\u003c")
 
 private val AnkiFormatIcon.popupName: String
     get() = when (this) {

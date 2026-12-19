@@ -115,20 +115,23 @@ internal const val DirectNoteCharacterBudget = 400 * 1024
 internal class AnkiNoteTooLargeException : IllegalArgumentException()
 internal class AnkiReducedNote(val focusedOnly: Boolean, syncFailure: Throwable?) : Exception(syncFailure)
 
+internal fun AnkiNoteType.isStandardEnglishLapis(mappings: Map<String, String>): Boolean =
+    name == "Lapis-EN" && fields.firstOrNull() == "Expression" &&
+        mappings.keys.containsAll(listOf("SelectionText", "MainDefinition", "Glossary")) &&
+        mappings == AnkiFieldTemplates.defaultMappings(this, "en")
+
 internal fun fitDirectEnglishNote(
     fields: Map<String, String>,
     tags: Set<String>,
     noteType: AnkiNoteType,
     mappings: Map<String, String>,
+    aggregateOmitted: Boolean = false,
 ): Map<String, String> {
     val overhead = tags.sumOf { it.length.toLong() + 1 } + noteType.fields.size
     fun fits(values: Map<String, String>) =
         overhead + values.values.sumOf { it.length.toLong() } <= DirectNoteCharacterBudget
-    if (fits(fields)) return fields
-    if (noteType.name != "Lapis-EN" || mappings != AnkiFieldTemplates.defaultMappings(noteType, "en") ||
-        noteType.fields.firstOrNull() != "Expression" ||
-        !mappings.keys.containsAll(listOf("SelectionText", "MainDefinition", "Glossary"))
-    ) throw AnkiNoteTooLargeException()
+    if (!aggregateOmitted && fits(fields)) return fields
+    if (!noteType.isStandardEnglishLapis(mappings)) throw AnkiNoteTooLargeException()
 
     val primary = fields - "Glossary"
     if (!primary["MainDefinition"].isNullOrBlank() && fits(primary)) return primary

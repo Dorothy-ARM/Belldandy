@@ -185,7 +185,10 @@ Names without an extension are searchable types, not necessarily filenames.
   only empty mappings or a complete built-in preset. English popup formats describe
   required definition inputs from active fields, tags and reachable fallbacks.
   Rendering caches live for one media session. Only direct English writes use the
-  note size budget. Before uploading dictionary media, the exact Lapis-EN preset
+  note size budget. On overflow, the popup can flag an omitted aggregate and
+  retain just the exact first configured dictionary for the standard Lapis-EN
+  format. Empty oversized entries preserve dictionary order. The repository
+  checks the target again. Before uploading dictionary media, the exact Lapis-EN preset
   can omit whole reference pages with a post-success notice. Custom fields never
   get truncated. The AnkiConnect queue retains complete rendered notes.
   Reader behavior, theme/E-ink, statistics goals and TTS preferences are global;

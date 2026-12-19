@@ -39,6 +39,12 @@ class AnkiFieldTemplatesTest {
         fun rejected(block: () -> Unit) {
             assertTrue(runCatching(block).exceptionOrNull() is AnkiNoteTooLargeException)
         }
+        val payload = AnkiMiningPayload.fromJson("""{"expression":"run","aggregateOmitted":true}""")
+        assertTrue(payload.aggregateOmitted)
+        val omitted = full + ("Glossary" to "") + ("MainDefinition" to "")
+        assertEquals(full - "Glossary" - "MainDefinition",
+            fitDirectEnglishNote(omitted, emptySet(), model, preset, aggregateOmitted = true))
+        rejected { fitDirectEnglishNote(omitted - "SelectionText", emptySet(), model, preset, aggregateOmitted = true) }
         rejected { fit(larger - "SelectionText") }
         rejected { fit(larger + ("SelectionText" to huge)) }
         rejected { fitDirectEnglishNote(large, emptySet(), model, preset + ("Glossary" to "custom")) }

@@ -93,7 +93,13 @@ internal data class AnkiUiState(
                     selectionFallbackNeedsAudio = audio.selectionFallback,
                     glossaryFallbackNeedsAudio = audio.glossaryFallback,
                     definitions = if (dictionaryLanguageId == "en") {
-                        (mappings.values + format.tags).definitionInputs(settings)
+                        val inputs = (mappings.values + format.tags).definitionInputs(settings)
+                        if (settings.backendKind == AnkiBackendKind.AnkiDroid && '{' !in format.tags &&
+                            noteType?.isStandardEnglishLapis(mappings) == true
+                        ) inputs.copy(
+                            directBudget = DirectNoteCharacterBudget,
+                            firstDictionary = termDictionaries?.firstOrNull { it.category != DictionaryCategory.Exclude }?.name,
+                        ) else inputs
                     } else null,
                 )
             }

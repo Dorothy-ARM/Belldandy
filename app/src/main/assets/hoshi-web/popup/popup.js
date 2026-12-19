@@ -1268,9 +1268,23 @@ function ankiGlossaries(idx, onlyDictionary = null, senseOnly = false, inputs = 
         }
         const cache = inputs ? { bodies: new Map(), styles: new Map(), formatted: new Map() } : null;
         const glossary = onlyDictionary || inputs?.aggregate === false ? '' : constructGlossaryHtml(idx, cache);
-        const singleGlossaries = inputs?.singles === false ? {} : constructSingleGlossaryHtml(idx, onlyDictionary, cache);
+        const budget = inputs?.directBudget;
+        const omit = budget > 0 && glossary.length > budget;
+        // Only narrow the list on an exact hit for the first configured dictionary.
+        // Otherwise Kotlin still resolves exclusions, missing entries and aliases.
+        const first = omit && inputs.firstDictionary;
+        const filter = first && window.lookupEntries[idx].glossaries.some(g => g.dictionary === first)
+            ? first : onlyDictionary;
+        const singleGlossaries = inputs?.singles === false ? {} : constructSingleGlossaryHtml(idx, filter, cache);
+        if (omit) {
+            // Empty values preserve dictionary precedence. Never promote dictionary #2
+            // if the repository's first choice is itself too large to transfer.
+            for (const name of Object.keys(singleGlossaries)) {
+                if (singleGlossaries[name].length > budget) singleGlossaries[name] = '';
+            }
+        }
         return {
-            glossary,
+            ...(omit ? { aggregateOmitted: true, glossary: '' } : { glossary }),
             glossaryFirst: Object.values(singleGlossaries)[0] || '',
             singleGlossaries: JSON.stringify(singleGlossaries),
             selectedSenseHtml: inputs?.sense === false ? '' : constructSelectedSenseHtml(idx, selectedSenses[idx], cache),

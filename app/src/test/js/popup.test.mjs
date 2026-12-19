@@ -365,6 +365,17 @@ test('English exports render each full body and scope each stylesheet once per r
     const singles = await mine(false, true, false);
     assert.equal(singles.glossary, '');
     assert.match(singles.singleGlossaries, /changed/);
+    window.dictionaryStyles.A = '.big { color: blue; }'.repeat(100);
+    const bounded = context.ankiGlossaries(0, null, false, { directBudget: 500 });
+    assert.equal(bounded.aggregateOmitted, true);
+    assert.equal(bounded.glossary, '');
+    assert.equal(bounded.glossaryFirst, '');
+    assert.equal(JSON.parse(bounded.singleGlossaries).A, '');
+    assert.match(JSON.parse(bounded.singleGlossaries).B, /blue/);
+    const first = firstDictionary => context.ankiGlossaries(0, null, false, { directBudget: 500, firstDictionary });
+    assert.deepEqual(JSON.parse(first('A').singleGlossaries), { A: '' });
+    assert.equal(first('missing').singleGlossaries, bounded.singleGlossaries);
+    assert.ok(context.ankiGlossaries(0).glossary.length > 500);
 });
 
 test('Anki aggregate glossary excludes categorized dictionaries while explicit glossaries retain them', () => {
