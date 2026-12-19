@@ -2336,3 +2336,21 @@ test('flat multi-entry sense uses its original index and never falls through to 
     assert.equal(context.constructSelectedSenseHtml(0, { ...selected, glossaryIndex: 0 }), '');
     assert.equal(context.constructSelectedSenseHtml(0, { ...selected, senseId: 'wrong' }), '');
 });
+
+test('sense-only duplicate previews skip unrelated dictionaries without media', () => {
+    const { context } = popupContext();
+    const item = { dictionary: 'Demo', glossaryIndex: 0, content: 'chosen', senses: [{ sessionSenseId: 'g0:p', nodePath: [] }] };
+    const other = { dictionary: 'Other', get content() { throw Error('unrelated glossary rendered'); } };
+    const entry = { expression: 'run', glossaries: [item, other] };
+    context.window.lookupEntries = [entry];
+    context.window.usesSelectedSense = true;
+    vm.runInContext("selectedSenses[0] = { dictName: 'Demo', glossaryIndex: 0, senseId: 'g0:p' }", context);
+    context.document.createElement = () => ({
+        children: [], hasAttribute: () => false, setAttribute() {},
+        appendChild(child) { this.children.push(child); },
+        get innerHTML() { return this.children.map(child => child.textContent).join(''); },
+    });
+    const preview = JSON.parse(context.duplicateValuesForEntry(entry, 0).selectionDetails);
+    assert.match(preview.selectedSenseHtml, /chosen/);
+    assert.equal(preview.glossary, undefined);
+});

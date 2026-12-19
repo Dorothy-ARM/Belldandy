@@ -3,6 +3,8 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 submodule_dir="${repo_root}/third_party/hoshidicts-kotlin-bridge/app/src/main/cpp/hoshidicts"
+# Regenerate inside hoshidicts with git -c diff.suppressBlankEmpty=true diff HEAD
+# so context-only blank lines do not add trailing spaces to the tracked patch.
 patch_file="${repo_root}/patches/hoshidicts-english.patch"
 
 if [[ ! -f "$patch_file" ]]; then

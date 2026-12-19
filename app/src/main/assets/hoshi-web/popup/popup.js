@@ -1249,9 +1249,15 @@ function constructSelectedSenseHtml(idx, selected) {
 }
 
 
-function ankiGlossaries(idx, onlyDictionary = null) {
+function ankiGlossaries(idx, onlyDictionary = null, senseOnly = false) {
     currentDictionaryMedia = new Map();
     try {
+        if (senseOnly) {
+            const selectedSenseHtml = constructSelectedSenseHtml(idx, selectedSenses[idx]);
+            // Images require the same filename order as mining, including media from earlier entries.
+            if (!currentDictionaryMedia.size) return { selectedSenseHtml };
+            currentDictionaryMedia.clear();
+        }
         const glossary = onlyDictionary ? '' : constructGlossaryHtml(idx);
         const singleGlossaries = constructSingleGlossaryHtml(idx, onlyDictionary);
         return {
@@ -2105,7 +2111,8 @@ function duplicateValuesForEntry(entry, entryIndex) {
     if (entry && window.lookupEntries?.[entryIndex] === entry) {
         const previewSense = window.usesSelectedSense && selectedSenses[entryIndex];
         if (needs('Glossaries') || previewSense) {
-            const { glossary, glossaryFirst, singleGlossaries, selectedSenseHtml } = ankiGlossaries(entryIndex);
+            const senseOnly = !needs('Glossaries') && !selectedDictionary;
+            const { glossary, glossaryFirst, singleGlossaries, selectedSenseHtml } = ankiGlossaries(entryIndex, null, senseOnly);
             if (previewSense) details.selectedSenseHtml = selectedSenseHtml;
             if (needs('Glossaries')) Object.assign(details, { glossary, glossaryFirst, singleGlossaries, selectedDictionary });
             else if (selectedDictionary) Object.assign(details, { singleGlossaries, selectedDictionary });

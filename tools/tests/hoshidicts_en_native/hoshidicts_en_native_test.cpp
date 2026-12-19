@@ -305,6 +305,13 @@ void test_phrasal_interposed_and_placeholders() {
   EXPECT(!has_deinflection(trailing_his, "on one's"), "trailing possessive must not turn into one's");
   EXPECT(!has_deinflection(trailing_his, "on one"), "trailing possessive must not turn into one");
 
+  EXPECT(has_deinflection(en.deinflect("gave him his due"), "give sb sb's due"), "double abbreviated slots");
+  EXPECT(has_deinflection(en.deinflect("gave him his due"), "give somebody one's due"), "double expanded slots");
+  EXPECT(has_deinflection(en.deinflect("give them it"), "give sb sth"), "person and thing slots");
+  EXPECT(!has_deinflection(en.deinflect("give them it"), "give someone sth"), "no mixed abbreviation styles");
+  EXPECT(en.deinflect("picking her her running").size() < 512, "no saturation with ambiguous pronouns");
+  EXPECT(en.deinflect("picking her her tries").size() < 512, "bound simultaneous head and tail inflections");
+
   // Bounded fanout on multi-pronoun input
   const auto multi = en.deinflect("told him his her them it myself");
   EXPECT(!multi.empty() && multi.size() <= 512, "fanout must stay strictly bounded");

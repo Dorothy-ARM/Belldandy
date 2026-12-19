@@ -3,9 +3,9 @@ index 172118f..ef3acfa 100644
 --- a/src/language/en/conditions.hpp
 +++ b/src/language/en/conditions.hpp
 @@ -4,14 +4,36 @@
- 
+
  namespace language::en {
- 
+
 +enum ConditionBits : uint32_t {
 +  V_BASE_BIT = 1u << 0,
 +  V_INFL_BIT = 1u << 1,
@@ -44,13 +44,13 @@ index 172118f..ef3acfa 100644
 +  ADJ = ADJ_SELF_BIT | ADJ_INFL | ADJ_BASE,
 +  ADV = ADV_BIT,
  };
- 
+
  }
 diff --git a/src/language/en/deinflector.cpp b/src/language/en/deinflector.cpp
-index 8134030..9ac68bf 100644
+index 8134030..b724e7c 100644
 --- a/src/language/en/deinflector.cpp
 +++ b/src/language/en/deinflector.cpp
-@@ -1,314 +1,847 @@
+@@ -1,314 +1,866 @@
  #include <algorithm>
 -#include <optional>
 +#include <cctype>
@@ -63,7 +63,7 @@ index 8134030..9ac68bf 100644
  #include <unordered_set>
  #include <utility>
  #include <vector>
- 
+
 -#include "../transform_engine.hpp"
  #include "conditions.hpp"
  #include "en.hpp"
@@ -71,9 +71,9 @@ index 8134030..9ac68bf 100644
 +
 +// English deinflection engine aligned with Fushi (GPLv3, https://github.com/hajisensai/Fushi)
 +// and Yomitan english-transforms rules, adapted to hoshidicts LanguageProcessor interfaces.
- 
+
  namespace {
- 
+
  using language::en::ADJ;
 +using language::en::ADJ_BASE;
 +using language::en::ADJ_INFL;
@@ -105,20 +105,33 @@ index 8134030..9ac68bf 100644
 +  YAdjBare,
 +  YAdjSilentE,
 +};
- 
--struct SuffixSpec {
++
 +struct SuffixRule {
-   std::string from;
-   std::string to;
-   uint32_t conditions_in;
-   uint32_t conditions_out;
++  std::string from;
++  std::string to;
++  uint32_t conditions_in;
++  uint32_t conditions_out;
 +  int group_id;
 +  bool is_whole_word = false;
 +  bool phrasal_verb = false;
 +  bool phrase_head = false;
 +  StemExcludeKind stem_exclude = StemExcludeKind::None;
++};
+
+-struct SuffixSpec {
++struct PrefixRule {
+   std::string from;
+   std::string to;
+   uint32_t conditions_in;
+   uint32_t conditions_out;
++  int group_id;
++};
++
++struct PlaceholderOption {
++  std::string_view text;
++  bool requires_following_word;
  };
- 
+
 -const std::vector<std::string> phrasal_verb_particles = {
 -    "aboard",   "about",     "above",     "across",  "ahead",    "alongside",  "apart",    "around",  "aside",
 -    "astray",   "away",      "back",      "before",  "behind",   "below",      "beneath",  "besides", "between",
@@ -140,19 +153,6 @@ index 8134030..9ac68bf 100644
 -  result.insert(phrasal_verb_particles.begin(), phrasal_verb_particles.end());
 -  result.insert(phrasal_verb_prepositions.begin(), phrasal_verb_prepositions.end());
 -  return result;
-+struct PrefixRule {
-+  std::string from;
-+  std::string to;
-+  uint32_t conditions_in;
-+  uint32_t conditions_out;
-+  int group_id;
-+};
-+
-+struct PlaceholderOption {
-+  std::string_view text;
-+  bool requires_following_word;
-+};
-+
 +struct PlaceholderGroupSpec {
 +  std::vector<std::string_view> forms;
 +  std::vector<std::string_view> placeholders;
@@ -164,7 +164,7 @@ index 8134030..9ac68bf 100644
 +bool is_onset_consonant(char c) {
 +  return c >= 'a' && c <= 'z' && !is_ascii_vowel(c) && c != 'y';
  }
- 
+
 -const std::unordered_set<std::string>& phrasal_verb_word_set() {
 -  static const auto result = make_word_set();
 -  return result;
@@ -187,7 +187,7 @@ index 8134030..9ac68bf 100644
 +  }
 +  return true;
  }
- 
+
 -std::vector<SuffixSpec> doubled_consonant_inflections(std::string_view consonants, std::string_view suffix,
 -                                                      uint32_t conditions_in, uint32_t conditions_out) {
 -  std::vector<SuffixSpec> result;
@@ -200,13 +200,13 @@ index 8134030..9ac68bf 100644
 +  const size_t n = stem.size();
 +  if (n < 2) {
 +    return false;
-   }
--  return result;
++  }
 +  if (char_in_set(stem[n - 1], single_set) && is_ascii_vowel(stem[n - 2])) {
 +    if (matches_onset_prefix(stem.substr(0, n - 2))) {
 +      return true;
 +    }
-+  }
+   }
+-  return result;
 +  if (n >= 3 && stem[n - 1] == stem[n - 2] && char_in_set(stem[n - 1], double_set) && is_ascii_vowel(stem[n - 3])) {
 +    if (matches_onset_prefix(stem.substr(0, n - 3))) {
 +      return true;
@@ -214,7 +214,7 @@ index 8134030..9ac68bf 100644
 +  }
 +  return false;
  }
- 
+
 -void append(std::vector<SuffixSpec>& target, std::vector<SuffixSpec> source) {
 -  target.insert(target.end(), std::make_move_iterator(source.begin()), std::make_move_iterator(source.end()));
 +bool stem_excluded_silent_e(std::string_view stem, std::string_view single_set) {
@@ -227,7 +227,7 @@ index 8134030..9ac68bf 100644
 +  }
 +  return false;
  }
- 
+
 -bool is_js_word_char(char c) {
 -  const auto ch = static_cast<unsigned char>(c);
 -  return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
@@ -240,7 +240,7 @@ index 8134030..9ac68bf 100644
 +  }
 +  return out;
  }
- 
+
 -bool is_js_word_boundary(std::string_view text, size_t offset) {
 -  const bool before = offset > 0 && is_js_word_char(text[offset - 1]);
 -  const bool after = offset < text.size() && is_js_word_char(text[offset]);
@@ -268,20 +268,20 @@ index 8134030..9ac68bf 100644
 +  }
 +  return true;
  }
- 
+
 -bool starts_with_at(std::string_view text, size_t offset, std::string_view prefix) {
 -  return offset + prefix.size() <= text.size() && text.substr(offset, prefix.size()) == prefix;
 +bool conditions_match(uint32_t current_conditions, uint32_t rule_conditions_in) {
 +  return current_conditions == 0 || (current_conditions & rule_conditions_in) != 0;
  }
- 
+
 -template <typename Words>
 -bool has_word_prefix(std::string_view text, size_t offset, const Words& words) {
 -  return std::ranges::any_of(words, [&](std::string_view word) { return starts_with_at(text, offset, word); });
 +bool starts_with(std::string_view text, std::string_view prefix) {
 +  return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
  }
- 
+
 -bool has_phrasal_word_boundary_at(std::string_view text, size_t offset) {
 -  if (!is_js_word_boundary(text, offset)) {
 +bool interposed_object_token_ok(std::string_view token) {
@@ -312,7 +312,7 @@ index 8134030..9ac68bf 100644
    }
    return false;
  }
- 
+
 -std::optional<std::string> phrasal_verb_suffix_inflection(const std::string& text, std::string_view inflected,
 -                                                          std::string_view deinflected) {
 -  for (size_t offset = 0; offset + inflected.size() < text.size(); ++offset) {
@@ -320,14 +320,6 @@ index 8134030..9ac68bf 100644
 -      break;
 -    }
 -    if (!starts_with_at(text, offset, inflected)) {
--      continue;
--    }
--
--    const size_t space_offset = offset + inflected.size();
--    if (space_offset >= text.size() || text[space_offset] != ' ') {
--      continue;
--    }
--    if (!has_word_prefix(text, space_offset + 1, phrasal_verb_word_set())) {
 -      continue;
 +bool traces_equal(const std::vector<TransformGroup>& a, const std::vector<TransformGroup>& b) {
 +  if (a.size() != b.size()) {
@@ -337,61 +329,41 @@ index 8134030..9ac68bf 100644
 +    if (a[i].name != b[i].name) {
 +      return false;
      }
--
++  }
++  return true;
++}
+
+-    const size_t space_offset = offset + inflected.size();
+-    if (space_offset >= text.size() || text[space_offset] != ' ') {
+-      continue;
+-    }
+-    if (!has_word_prefix(text, space_offset + 1, phrasal_verb_word_set())) {
+-      continue;
+-    }
++void add_deinflection_result(std::vector<DeinflectionResult>& results, const std::string& text, uint32_t conditions,
++                             const std::vector<TransformGroup>& trace) {
++  TraceCandidate candidate{
++      .deinflected = text, .preprocessor_steps = 0, .source = TraceSource::Algorithm, .trace = trace};
+
 -    std::string result;
 -    result.reserve(text.size() - inflected.size() + deinflected.size());
 -    result.append(text, 0, offset);
 -    result.append(deinflected);
 -    result.append(text, space_offset, std::string::npos);
 -    return result;
-   }
--
--  return std::nullopt;
-+  return true;
- }
- 
--std::optional<std::string> phrasal_verb_interposed_object(const std::string& text) {
--  size_t first_space = 0;
--  while (first_space < text.size() && is_js_word_char(text[first_space])) {
--    ++first_space;
--  }
--  if (first_space >= text.size() || text[first_space] != ' ' || first_space == 0) {
--    return std::nullopt;
--  }
-+void add_deinflection_result(std::vector<DeinflectionResult>& results, const std::string& text, uint32_t conditions,
-+                             const std::vector<TransformGroup>& trace) {
-+  TraceCandidate candidate{
-+      .deinflected = text, .preprocessor_steps = 0, .source = TraceSource::Algorithm, .trace = trace};
- 
--  for (size_t particle_space = first_space + 2; particle_space < text.size(); ++particle_space) {
--    if (text[particle_space] != ' ') {
--      continue;
--    }
--    if (!has_word_prefix(text, particle_space + 1, phrasal_verb_particles)) {
--      continue;
--    }
--    if (contains_phrasal_word_with_boundaries(text, first_space + 1, particle_space)) {
--      continue;
 +  auto it = std::ranges::find_if(results, [&](const DeinflectionResult& result) {
 +    return result.text == text && result.conditions == conditions;
 +  });
 +  if (it == results.end()) {
 +    if (results.size() >= kMaxResults) {
 +      return;
-     }
--
--    std::string result;
--    result.reserve(text.size() - (particle_space - first_space));
--    result.append(text, 0, first_space);
--    result.push_back(' ');
--    result.append(text, particle_space + 1, std::string::npos);
--    return result;
++    }
 +    DeinflectionResult result{.text = text, .conditions = conditions};
 +    result.trace_candidates.push_back(std::move(candidate));
 +    results.push_back(std::move(result));
 +    return;
    }
- 
+
 -  return std::nullopt;
 +  if (it->trace_candidates.size() >= kMaxTracesPerResult) {
 +    return;
@@ -403,51 +375,65 @@ index 8134030..9ac68bf 100644
 +    it->trace_candidates.push_back(std::move(candidate));
 +  }
  }
- 
- class EnglishDeinflector final {
-  public:
--  EnglishDeinflector() : engine_(TransformEngine::TraceOrder::Append) { init_transforms(); }
+
+-std::optional<std::string> phrasal_verb_interposed_object(const std::string& text) {
+-  size_t first_space = 0;
+-  while (first_space < text.size() && is_js_word_char(text[first_space])) {
+-    ++first_space;
+-  }
+-  if (first_space >= text.size() || text[first_space] != ' ' || first_space == 0) {
+-    return std::nullopt;
++class EnglishDeinflector final {
++ public:
 +  EnglishDeinflector() {
 +    init_phrasal_tables();
 +    init_placeholders();
 +    init_transforms();
-+  }
-+
+   }
+
+-  for (size_t particle_space = first_space + 2; particle_space < text.size(); ++particle_space) {
+-    if (text[particle_space] != ' ') {
+-      continue;
+-    }
+-    if (!has_word_prefix(text, particle_space + 1, phrasal_verb_particles)) {
+-      continue;
 +  std::vector<DeinflectionResult> deinflect(const std::string& text) const {
 +    struct WorkItem {
 +      std::string text;
 +      uint32_t conditions = 0;
 +      std::vector<TransformGroup> trace;
 +      int depth = 0;
-+      bool placeholder_applied = false;
++      uint8_t placeholder_count = 0;
 +    };
 +
 +    std::vector<DeinflectionResult> results;
 +    if (text.empty()) {
 +      add_deinflection_result(results, text, 0, {});
 +      return results;
-+    }
+     }
+-    if (contains_phrasal_word_with_boundaries(text, first_space + 1, particle_space)) {
+-      continue;
 +
 +    std::vector<WorkItem> queue;
 +    queue.reserve(32);
-+    queue.push_back({.text = text, .conditions = 0, .trace = {}, .depth = 0, .placeholder_applied = false});
++    queue.push_back({.text = text, .conditions = 0, .trace = {}, .depth = 0, .placeholder_count = 0});
 +
 +    std::unordered_set<std::string> visited_states;
 +    visited_states.reserve(64);
 +
-+    auto make_state_key = [](const std::string& t, uint32_t cond, bool placeholder_applied) {
++    auto make_state_key = [](const std::string& t, uint32_t cond, uint8_t placeholder_count) {
 +      std::string key;
 +      key.reserve(t.size() + 16);
 +      key.append(t);
 +      key.push_back('\x1f');
 +      key.append(std::to_string(cond));
-+      key.push_back(placeholder_applied ? '1' : '0');
++      key.push_back(static_cast<char>('0' + placeholder_count));
 +      return key;
 +    };
 +    visited_states.insert(make_state_key(text, 0, false));
 +
 +    auto enqueue = [&](std::string next_text, uint32_t next_conditions, const std::vector<TransformGroup>& base_trace,
-+                       int group_id, int next_depth, bool next_placeholder_applied) {
++                       int group_id, int next_depth, uint8_t next_placeholder_count) {
 +      if (next_text.empty() || next_depth > kMaxRecursionDepth) {
 +        return;
 +      }
@@ -458,17 +444,16 @@ index 8134030..9ac68bf 100644
 +      if (queue.size() >= kMaxWorkItems) {
 +        return;
 +      }
-+      auto key = make_state_key(next_text, next_conditions, next_placeholder_applied);
++      auto key = make_state_key(next_text, next_conditions, next_placeholder_count);
 +      if (visited_states.insert(std::move(key)).second) {
 +        queue.push_back({.text = std::move(next_text),
 +                         .conditions = next_conditions,
 +                         .trace = std::move(next_trace),
 +                         .depth = next_depth,
-+                         .placeholder_applied = next_placeholder_applied});
++                         .placeholder_count = next_placeholder_count});
 +      }
 +    };
- 
--  std::vector<DeinflectionResult> deinflect(const std::string& text) const { return engine_.deinflect(text); }
++
 +    add_deinflection_result(results, text, 0, {});
 +
 +    for (size_t qi = 0; qi < queue.size(); ++qi) {
@@ -477,7 +462,7 @@ index 8134030..9ac68bf 100644
 +      const uint32_t current_conditions = queue[qi].conditions;
 +      const std::vector<TransformGroup> current_trace = queue[qi].trace;
 +      const int current_depth = queue[qi].depth;
-+      const bool current_placeholder_applied = queue[qi].placeholder_applied;
++      const uint8_t current_placeholder_count = queue[qi].placeholder_count;
 +
 +      if (current_text.size() <= 1 || current_depth >= kMaxRecursionDepth) {
 +        continue;
@@ -492,7 +477,9 @@ index 8134030..9ac68bf 100644
 +        return sp == std::string_view::npos ? sv : sv.substr(sp + 1);
 +      }();
 +
-+      const size_t max_len = std::min(max_suffix_bytes_, current_text.size());
++      // A pair of dictionary placeholders already fixes the phrase structure. Still inflect the
++      // head (3a), but do not cross-product those head variants with speculative tail stems.
++      const size_t max_len = current_placeholder_count == 2 ? 0 : std::min(max_suffix_bytes_, current_text.size());
 +      for (size_t len = max_len; len > 0; --len) {
 +        const size_t split = current_text.size() - len;
 +        const std::string suffix = current_text.substr(split);
@@ -519,7 +506,7 @@ index 8134030..9ac68bf 100644
 +            continue;
 +          }
 +          enqueue(std::move(transformed), rule.conditions_out, current_trace, rule.group_id, next_depth,
-+                  current_placeholder_applied);
++                  current_placeholder_count);
 +        }
 +      }
 +
@@ -544,7 +531,7 @@ index 8134030..9ac68bf 100644
 +          continue;
 +        }
 +        enqueue(std::move(transformed), next_conditions, current_trace, rule.group_id, next_depth,
-+                current_placeholder_applied);
++                current_placeholder_count);
 +      }
 +
 +      // 3. Multi-word rules: head-word inflection (verb head + noun head), interposed object, placeholders.
@@ -601,7 +588,7 @@ index 8134030..9ac68bf 100644
 +          transformed.append(tail);
 +          const uint32_t out_cond = rule.phrasal_verb ? V_PHR_BASE : rule.conditions_out;
 +          enqueue(std::move(transformed), out_cond, current_trace, rule.group_id, next_depth,
-+                  current_placeholder_applied);
++                  current_placeholder_count);
 +        }
 +      }
 +
@@ -643,12 +630,12 @@ index 8134030..9ac68bf 100644
 +          transformed.push_back(' ');
 +          transformed.append(tail.substr(particle_start));
 +          enqueue(std::move(transformed), V_PHR_INFL, current_trace, interposed_group_id_, next_depth,
-+                  current_placeholder_applied);
++                  current_placeholder_count);
 +        }
 +      }
 +
 +      // 3c. Idiom pronoun-to-placeholder replacement ("cover his tracks" -> "cover one's tracks").
-+      if (!current_placeholder_applied && conditions_match(current_conditions, 0)) {
++      if (current_placeholder_count == 0 && conditions_match(current_conditions, 0)) {
 +        std::vector<std::string_view> tokens;
 +        for (size_t pos = 0; pos <= current_text.size();) {
 +          size_t end = current_text.find(' ', pos);
@@ -698,6 +685,10 @@ index 8134030..9ac68bf 100644
 +                if (k == pick.size()) {
 +                  break;
 +                }
++                const bool both = pick.size() == 2 && pick[0] && pick[1];
++                if (both && !compatible_placeholders(choices[0][pick[0] - 1], choices[1][pick[1] - 1])) {
++                  continue;
++                }
 +                std::vector<std::string_view> out_tokens = tokens;
 +                for (size_t j = 0; j < slots.size(); ++j) {
 +                  if (pick[j] != 0) {
@@ -712,7 +703,7 @@ index 8134030..9ac68bf 100644
 +                  transformed.append(out_tokens[j]);
 +                }
 +                enqueue(std::move(transformed), current_conditions, current_trace, placeholder_group_id_, next_depth,
-+                        true);
++                        both ? 2 : 1);
 +                if (queue.size() >= kMaxWorkItems) {
 +                  break;
 +                }
@@ -721,22 +712,29 @@ index 8134030..9ac68bf 100644
 +          }
 +        }
 +      }
-+    }
-+
+     }
+
+-    std::string result;
+-    result.reserve(text.size() - (particle_space - first_space));
+-    result.append(text, 0, first_space);
+-    result.push_back(' ');
+-    result.append(text, particle_space + 1, std::string::npos);
+-    return result;
 +    return results;
-+  }
- 
-  private:
-   int add_group(std::string name, std::string description) {
--    return engine_.add_group({.name = std::move(name), .description = std::move(description)});
+   }
+
+-  return std::nullopt;
+-}
++ private:
++  int add_group(std::string name, std::string description) {
 +    const int id = static_cast<int>(groups_.size());
 +    groups_.push_back({.name = std::move(name), .description = std::move(description)});
 +    return id;
-   }
- 
--  void add_suffix_rules(int group_id, const std::vector<SuffixSpec>& rules) {
--    for (const auto& rule : rules) {
--      engine_.add_suffix_rule(rule.from, rule.to, rule.conditions_in, rule.conditions_out, group_id);
++  }
+
+-class EnglishDeinflector final {
+- public:
+-  EnglishDeinflector() : engine_(TransformEngine::TraceOrder::Append) { init_transforms(); }
 +  void add_suffix_rule(std::string_view from, std::string_view to, uint32_t conditions_in, uint32_t conditions_out,
 +                       int group_id, bool phrasal_verb = false, bool phrase_head = false,
 +                       StemExcludeKind stem_exclude = StemExcludeKind::None) {
@@ -752,14 +750,15 @@ index 8134030..9ac68bf 100644
 +                                  .phrase_head = phrase_head,
 +                                  .stem_exclude = stem_exclude});
 +  }
-+
+
+-  std::vector<DeinflectionResult> deinflect(const std::string& text) const { return engine_.deinflect(text); }
 +  void add_whole_word_rule(std::string_view from, std::string_view to, uint32_t conditions_in, uint32_t conditions_out,
 +                           int group_id, bool phrasal_verb = false, bool phrase_head = false,
 +                           bool blocks_regular = false) {
 +    std::string key(from);
 +    if (blocks_regular) {
 +      irregular_block_masks_[key] |= conditions_in;
-     }
++    }
 +    max_suffix_bytes_ = std::max(max_suffix_bytes_, key.size());
 +    suffix_rules_[key].push_back({.from = key,
 +                                  .to = std::string(to),
@@ -771,7 +770,10 @@ index 8134030..9ac68bf 100644
 +                                  .phrase_head = phrase_head,
 +                                  .stem_exclude = StemExcludeKind::None});
 +  }
-+
+
+- private:
+-  int add_group(std::string name, std::string description) {
+-    return engine_.add_group({.name = std::move(name), .description = std::move(description)});
 +  void add_prefix_rule(std::string from, std::string to, uint32_t conditions_in, uint32_t conditions_out,
 +                       int group_id) {
 +    prefix_rules_.push_back({.from = std::move(from),
@@ -780,12 +782,10 @@ index 8134030..9ac68bf 100644
 +                             .conditions_out = conditions_out,
 +                             .group_id = group_id});
    }
- 
--  void add_phrasal_verb_rules(int group_id, const std::vector<SuffixSpec>& rules) {
+
+-  void add_suffix_rules(int group_id, const std::vector<SuffixSpec>& rules) {
 -    for (const auto& rule : rules) {
--      engine_.add_custom_rule([from = rule.from, to = rule.to](
--                                  const std::string& text) { return phrasal_verb_suffix_inflection(text, from, to); },
--                              V, V_PHR, group_id);
+-      engine_.add_suffix_rule(rule.from, rule.to, rule.conditions_in, rule.conditions_out, group_id);
 +  void add_doubled_consonant_rules(std::string_view consonants, std::string_view suffix, uint32_t conditions_in,
 +                                   uint32_t conditions_out, int group_id, bool phrasal_verb = false) {
 +    for (char c : consonants) {
@@ -793,7 +793,20 @@ index 8134030..9ac68bf 100644
 +                      phrasal_verb);
      }
    }
- 
+
+-  void add_phrasal_verb_rules(int group_id, const std::vector<SuffixSpec>& rules) {
+-    for (const auto& rule : rules) {
+-      engine_.add_custom_rule([from = rule.from, to = rule.to](
+-                                  const std::string& text) { return phrasal_verb_suffix_inflection(text, from, to); },
+-                              V, V_PHR, group_id);
++  bool blocked_by_irregular(std::string_view word, const SuffixRule& rule) const {
++    if (rule.is_whole_word || irregular_block_masks_.empty()) {
++      return false;
+     }
++    const auto it = irregular_block_masks_.find(ascii_lower(word));
++    return it != irregular_block_masks_.end() && (it->second & rule.conditions_in) != 0;
+   }
+
 -  void init_transforms() {
 -    const std::vector<SuffixSpec> plural_rules = {
 -        {.from = "s", .to = "", .conditions_in = NP, .conditions_out = NS},
@@ -803,44 +816,6 @@ index 8134030..9ac68bf 100644
 -        {.from = "ves", .to = "f", .conditions_in = NP, .conditions_out = NS},
 -    };
 -    add_suffix_rules(add_group("plural", "Plural form of a noun"), plural_rules);
-+  bool blocked_by_irregular(std::string_view word, const SuffixRule& rule) const {
-+    if (rule.is_whole_word || irregular_block_masks_.empty()) {
-+      return false;
-+    }
-+    const auto it = irregular_block_masks_.find(ascii_lower(word));
-+    return it != irregular_block_masks_.end() && (it->second & rule.conditions_in) != 0;
-+  }
- 
--    const std::vector<SuffixSpec> possessive_rules = {
--        {.from = "'s", .to = "", .conditions_in = N, .conditions_out = N},
--        {.from = "s'", .to = "s", .conditions_in = N, .conditions_out = N},
--    };
--    add_suffix_rules(add_group("possessive", "Possessive form of a noun"), possessive_rules);
--
--    std::vector<SuffixSpec> past_rules = {
--        {.from = "ed", .to = "", .conditions_in = V, .conditions_out = V},
--        {.from = "ed", .to = "e", .conditions_in = V, .conditions_out = V},
--        {.from = "ied", .to = "y", .conditions_in = V, .conditions_out = V},
--        {.from = "cked", .to = "c", .conditions_in = V, .conditions_out = V},
--        {.from = "laid", .to = "lay", .conditions_in = V, .conditions_out = V},
--        {.from = "paid", .to = "pay", .conditions_in = V, .conditions_out = V},
--        {.from = "said", .to = "say", .conditions_in = V, .conditions_out = V},
--    };
--    append(past_rules, doubled_consonant_inflections("bdgklmnprstz", "ed", V, V));
--    int id = add_group("past", "Simple past tense of a verb");
--    add_suffix_rules(id, past_rules);
--    add_phrasal_verb_rules(id, past_rules);
--
--    std::vector<SuffixSpec> ing_rules = {
--        {.from = "ing", .to = "", .conditions_in = V, .conditions_out = V},
--        {.from = "ing", .to = "e", .conditions_in = V, .conditions_out = V},
--        {.from = "ying", .to = "ie", .conditions_in = V, .conditions_out = V},
--        {.from = "cking", .to = "c", .conditions_in = V, .conditions_out = V},
--    };
--    append(ing_rules, doubled_consonant_inflections("bdgklmnprstz", "ing", V, V));
--    id = add_group("ing", "Present participle of a verb");
--    add_suffix_rules(id, ing_rules);
--    add_phrasal_verb_rules(id, ing_rules);
 +  void init_phrasal_tables() {
 +    static constexpr std::string_view kParticles[] = {
 +        "aboard",   "about",     "above",     "across",  "ahead",    "alongside",  "apart",    "around",  "aside",
@@ -885,11 +860,60 @@ index 8134030..9ac68bf 100644
 +      interposed_object_exclude_.emplace(w);
 +    }
 +  }
- 
+
+-    const std::vector<SuffixSpec> possessive_rules = {
+-        {.from = "'s", .to = "", .conditions_in = N, .conditions_out = N},
+-        {.from = "s'", .to = "s", .conditions_in = N, .conditions_out = N},
+-    };
+-    add_suffix_rules(add_group("possessive", "Possessive form of a noun"), possessive_rules);
+-
+-    std::vector<SuffixSpec> past_rules = {
+-        {.from = "ed", .to = "", .conditions_in = V, .conditions_out = V},
+-        {.from = "ed", .to = "e", .conditions_in = V, .conditions_out = V},
+-        {.from = "ied", .to = "y", .conditions_in = V, .conditions_out = V},
+-        {.from = "cked", .to = "c", .conditions_in = V, .conditions_out = V},
+-        {.from = "laid", .to = "lay", .conditions_in = V, .conditions_out = V},
+-        {.from = "paid", .to = "pay", .conditions_in = V, .conditions_out = V},
+-        {.from = "said", .to = "say", .conditions_in = V, .conditions_out = V},
+-    };
+-    append(past_rules, doubled_consonant_inflections("bdgklmnprstz", "ed", V, V));
+-    int id = add_group("past", "Simple past tense of a verb");
+-    add_suffix_rules(id, past_rules);
+-    add_phrasal_verb_rules(id, past_rules);
+-
+-    std::vector<SuffixSpec> ing_rules = {
+-        {.from = "ing", .to = "", .conditions_in = V, .conditions_out = V},
+-        {.from = "ing", .to = "e", .conditions_in = V, .conditions_out = V},
+-        {.from = "ying", .to = "ie", .conditions_in = V, .conditions_out = V},
+-        {.from = "cking", .to = "c", .conditions_in = V, .conditions_out = V},
+-    };
+-    append(ing_rules, doubled_consonant_inflections("bdgklmnprstz", "ing", V, V));
+-    id = add_group("ing", "Present participle of a verb");
+-    add_suffix_rules(id, ing_rules);
+-    add_phrasal_verb_rules(id, ing_rules);
++  // A dictionary normally uses one placeholder convention throughout a phrase.
++  // Preserve single substitutions and avoid multiplying incompatible spellings across slots.
++  static bool compatible_placeholders(std::string_view a, std::string_view b) {
++    auto abbreviated = [](std::string_view s) { return s == "sb" || s == "sth" || s == "sb's" || s == "sth's"; };
++    if (abbreviated(a) != abbreviated(b)) return false;
++    if (a.ends_with("'s") || a == "your") {
++      if (b.ends_with("'s") || b == "your") return a == b;
++    }
++    return !(a.starts_with("someone") && b.starts_with("somebody")) &&
++           !(a.starts_with("somebody") && b.starts_with("someone"));
++  }
+
 -    const std::vector<SuffixSpec> third_person_rules = {
 -        {.from = "s", .to = "", .conditions_in = V, .conditions_out = V},
 -        {.from = "es", .to = "", .conditions_in = V, .conditions_out = V},
 -        {.from = "ies", .to = "y", .conditions_in = V, .conditions_out = V},
+-    };
+-    id = add_group("3rd pers. sing. pres", "Third person singular present tense of a verb");
+-    add_suffix_rules(id, third_person_rules);
+-    add_phrasal_verb_rules(id, third_person_rules);
+
+-    id = add_group("interposed object", "Phrasal verb with interposed object");
+-    engine_.add_custom_rule(phrasal_verb_interposed_object, 0, V_PHR, id);
 +  void init_placeholders() {
 +    const std::vector<PlaceholderGroupSpec> specs = {
 +        {.forms = {"my", "your", "his", "her", "its", "our", "their"},
@@ -903,13 +927,7 @@ index 8134030..9ac68bf 100644
 +        {.forms = {"myself", "yourself", "himself", "herself", "itself", "ourselves", "yourselves", "themselves"},
 +         .placeholders = {"yourself", "oneself"},
 +         .requires_following_word = false},
-     };
--    id = add_group("3rd pers. sing. pres", "Third person singular present tense of a verb");
--    add_suffix_rules(id, third_person_rules);
--    add_phrasal_verb_rules(id, third_person_rules);
--
--    id = add_group("interposed object", "Phrasal verb with interposed object");
--    engine_.add_custom_rule(phrasal_verb_interposed_object, 0, V_PHR, id);
++    };
 +    for (const auto& group : specs) {
 +      for (std::string_view form : group.forms) {
 +        auto& list = placeholder_forms_[std::string(form)];
@@ -922,7 +940,7 @@ index 8134030..9ac68bf 100644
 +      }
 +    }
 +  }
- 
+
 -    add_suffix_rules(add_group("archaic", "Archaic form of a word"),
 -                     {{.from = "'d", .to = "ed", .conditions_in = V, .conditions_out = V}});
 +  void init_transforms() {
@@ -954,7 +972,7 @@ index 8134030..9ac68bf 100644
 +      add_whole_word_rule(std::string(rule.from), std::string(rule.to), rule.conditions_in, rule.conditions_out, id,
 +                          true);
 +    }
- 
+
 -    add_suffix_rules(add_group("adverb", "Adverb form of an adjective"),
 -                     {{.from = "ly", .to = "", .conditions_in = ADV, .conditions_out = ADJ},
 -                      {.from = "ily", .to = "y", .conditions_in = ADV, .conditions_out = ADJ},
@@ -970,7 +988,7 @@ index 8134030..9ac68bf 100644
 +      add_whole_word_rule(std::string(rule.from), std::string(rule.to), rule.conditions_in, rule.conditions_out, id,
 +                          true);
 +    }
- 
+
 -    std::vector<SuffixSpec> comparative_rules = {
 -        {.from = "er", .to = "", .conditions_in = ADJ, .conditions_out = ADJ},
 -        {.from = "er", .to = "e", .conditions_in = ADJ, .conditions_out = ADJ},
@@ -1007,7 +1025,7 @@ index 8134030..9ac68bf 100644
 +    for (const auto& rule : language::en::data::kComparativeDoubledExceptions) {
 +      add_whole_word_rule(std::string(rule.from), std::string(rule.to), rule.conditions_in, rule.conditions_out, id);
 +    }
- 
+
 -    std::vector<SuffixSpec> superlative_rules = {
 -        {.from = "est", .to = "", .conditions_in = ADJ, .conditions_out = ADJ},
 -        {.from = "est", .to = "e", .conditions_in = ADJ, .conditions_out = ADJ},
@@ -1024,13 +1042,13 @@ index 8134030..9ac68bf 100644
 +    for (const auto& rule : language::en::data::kSuperlativeDoubledExceptions) {
 +      add_whole_word_rule(std::string(rule.from), std::string(rule.to), rule.conditions_in, rule.conditions_out, id);
 +    }
- 
+
 -    add_suffix_rules(add_group("dropped g", "Dropped g in -ing form of a verb"),
 -                     {{.from = "in'", .to = "ing", .conditions_in = V, .conditions_out = V}});
 +    // dropped g
 +    id = add_group("dropped g", "Dropped g in -ing form of a verb");
 +    add_suffix_rule("in'", "ing", V, V, id);
- 
+
 -    std::vector<SuffixSpec> y_rules = {
 -        {.from = "y", .to = "", .conditions_in = ADJ, .conditions_out = N | V},
 -        {.from = "y", .to = "e", .conditions_in = ADJ, .conditions_out = N | V},
@@ -1042,20 +1060,20 @@ index 8134030..9ac68bf 100644
 +    add_suffix_rule("y", "", ADJ, N | V, id, false, false, StemExcludeKind::YAdjBare);
 +    add_suffix_rule("y", "e", ADJ, N | V, id, false, false, StemExcludeKind::YAdjSilentE);
 +    add_doubled_consonant_rules("glmnprst", "y", ADJ, N | V, id);
- 
+
 +    // prefixes
      id = add_group("un-", "Negative form of an adjective, adverb, or verb");
 -    engine_.add_prefix_rule("un", "", ADJ | ADV | V, ADJ | ADV | V, id);
 +    add_prefix_rule("un", "", ADJ | ADV | V, ADJ | ADV | V, id);
- 
+
      id = add_group("going-to future", "Going-to future tense of a verb");
 -    engine_.add_prefix_rule("going to ", "", V, V, id);
 +    add_prefix_rule("going to ", "", V, V, id);
- 
+
      id = add_group("will future", "Will-future tense of a verb");
 -    engine_.add_prefix_rule("will ", "", V, V, id);
 +    add_prefix_rule("will ", "", V, V, id);
- 
+
      id = add_group("imperative negative", "Negative imperative form of a verb");
 -    engine_.add_prefix_rule("don't ", "", V, V, id);
 -    engine_.add_prefix_rule("do not ", "", V, V, id);
@@ -1092,7 +1110,7 @@ index 8134030..9ac68bf 100644
 +      }
 +    }
    }
- 
+
 -  TransformEngine engine_;
 +  std::vector<TransformGroup> groups_;
 +  std::unordered_map<std::string, std::vector<SuffixRule>> suffix_rules_;
@@ -1107,16 +1125,16 @@ index 8134030..9ac68bf 100644
 +  int interposed_group_id_ = -1;
 +  int placeholder_group_id_ = -1;
  };
- 
+
 -}
 +}  // namespace
- 
+
  namespace language::en {
- 
-@@ -317,4 +850,4 @@ std::vector<DeinflectionResult> deinflect(const std::string& text) {
+
+@@ -317,4 +869,4 @@ std::vector<DeinflectionResult> deinflect(const std::string& text) {
    return deinflector.deinflect(text);
  }
- 
+
 -}
 +}  // namespace language::en
 diff --git a/src/language/en/irregular_data.hpp b/src/language/en/irregular_data.hpp
@@ -1655,7 +1673,7 @@ index a768161..b68bb8a 100644
 @@ -54,8 +54,58 @@ std::string capitalize_first(std::string_view text) {
    return result;
  }
- 
+
 +bool is_space_codepoint(utf8proc_int32_t codepoint) {
 +  return codepoint == ' ' || (codepoint >= 0x09 && codepoint <= 0x0D) || codepoint == 0x00A0 || codepoint == 0x1680 ||
 +         (codepoint >= 0x2000 && codepoint <= 0x200A) || codepoint == 0x2028 || codepoint == 0x2029 ||
@@ -1714,7 +1732,7 @@ index a768161..b68bb8a 100644
 @@ -70,6 +120,20 @@ std::vector<TextVariant> preprocess(const std::string& text) {
    return language::internal::process_text_variants(text, preprocessors());
  }
- 
+
 -std::vector<TextVariant> postprocess(const std::string& text) { return {{.text = text, .steps = 0}}; }
 +std::vector<TextVariant> postprocess(const std::string& text) {
 +  if (text.find('\'') == std::string::npos) {
@@ -1731,7 +1749,7 @@ index a768161..b68bb8a 100644
 +  }
 +  return {{.text = text, .steps = 0}, {.text = std::move(typographic), .steps = 1}};
 +}
- 
+
  }
 diff --git a/src/language/en/processor.cpp b/src/language/en/processor.cpp
 index 9dbf8f9..89a0d0a 100644
@@ -1741,11 +1759,11 @@ index 9dbf8f9..89a0d0a 100644
 +#include <utf8.h>
 +
  #include <string_view>
- 
+
  #include "en.hpp"
- 
+
  namespace {
- 
+
 +// Space-delimited alphabetic scripts aligned with Fushi word_scan.cpp so English
 +// phrase lookup never truncates mid-word (e.g. "took office" must not cut "took off").
 +bool is_space_delimited_letter(char32_t c) {
@@ -1779,9 +1797,9 @@ index 9dbf8f9..89a0d0a 100644
  class EnglishLanguageProcessor final : public LanguageProcessor {
   public:
    std::string_view id() const override { return "en"; }
- 
+
    std::vector<TextVariant> preprocess(const std::string& text) const override { return language::en::preprocess(text); }
- 
+
 +  std::vector<TextVariant> preprocess_for_lookup(const std::string& text, char32_t next_char) const override {
 +    if (text.empty()) {
 +      return {};
@@ -1810,7 +1828,7 @@ index f612578..ca7181d 100644
 @@ -290,19 +290,66 @@ std::vector<TraceCandidate> make_lookup_trace_candidates(const DeinflectionResul
    return candidates;
  }
- 
+
 +bool is_inflection_label(std::string_view label) {
 +  static constexpr std::string_view kInflectionTags[] = {
 +      "past",       "participle",      "plural",      "present",       "singular",
@@ -1864,7 +1882,7 @@ index f612578..ca7181d 100644
 +  const bool redirect_is_inflection =
 +      block_inflection_redirects_after_deinflect &&
 +      std::ranges::any_of(redirect.inflection_rules, is_inflection_label);
- 
+
    for (const auto& source_candidate : source_candidates) {
      if (results.size() >= kMaxDictionaryRedirectBranches || generated_candidates >= kMaxDictionaryRedirectCandidates) {
        return;
@@ -1883,7 +1901,7 @@ index f612578..ca7181d 100644
 +                                                                   size_t& generated_candidates,
 +                                                                   bool block_inflection_redirects_after_deinflect) {
    std::vector<DictionaryRedirectResult> results;
- 
+
    for (const auto& term : terms) {
 @@ -337,7 +385,8 @@ std::vector<DictionaryRedirectResult> get_dictionary_deinflections(const std::ve
          continue;
@@ -1906,7 +1924,7 @@ index f612578..ca7181d 100644
 +                                           generated_dictionary_deinflections, block_inflection_redirects);
            std::ranges::reverse(dictionary_deinflections);
            add_lookup_terms(search_str, trace_candidates, std::move(terms));
- 
+
 @@ -491,7 +541,7 @@ std::vector<LookupResult> Lookup::lookup(const std::string& lookup_string, int m
              filter_by_pos(redirected_terms, dictionary_redirect.deinflection);
              auto nested_redirects = get_dictionary_deinflections(
