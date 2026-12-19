@@ -25,6 +25,7 @@ let activeAudioCandidateMenu = null;
 let lastSelection = '';
 let currentDictionaryMedia = null;
 let selectedDictionaries = {};
+let selectedSenses = {};
 let dictionaryMediaObserver = null;
 let renderGeneration = 0;
 const pendingGlossaryIndexes = new WeakMap();
@@ -1178,6 +1179,76 @@ function getFrequencyHarmonicRank(frequencies) {
     return String(Math.floor(values.length / sumOfReciprocals));
 }
 
+function parseGlossaryContent(content) {
+    try { return JSON.parse(content); } catch { return content; }
+}
+
+function senseNode(root, path) {
+    let node = root;
+    for (const index of path) {
+        node = index === -1 ? node?.content : Array.isArray(node) ? node[index] : undefined;
+        if (node == null) break;
+    }
+    return node;
+}
+
+function attachSenseButton(container, sense, context) {
+    const { entryIdx, item } = context;
+    const senseId = sense.sessionSenseId;
+    container.dataset.senseId = senseId;
+    const button = el('button', { type: 'button', className: 'sense-select-btn', textContent: String(sense.displayIndex) });
+    button.dataset.entryIndex = String(entryIdx);
+    button.dataset.senseId = senseId;
+    button.setAttribute('aria-pressed', 'false');
+    button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const previous = selectedSenses[entryIdx];
+        previous?.container.classList.toggle('sense-selected', false);
+        previous?.button.setAttribute('aria-pressed', 'false');
+        if (previous?.senseId === senseId) {
+            delete selectedSenses[entryIdx];
+        } else {
+            window.hoshiSelection?.clearSelection?.();
+            window.getSelection?.()?.removeAllRanges?.();
+            selectedSenses[entryIdx] = {
+                dictName: item.dictionary, glossaryIndex: item.glossaryIndex, definitionTags: item.definitionTags,
+                senseId, nodePath: sense.nodePath, container, button,
+            };
+            container.classList.add('sense-selected');
+            button.setAttribute('aria-pressed', 'true');
+        }
+        if (window.usesSelectedSense) {
+            const buttons = container.closest('.glossary-group')?.parentElement?.querySelector('.header-buttons');
+            if (buttons) refreshAnkiDuplicateStates(entryIdx, buttons);
+        }
+    });
+    container.appendChild(button);
+}
+
+function constructSelectedSenseHtml(idx, selected) {
+    if (!selected) return '';
+    const item = window.lookupEntries?.[idx]?.glossaries?.[selected.glossaryIndex];
+    if (item?.dictionary !== selected.dictName) return '';
+    const sense = item.senses?.find(s => s.sessionSenseId === selected.senseId);
+    if (!sense) return '';
+    const subtree = senseNode(parseGlossaryContent(item.content), sense.nodePath);
+    if (subtree == null) return '';
+    const temp = document.createElement('div');
+    renderStructuredContent(temp, subtree, null, item.dictionary, true);
+    const tags = parseTags(item.definitionTags).filter(tag => !NUMERIC_TAG.test(tag));
+    const name = escapeHtml(item.dictionary);
+    const label = escapeHtml([...tags, item.dictionary].join(', '));
+    const body = applyTableStyles(temp.innerHTML);
+    const content = subtree.tag === 'li' ? `<ol>${body}</ol>` : body;
+    const css = constructDictCss(window.dictionaryStyles?.[item.dictionary], item.dictionary);
+    return `<div style="text-align: left;" class="yomitan-glossary" data-hoshi-single-sense="true"><ol>` +
+        `<li data-dictionary="${name}"><i>(${label})</i> <span>${content}</span></li></ol>` +
+        (css ? `<style>${css}</style>` : '') +
+        (window.compactGlossariesAnki ? `<style>${COMPACT_GLOSSARIES_ANKI}</style>` : '') + '</div>';
+}
+
+
 function ankiGlossaries(idx, onlyDictionary = null) {
     currentDictionaryMedia = new Map();
     try {
@@ -1187,6 +1258,7 @@ function ankiGlossaries(idx, onlyDictionary = null) {
             glossary,
             glossaryFirst: Object.values(singleGlossaries)[0] || '',
             singleGlossaries: JSON.stringify(singleGlossaries),
+            selectedSenseHtml: constructSelectedSenseHtml(idx, selectedSenses[idx]),
             dictionaryMedia: JSON.stringify([...currentDictionaryMedia.values()]),
         };
     } finally {
@@ -1237,7 +1309,7 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
     return await webkit.messageHandlers.mineEntry.postMessage({ formatId, payload });
 }
 
-function renderStructuredContent(parent, node, language = null, dictName = null, exporting = false) {
+function renderStructuredContent(parent, node, language = null, dictName = null, exporting = false, senses = null) {
     if (typeof node === 'string') {
         node.split(/\r?\n/).forEach((line, i) => {
             if (i > 0) {
@@ -1280,14 +1352,14 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
             ul.classList.add('glossary-list');
             node.forEach(child => {
                 const li = document.createElement('li');
-                renderStructuredContent(li, child, language, dictName, exporting);
+                renderStructuredContent(li, child, language, dictName, exporting, senses);
                 ul.appendChild(li);
             });
             parent.appendChild(ul);
             return;
         }
 
-        node.forEach(child => renderStructuredContent(parent, child, language, dictName, exporting));
+        node.forEach(child => renderStructuredContent(parent, child, language, dictName, exporting, senses));
         return;
     }
 
@@ -1299,7 +1371,7 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
         const container = document.createElement('span');
         container.classList.add('structured-content');
         parent.appendChild(container);
-        renderStructuredContent(container, node.content, language, dictName, exporting);
+        renderStructuredContent(container, node.content, language, dictName, exporting, senses);
         return;
     }
 
@@ -1350,8 +1422,10 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
         setStructuredContentElementStyle(element, node.style);
     }
 
+    const sense = senses?.nodes.get(node);
+    if (sense) attachSenseButton(element, sense, senses);
     if (node.content) {
-        renderStructuredContent(element, node.content, nextLanguage, dictName, exporting);
+        renderStructuredContent(element, node.content, nextLanguage, dictName, exporting, senses);
     }
 
     if (node.colSpan) {
@@ -2024,13 +2098,17 @@ function duplicateValuesForEntry(entry, entryIndex) {
     // The two independent selections may require different inputs for the same first field.
     const selectedDictionary = window.usesSelectedGlossary ? selectedDictionaries[entryIndex]?.name || '' : '';
     if (window.usesSelectedGlossary) values['{selected-glossary}'] = '';
+    if (window.usesSelectedSense) values['{selected-sense}'] = '';
     const needs = input => (!selection && window.selectionPreview === input) ||
         (!selectedDictionary && window.glossaryPreview === input);
     const details = {};
     if (entry && window.lookupEntries?.[entryIndex] === entry) {
-        if (needs('Glossaries')) {
-            const { glossary, glossaryFirst, singleGlossaries } = ankiGlossaries(entryIndex);
-            Object.assign(details, { glossary, glossaryFirst, singleGlossaries, selectedDictionary });
+        const previewSense = window.usesSelectedSense && selectedSenses[entryIndex];
+        if (needs('Glossaries') || previewSense) {
+            const { glossary, glossaryFirst, singleGlossaries, selectedSenseHtml } = ankiGlossaries(entryIndex);
+            if (previewSense) details.selectedSenseHtml = selectedSenseHtml;
+            if (needs('Glossaries')) Object.assign(details, { glossary, glossaryFirst, singleGlossaries, selectedDictionary });
+            else if (selectedDictionary) Object.assign(details, { singleGlossaries, selectedDictionary });
         } else if (selectedDictionary) {
             details.selectedDictionary = selectedDictionary;
             details.singleGlossaries = ankiGlossaries(entryIndex, selectedDictionary).singleGlossaries;
@@ -2296,12 +2374,20 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
     window.hoshiPopupPrewarmFonts?.();
 
     const termTags = [...new Set(parseTags(contents[0]?.termTags))];
-    const renderContent = (parent, content) => {
-        try {
-            renderStructuredContent(parent, JSON.parse(content), null, dictName);
-        } catch {
-            renderStructuredContent(parent, content, null, dictName);
+    const renderContent = (parent, item) => {
+        const root = parseGlossaryContent(item.content);
+        // Resolve only the supplied paths, without allocating a path per rendered node.
+        const context = item.senses?.length ? { nodes: new Map(), item, entryIdx } : null;
+        if (context) {
+            for (const sense of item.senses) {
+                if (!sense.nodePath.length) attachSenseButton(parent, sense, context);
+                else {
+                    const node = senseNode(root, sense.nodePath);
+                    if (node && typeof node === 'object') context.nodes.set(node, sense);
+                }
+            }
         }
+        renderStructuredContent(parent, root, null, dictName, false, context);
     };
 
     const termTagsRow = createGlossaryTags(termTags);
@@ -2323,7 +2409,7 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
                 li.appendChild(tags);
             }
             const content = el('div', { className: 'glossary-content' });
-            renderContent(content, item.content);
+            renderContent(content, item);
             li.appendChild(content);
             ol.appendChild(li);
             prevTags = currentTags;
@@ -2337,7 +2423,7 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
                 wrapper.appendChild(tags);
             }
             const content = el('div', { className: 'glossary-content' });
-            renderContent(content, item.content);
+            renderContent(content, item);
             wrapper.appendChild(content);
             dictWrapper.appendChild(wrapper);
         });
@@ -2371,6 +2457,7 @@ window.resetPopupResults = function() {
     window.entryCount = 0;
     resetAudioCandidateState();
     selectedDictionaries = {};
+    selectedSenses = {};
     resetDictionaryMediaObserver();
     document.getElementById('entries-container')?.replaceChildren();
     popupGeometry.setScrollTop(0);
@@ -2433,6 +2520,7 @@ function redirect(count, scrollTop = 0, query = null, firstEntry = null, resultK
     window.entryCount = count;
     resetAudioCandidateState();
     selectedDictionaries = {};
+    selectedSenses = {};
     document.getElementById('entries-container').innerHTML = '';
     window.renderPopup();
     requestAnimationFrame(() => {
@@ -2496,6 +2584,7 @@ function redirectKanji(data) {
     window.entryCount = 0;
     resetAudioCandidateState();
     selectedDictionaries = {};
+    selectedSenses = {};
     const container = document.getElementById('entries-container');
     container.replaceChildren(buildKanjiEntry(data));
     applyHoshiPopupThemeOverrides(container);
@@ -2561,6 +2650,7 @@ window.replacePopupResults = function(count, initialEntries, sourceText = null, 
     window.entryCount = count;
     resetAudioCandidateState();
     selectedDictionaries = {};
+    selectedSenses = {};
     resetDictionaryMediaObserver();
     const container = document.getElementById('entries-container');
     if (container) {
@@ -2578,6 +2668,8 @@ function snapshot() {
     const container = document.getElementById('entries-container');
     return {
         nodes: [...container.childNodes],
+        selectedDictionaries,
+        selectedSenses,
         scrollTop: popupGeometry.scrollTop(),
         lookupEntries: window.lookupEntries?.slice(),
         entryCount: window.entryCount,
@@ -2621,7 +2713,8 @@ function restore(snapshot) {
     window.lookupEntries = snapshot.lookupEntries;
     window.entryCount = snapshot.entryCount;
     resetAudioCandidateState();
-    selectedDictionaries = {};
+    selectedDictionaries = snapshot.selectedDictionaries ?? {};
+    selectedSenses = snapshot.selectedSenses ?? {};
     applyHoshiPopupThemeOverrides(container);
     requestAnimationFrame(() => {
         popupGeometry.setScrollTop(snapshot.scrollTop);
@@ -2846,13 +2939,9 @@ window.renderPopup = function(waitForHostReveal = false) {
                 }
             }
 
-            const grouped = {};
+            const grouped = Object.create(null);
             entry.glossaries.forEach(g => {
-                (grouped[g.dictionary] ??= []).push({
-                    content: g.content,
-                    definitionTags: g.definitionTags,
-                    termTags: g.termTags
-                });
+                (grouped[g.dictionary] ??= []).push(g);
             });
 
             const dictNames = Object.keys(grouped);

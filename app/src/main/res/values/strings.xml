@@ -1446,4 +1446,8 @@
     </plurals>
     <string name="statistics_goal_words_link_format">/ %1$s word goal</string>
     <string name="statistics_goal_words_per_day">words per day</string>
+    <string name="anki_handle_sense">Selected sense</string>
+    <string name="anki_handle_sense_hint">Tap a numbered button in an English definition to select one sense. Leave it unselected for an empty field.</string>
+    <string name="anki_handle_selection_sense">Selected text or sense</string>
+    <string name="anki_handle_selection_sense_hint">Use text selected in the popup, then the numbered sense. Leave blank if neither is selected.</string>
 </resources>

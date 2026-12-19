@@ -6,6 +6,9 @@ import de.manhhao.hoshi.LookupResult
 import de.manhhao.hoshi.KanjiResult
 import de.manhhao.hoshi.TraceCandidate
 import de.manhhao.hoshi.TraceSource
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToJsonElement
+import moe.antimony.hoshi.dictionary.DictionarySenseExtractor
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -229,6 +232,7 @@ internal object LookupPopupHtml {
                     window.audioPlaybackMode = "${audioSettings.playbackMode.rawValue}";
                     window.selectionPreview = "${ankiSettings.selectionPreview}";
                     window.glossaryPreview = "${ankiSettings.glossaryPreview}";
+                    window.usesSelectedSense = ${ankiSettings.usesSelectedSense};
                     window.usesSelectedGlossary = ${ankiSettings.usesSelectedGlossary};
                     window.allowDupes = ${ankiSettings.allowDupes};
                     window.preventAccidentalDuplicates = ${ankiSettings.preventAccidentalDuplicates};
@@ -392,7 +396,8 @@ internal object LookupPopupHtml {
         """.trimIndent()
     }
 
-    internal fun entryJsonString(result: LookupResult): String = result.toEntryJson().toString()
+    internal fun entryJsonString(result: LookupResult, language: String = "ja"): String =
+        result.toEntryJson(language == ContentLanguageProfile.EnglishLanguageId).toString()
 
     internal fun kanjiJsonString(result: KanjiResult): String =
         buildJsonObject {
@@ -490,7 +495,7 @@ internal object LookupPopupHtml {
         })();
     """.trimIndent()
 
-    private fun LookupResult.toEntryJson(): JsonObject = buildJsonObject {
+    private fun LookupResult.toEntryJson(english: Boolean): JsonObject = buildJsonObject {
         put("expression", term.expression)
         put("reading", term.reading)
         put("matched", matched)
@@ -511,10 +516,25 @@ internal object LookupPopupHtml {
             }
         }
         putJsonArray("glossaries") {
-            term.glossaries.forEach { glossary ->
+            val totals = if (english) term.glossaries.groupingBy { it.dictName }.eachCount() else emptyMap()
+            val nextIndex = if (english) mutableMapOf<String, Int>() else null
+            term.glossaries.forEachIndexed { index, glossary ->
                 add(
                     buildJsonObject {
                         put("dictionary", glossary.dictName)
+                        if (nextIndex != null) {
+                            val name = glossary.dictName
+                            val first = nextIndex[name] ?: 1
+                            val senses = DictionarySenseExtractor.extract(
+                                name, term.expression, index, glossary.glossary,
+                                totals.getValue(name) > 1, first, glossary.definitionTags,
+                            )
+                            put("glossaryIndex", index)
+                            if (senses.isNotEmpty()) {
+                                put("senses", Json.encodeToJsonElement(senses))
+                                nextIndex[name] = first + senses.size
+                            }
+                        }
                         put("content", glossary.glossary)
                         put("definitionTags", glossary.definitionTags)
                         put("termTags", glossary.termTags)

@@ -177,7 +177,11 @@ Names without an extension are searchable types, not necessarily filenames.
   of manually entered templates. Lookup actions require the requested format
   ID. Missing formats cannot submit notes. Selected glossary and popup text
   fallbacks are independent profile settings. Each resolves one token and
-  cannot refer to either selection.
+  cannot refer to another selection. Fetch resolves each existing deck and note type
+  independently by ID then name. Only a missing note type gets new default mappings.
+  The effective profile language travels with the in-memory Anki snapshot, never the settings file.
+  English Lapis and Lapis-EN defaults leave furigana and pitch empty and use IPA and
+  raw popup text or the selected sense.
   Reader behavior, theme/E-ink, statistics goals and TTS preferences are global;
   TTS voice routes are partitioned by content language and source, shared by profiles of the same language.
   `ReaderSettingsRepository` combines profile appearance with global behavior
@@ -1210,6 +1214,11 @@ and copying an asset snapshot creates independent template caches.
 - Reader, Dictionary search and Process Text use `AnkiViewModel.popupUiState`
   to share the active profile's ordered term dictionary categories for exclusions
   and duplicate previews. Anki settings use `uiState` without starting this scan.
+  English entry serialization calls `DictionarySenseExtractor` on original glossary JSON.
+  A path step is an array index or -1 for object content. An empty path denotes the entire entry.
+  Popup history keeps numbered selections with their DOM nodes. Exports resolve paths again
+  in the same dictionary media session as full definitions. Selection-or-sense uses raw nonblank
+  text before the manually selected sense, independent of both fallback settings.
   `popup.js` derives escaped HTML ruby and bracketed readings from the same
   segments. Duplicate checks and Show Notes share the first-field preview and
   mining context. First-field previews and card creation resolve both selected

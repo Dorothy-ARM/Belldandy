@@ -42,7 +42,7 @@ internal data class LookupPopupItem(
 ) {
     fun entryJson(index: Int): String? {
         if (index == 0 && redirectFirstEntryJson != null) return redirectFirstEntryJson
-        return state.results.getOrNull(index)?.let(LookupPopupHtml::entryJsonString)
+        return state.results.getOrNull(index)?.let { LookupPopupHtml.entryJsonString(it, state.contentLanguageProfile.dictionaryLanguageId) }
     }
 }
 

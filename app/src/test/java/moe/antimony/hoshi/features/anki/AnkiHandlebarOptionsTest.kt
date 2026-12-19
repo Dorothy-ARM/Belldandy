@@ -13,7 +13,7 @@ class AnkiHandlebarOptionsTest {
     @Test
     fun allOptionsAreAvailableOncePerCategoryAndDictionary() {
         val all = choices.matching(HandlebarGroup.All, "", GlossaryStyle.Full)
-        assertEquals(30, all.size)
+        assertEquals(32, all.size)
         assertEquals(all.size, all.distinctBy { it.token }.size)
         val terms = all.filter { it.group == HandlebarGroup.Term }
         val context = all.filter { it.group == HandlebarGroup.Context }
@@ -21,13 +21,13 @@ class AnkiHandlebarOptionsTest {
         assertEquals(9, context.size)
         assertTrue(terms.any { it.token == "{pitch-accent-graphs-first}" })
         assertTrue(context.map { it.token }.containsAll(listOf("{cloze-prefix}", "{cloze-body}", "{cloze-suffix}")))
-        assertEquals(28, AnkiHandlebarOptions.choices(emptyList(), Int::toString).size)
+        assertEquals(30, AnkiHandlebarOptions.choices(emptyList(), Int::toString).size)
     }
 
     @Test
-    fun formatOnlyChangesTheSevenDefinitionsAndNamedDictionaries() {
+    fun formatOnlyChangesDefinitionsAndNamedDictionaries() {
         val definitions = listOf(
-            "glossary", "glossary-first", "selected-glossary",
+            "glossary", "glossary-first", "selected-glossary", "selected-sense", "selection-or-sense",
             "monolingual-definition", "bilingual-definition",
             "monolingual-definition-fallback", "bilingual-definition-fallback",
         )
@@ -60,7 +60,7 @@ class AnkiHandlebarOptionsTest {
     @Test
     fun explicitSuffixSearchFindsTheMatchingStyleWithoutDuplicateRows() {
         val brief = choices.matching(HandlebarGroup.All, "BRIEF", GlossaryStyle.Full)
-        assertEquals(9, brief.size)
+        assertEquals(11, brief.size)
         assertTrue(brief.all { it.token.endsWith("-brief}") })
         val exact = "{monolingual-definition-fallback-no-dictionary}"
         assertEquals(exact, choices.matching(HandlebarGroup.All, exact, GlossaryStyle.Brief).single().token)

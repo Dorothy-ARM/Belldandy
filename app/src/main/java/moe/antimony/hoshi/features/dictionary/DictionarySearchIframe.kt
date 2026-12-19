@@ -17,7 +17,8 @@ internal class DictionarySearchRootContent(
     val results: List<LookupResult>,
     val sourceText: String?,
     val sentenceOffset: Int? = null,
-    private val serializeEntry: (LookupResult) -> String = LookupPopupHtml::entryJsonString,
+    dictionaryLanguageId: String = "ja",
+    private val serializeEntry: (LookupResult) -> String = { LookupPopupHtml.entryJsonString(it, dictionaryLanguageId) },
 ) {
     val contentKey: String = nextLookupPopupResultKey()
     private val serializedEntries = arrayOfNulls<String>(results.size)

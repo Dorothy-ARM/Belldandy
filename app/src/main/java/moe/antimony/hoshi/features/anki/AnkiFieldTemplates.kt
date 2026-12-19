@@ -57,6 +57,7 @@ object AnkiFieldTemplates {
     private val englishLapis = templates.getValue("Lapis")
         .minus(listOf("ExpressionFurigana", "PitchPosition", "PitchCategories"))
         .plus("ExpressionReading" to "{phonetic-transcriptions}")
+        .plus("SelectionText" to "{selection-or-sense}")
 
     private fun defaults(name: String, dictionaryLanguageId: String) =
         if (dictionaryLanguageId == "en" && (name == "Lapis" || name.startsWith("Lapis-EN"))) {

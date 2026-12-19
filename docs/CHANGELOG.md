@@ -7,6 +7,9 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
 ### Added
 
+- In English lookups, tap a sense number to select just that definition for Anki, or select text to override it with `{selection-or-sense}`.
+- English profiles can use [Lapis-EN](../templates/Lapis-EN/README.md) or Lapis with IPA readings and a focused definition.
+
 - In **Diagnostics**, tap **Copy all** to copy one record and its full saved stack trace, even when the preview is shortened.
 - Diagnostic details and exports show the recorded app and device versions for crashes and runtime errors when available, and the current versions for other process exits.
 - Hold and drag the reader’s progress bar to preview destinations and chapter titles, including illustrated chapter openers, or hide it under **Appearance → Progress**.
@@ -25,6 +28,8 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 - Boost or reduce playback volume for individual audiobooks. ([#181](https://github.com/HuangAntimony/Hoshi-Reader-Android/issues/181))
 
 ### Changed
+
+- English phrase lookup recognizes dictionary abbreviations such as sb and sth, and avoids joining verbs to particles across relative clauses.
 
 - In **Appearance → Layout**, the **Disable Swipe Page Turns** switch replaces the distance slider and keeps swipes off if you previously set the distance to zero.
 - Books now uses the EPUB and cover paths saved with each book and no longer repacks unpacked EPUBs or generates missing book IDs during upgrades.
@@ -103,7 +108,7 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 - In E-ink mode, reader panel outlines follow the panel edge as it expands behind the status bar or moves down.
 - Anki’s template editor now shows all handlebars by default and lets you choose whether to include dictionary names, tags and numbers when inserting definitions.
 - In **Settings → Anki → Advanced**, tap a dictionary to change the category shown below its name.
-- In **Settings → Anki**, tap **Fetch decks and note types** below the selected Anki app or connected AnkiConnect server.
+- In **Settings → Anki**, tap **Fetch decks and note types** to refresh the lists while keeping existing bindings and mappings for note types that are still available.
 - Open **AnkiConnect** to edit the address and API key, or use **Connect** on the Anki page to retry a failed connection.
 - In continuous mode, you can scroll and select text across chapters, and the page stays still when you swipe past either end of the book. ([#110](https://github.com/HuangAntimony/Hoshi-Reader-Android/issues/110), [#185](https://github.com/HuangAntimony/Hoshi-Reader-Android/issues/185))
 - Books with lots of furigana can open faster in vertical continuous reading on Android WebView 158 and later.

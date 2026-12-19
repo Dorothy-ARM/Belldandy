@@ -29,6 +29,27 @@ import org.junit.Test
 
 class LookupPopupHtmlTest {
     @Test
+    fun onlyEnglishEmitsSensePathsAndCountsWithinEachDictionary() {
+        val glossaries = arrayOf(
+            GlossaryEntry("A", "move quickly", "", ""),
+            GlossaryEntry("B", "plain", "", ""),
+            GlossaryEntry("A", "manage", "", ""),
+        )
+        val result = LookupResult("run", TermResult("run", "", "", glossaries, emptyArray(), emptyArray()), emptyArray())
+        for (language in listOf("ja", "zh", "ko")) {
+            val raw = LookupPopupHtml.entryJsonString(result, language)
+            assertFalse(raw.contains("glossaryIndex"))
+            assertFalse(raw.contains("senses"))
+        }
+        val entries = Json.parseToJsonElement(LookupPopupHtml.entryJsonString(result, "en")).jsonObject.getValue("glossaries").jsonArray
+        assertFalse("senses" in entries[1].jsonObject)
+        val last = entries[2].jsonObject.getValue("senses").jsonArray.single().jsonObject
+        assertEquals("2", last.getValue("glossaryIndex").jsonPrimitive.content)
+        assertEquals("2", last.getValue("displayIndex").jsonPrimitive.content)
+        assertEquals("manage", last.getValue("summaryText").jsonPrimitive.content)
+    }
+
+    @Test
     fun chineseAndKoreanPopupsLoadTheirOwnSelectionPolicyAndTypography() {
         listOf("zh" to "SC", "ko" to "KR").forEach { (language, region) ->
             val profile = requireNotNull(ContentLanguageProfile.fromDictionaryLanguageId(language))

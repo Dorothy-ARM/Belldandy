@@ -12,7 +12,7 @@ class AnkiFieldTemplatesTest {
         for (name in listOf("Lapis", "Lapis-EN", "Lapis-EN custom")) {
             val model = AnkiNoteType(7, name, fields)
             assertEquals(
-                mapOf("Expression" to "{expression}", "ExpressionReading" to "{phonetic-transcriptions}", "SelectionText" to "{popup-selection-text}"),
+                mapOf("Expression" to "{expression}", "ExpressionReading" to "{phonetic-transcriptions}", "SelectionText" to "{selection-or-sense}"),
                 AnkiFieldTemplates.defaultMappings(model, "en"),
             )
             val custom = mapOf("Expression" to "manual")

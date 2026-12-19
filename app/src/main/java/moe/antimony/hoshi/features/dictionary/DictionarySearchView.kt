@@ -329,7 +329,7 @@ internal fun DictionarySearchView(
             rootIframeAtTop = true
             pullDistancePx = 0f
         }
-        searchViewModel.onEffectiveProfileChanged(profileState.effectiveProfile.id)
+        searchViewModel.onEffectiveProfileChanged(profileState.effectiveProfile.id, rootContentLanguageProfile.dictionaryLanguageId)
     }
     LaunchedEffect(focusRequestKey) {
         if (focusRequestKey != initialFocusRequestKey) {
@@ -505,7 +505,7 @@ internal fun DictionarySearchView(
                 } else {
                     val popup = popupById(message.popupId) ?: return
                     val redirected = searchViewModel.lookupRedirect(message.query)
-                    val first = redirected.firstOrNull()?.let(LookupPopupHtml::entryJsonString)
+                    val first = redirected.firstOrNull()?.let { LookupPopupHtml.entryJsonString(it, popup.state.contentLanguageProfile.dictionaryLanguageId) }
                     val resultKey = nextLookupPopupResultKey()
                     readerPopupBridgeHolder.prepareLookupRedirect(message, redirected.size, first, resultKey) {
                         val currentPopups = searchViewModel.uiState.value.popups

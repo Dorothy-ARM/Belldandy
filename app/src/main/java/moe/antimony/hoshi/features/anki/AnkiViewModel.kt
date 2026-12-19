@@ -75,10 +75,12 @@ internal data class AnkiUiState(
             }
             var usesSelection = false
             var usesSelectedGlossary = false
+            var usesSelectedSense = false
             val formats = settings.cardFormats.map { format ->
                 val noteType = format.noteTypeIn(availableNoteTypes)
                 val first = noteType?.fields?.firstOrNull()?.let(format.fieldMappings::get).orEmpty()
                 usesSelection = usesSelection || PopupSelectionToken in first
+                usesSelectedSense = usesSelectedSense || first.referencesSelectedSense()
                 usesSelectedGlossary = usesSelectedGlossary || first.referencesSelectedGlossary()
                 val mappings = noteType?.let(format.fieldMappings::activeAnkiFieldMappings) ?: format.fieldMappings
                 val audio = mappings.values.handlebarUsage("{audio}", settings)
@@ -98,6 +100,7 @@ internal data class AnkiUiState(
                 selectionPreview = if (usesSelection) settings.popupSelectionTextFallback.previewInput() else AnkiPreviewInput.None,
                 glossaryPreview = if (usesSelectedGlossary) settings.selectedGlossaryFallback.previewInput() else AnkiPreviewInput.None,
                 usesSelectedGlossary = usesSelectedGlossary,
+                usesSelectedSense = usesSelectedSense,
                 allowDupes = settings.allowDupes,
                 preventAccidentalDuplicates = settings.allowDupes && settings.preventAccidentalDuplicates,
                 compactGlossaries = settings.compactGlossaries,

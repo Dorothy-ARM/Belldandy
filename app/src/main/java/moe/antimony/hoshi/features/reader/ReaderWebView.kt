@@ -1105,7 +1105,7 @@ fun ReaderWebView(
                     popup.state.dictionarySettings.scanLength,
                     popup.state.dictionarySettings.lookupOptions(),
                 )
-                val first = results.firstOrNull()?.let(LookupPopupHtml::entryJsonString)
+                val first = results.firstOrNull()?.let { LookupPopupHtml.entryJsonString(it, popup.state.contentLanguageProfile.dictionaryLanguageId) }
                 val resultKey = nextLookupPopupResultKey()
                 val response = readerPopupBridgeHolder.prepareLookupRedirect(message, results.size, first, resultKey) {
                     if (popupById(popup.id)?.resultKey != popup.resultKey) return@prepareLookupRedirect

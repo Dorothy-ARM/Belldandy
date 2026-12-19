@@ -118,6 +118,7 @@ internal class DictionarySearchViewModel : ViewModel {
     fun retryHistoryLoad() = history.retryLoad()
     fun dismissHistoryError() = history.dismissOperationError()
 
+    private var dictionaryLanguageId = "ja"
     private var observedEffectiveProfileId: String? = null
     private var lookupVersion: Int = 0
 
@@ -174,7 +175,8 @@ internal class DictionarySearchViewModel : ViewModel {
         }
     }
 
-    fun onEffectiveProfileChanged(profileId: String) {
+    fun onEffectiveProfileChanged(profileId: String, language: String = "ja") {
+        dictionaryLanguageId = language
         val previousProfileId = observedEffectiveProfileId
         if (previousProfileId == profileId) return
         observedEffectiveProfileId = profileId
@@ -232,7 +234,7 @@ internal class DictionarySearchViewModel : ViewModel {
             }.onSuccess { state ->
                 if (requestVersion == lookupVersion) {
                     val content = state.lastQuery.takeIf { it.isNotBlank() }?.let { sourceText ->
-                        DictionarySearchRootContent(state.results, sourceText)
+                        DictionarySearchRootContent(state.results, sourceText, dictionaryLanguageId = dictionaryLanguageId)
                     }
                     _uiState.update {
                         it.copy(
@@ -311,6 +313,7 @@ internal class DictionarySearchViewModel : ViewModel {
             .getOrElse { return null }
         if (results.isEmpty()) return null
         return DictionarySearchRootContent(
+            dictionaryLanguageId = dictionaryLanguageId,
             results = results,
             sourceText = state.lastQuery.takeIf { it.isNotBlank() },
             sentenceOffset = if (state.lastQuery.endsWith(query)) state.lastQuery.length - query.length else null,

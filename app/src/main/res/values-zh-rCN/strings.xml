@@ -1373,4 +1373,8 @@
     </plurals>
     <string name="statistics_goal_words_link_format">/ %1$s 词目标</string>
     <string name="statistics_goal_words_per_day">每日词数</string>
+    <string name="anki_handle_sense">已选义项</string>
+    <string name="anki_handle_sense_hint">点按英语释义旁的编号选择一个义项。未选择时留空。</string>
+    <string name="anki_handle_selection_sense">划选文本或已选义项</string>
+    <string name="anki_handle_selection_sense_hint">优先使用弹窗中划选的文本，其次使用点选的义项。两者都未选时留空。</string>
 </resources>

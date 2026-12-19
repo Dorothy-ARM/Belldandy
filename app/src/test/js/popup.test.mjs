@@ -2266,3 +2266,73 @@ for (const language of ['zh', 'ko']) {
         assert.equal(explicitLanguage.children[0].getAttribute('lang'), language);
     });
 }
+
+test('English sense selection clears stale text, exports only the original subtree and follows history', async () => {
+    const { context, entriesContainer } = popupContext();
+    const { window, document } = context;
+    let cleared = 0;
+    window.hoshiSelection = { selection: { text: 'stale' }, clearSelection() { this.selection = null; cleared++; } };
+    window.getSelection = () => ({ toString: () => '', removeAllRanges() { cleared++; } });
+    window.usesSelectedSense = true;
+    window.dictionaryStyles = { Demo: '.entry { color: red; }' };
+    window.compactGlossariesAnki = true;
+    const item = {
+        dictionary: 'Demo', glossaryIndex: 0, definitionTags: 'v',
+        content: JSON.stringify([{ type: 'structured-content', content: [
+            { tag: 'div', content: ['move', { tag: 'img', path: 'a.png', title: 'A' }] },
+            { tag: 'div', content: 'manage' },
+        ] }]),
+        senses: [0, 1].map(i => ({ nodePath: [0, -1, i], sessionSenseId: 'g0:p0.-1.' + i, displayIndex: i + 1 })),
+    };
+    const entry = { expression: 'run', matched: 'run', frequencies: [], pitches: [], rules: [], glossaries: [item] };
+    window.lookupEntries = [entry];
+    window.entryCount = 1;
+    const create = document.createElement;
+    document.createElement = tag => {
+        const element = create(tag);
+        Object.defineProperty(element, 'innerHTML', {
+            get() { return this.children.map(c => c.src || c.textContent || c.innerHTML).join(''); },
+        });
+        return element;
+    };
+    const group = context.createGlossarySection('Demo', [item], true, 0);
+    entriesContainer.appendChild(group);
+    const find = node => [node, ...(node.children ?? []).flatMap(find)];
+    const buttons = find(group).filter(node => node.className === 'sense-select-btn');
+    assert.deepEqual(buttons.map(b => b.textContent), ['1', '2']);
+    const click = i => buttons[i].dispatch('click', { preventDefault() {}, stopPropagation() {} });
+    click(0);
+    assert.equal(cleared, 2);
+    const selected = context.ankiGlossaries(0);
+    assert.match(selected.selectedSenseHtml, /data-hoshi-single-sense="true"><ol><li data-dictionary="Demo"><i>\(v, Demo\)<\/i> <span>movehoshi_dict_0.png/);
+    assert.match(selected.selectedSenseHtml, /\.entry/);
+    assert.doesNotMatch(selected.selectedSenseHtml, /manage|sense-select-btn/);
+    assert.equal(JSON.parse(selected.dictionaryMedia).length, 1);
+    assert.equal(JSON.parse(context.duplicateValuesForEntry(entry, 0).selectionDetails).selectedSenseHtml, selected.selectedSenseHtml);
+    const snapshot = context.snapshot();
+    window.resetPopupResults();
+    context.restore(snapshot);
+    assert.equal(context.ankiGlossaries(0).selectedSenseHtml, selected.selectedSenseHtml);
+    assert.equal(buttons[0].getAttribute('aria-pressed'), 'true');
+    click(1);
+    assert.equal(buttons[0].getAttribute('aria-pressed'), 'false');
+    assert.match(context.ankiGlossaries(0).selectedSenseHtml, /manage/);
+    click(1);
+    assert.equal(context.ankiGlossaries(0).selectedSenseHtml, '');
+    assert.equal(buttons[1].getAttribute('aria-pressed'), 'false');
+});
+
+test('flat multi-entry sense uses its original index and never falls through to a different dictionary', () => {
+    const { context } = popupContext();
+    context.document.createElement = () => ({
+        children: [], hasAttribute: () => false, setAttribute() {},
+        appendChild(child) { this.children.push(child); },
+        get innerHTML() { return this.children.map(child => child.textContent).join(''); },
+    });
+    const item = { dictionary: 'B', glossaryIndex: 1, content: 'definition', senses: [{ sessionSenseId: 'g1:p', nodePath: [] }] };
+    context.window.lookupEntries = [{ glossaries: [{ dictionary: 'A' }, item] }];
+    const selected = { dictName: 'B', glossaryIndex: 1, senseId: 'g1:p' };
+    assert.match(context.constructSelectedSenseHtml(0, selected), /data-dictionary="B"/);
+    assert.equal(context.constructSelectedSenseHtml(0, { ...selected, glossaryIndex: 0 }), '');
+    assert.equal(context.constructSelectedSenseHtml(0, { ...selected, senseId: 'wrong' }), '');
+});
