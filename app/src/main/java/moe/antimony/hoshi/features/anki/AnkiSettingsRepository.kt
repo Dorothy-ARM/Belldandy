@@ -20,7 +20,7 @@ interface AnkiSettingsRepository {
     val settings: Flow<AnkiSettings>
     val profileIds: Flow<String> get() = flowOf("default")
     val profileSettings: Flow<AnkiProfileSettings>
-        get() = combine(profileIds, settings, ::AnkiProfileSettings)
+        get() = combine(profileIds, settings) { id, value -> AnkiProfileSettings(id, value) }
     suspend fun update(transform: (AnkiSettings) -> AnkiSettings)
     suspend fun updateIfCurrent(profileId: String, transform: (AnkiSettings) -> AnkiSettings): Boolean {
         if (profileIds.first() != profileId) return false
@@ -32,7 +32,11 @@ interface AnkiSettingsRepository {
     }
 }
 
-data class AnkiProfileSettings(val profileId: String, val settings: AnkiSettings)
+data class AnkiProfileSettings(
+    val profileId: String,
+    val settings: AnkiSettings,
+    val dictionaryLanguageId: String = "ja",
+)
 
 internal class ProfileAnkiSettingsRepository(
     private val profileRepository: ProfileRepository,
@@ -48,7 +52,7 @@ internal class ProfileAnkiSettingsRepository(
         combine(profileRepository.state, version) { state, _ ->
             val id = state.effectiveProfile.id
             withContext(ioDispatcher) {
-                lock.withLock { AnkiProfileSettings(id, read(id)) }
+                lock.withLock { AnkiProfileSettings(id, read(id), state.effectiveProfile.dictionaryLanguageId) }
             }
         }
 

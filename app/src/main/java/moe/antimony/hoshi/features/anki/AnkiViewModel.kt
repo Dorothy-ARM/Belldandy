@@ -317,11 +317,12 @@ internal class AnkiViewModel @Inject constructor(
     }
 
     fun addCardFormat(name: String) {
+        val profileId = _uiState.value.profileId ?: return
         viewModelScope.launch {
             val deck = _uiState.value.availableDecks.firstOrNull { !it.name.equals("Default", ignoreCase = true) }
                 ?: _uiState.value.availableDecks.firstOrNull()
             val noteType = _uiState.value.availableNoteTypes.firstOrNull()
-            repository.updateSettings { settings ->
+            repository.updateFormatSettings(profileId) { settings, language ->
                 settings.addCardFormat(
                     AnkiCardFormat(
                         id = UUID.randomUUID().toString(),
@@ -330,7 +331,7 @@ internal class AnkiViewModel @Inject constructor(
                         selectedDeckName = deck?.name,
                         selectedNoteTypeId = noteType?.id,
                         selectedNoteTypeName = noteType?.name,
-                        fieldMappings = noteType?.let(AnkiFieldTemplates::defaultMappings).orEmpty(),
+                        fieldMappings = noteType?.let { AnkiFieldTemplates.defaultMappings(it, language) }.orEmpty(),
                         tags = DefaultAnkiTag,
                     ),
                 )
@@ -383,14 +384,15 @@ internal class AnkiViewModel @Inject constructor(
     }
 
     fun selectNoteType(formatId: String, noteType: AnkiNoteType) {
+        val profileId = _uiState.value.profileId ?: return
         viewModelScope.launch {
-            repository.updateSettings {
-                it.updateCardFormat(formatId) { format -> format.copy(
+            repository.updateFormatSettings(profileId) { settings, language ->
+                settings.updateCardFormat(formatId) { format -> format.copy(
                     selectedNoteTypeId = noteType.id,
                     selectedNoteTypeName = noteType.name,
-                    fieldMappings = AnkiFieldTemplates.applyDefaultsIfUnmapped(noteType, format.fieldMappings),
+                    fieldMappings = AnkiFieldTemplates.applyDefaultsIfUnmapped(noteType, format.fieldMappings, language),
                 ) }.copy(
-                    availableNoteTypes = (it.availableNoteTypes + noteType).distinctBy(AnkiNoteType::id),
+                    availableNoteTypes = (settings.availableNoteTypes + noteType).distinctBy(AnkiNoteType::id),
                 )
             }
         }

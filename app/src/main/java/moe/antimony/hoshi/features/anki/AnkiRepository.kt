@@ -256,6 +256,12 @@ internal class AnkiRepository(
         settingsRepository.update(transform)
     }
 
+    suspend fun updateFormatSettings(profileId: String, transform: (AnkiSettings, String) -> AnkiSettings) {
+        val snapshot = profileSettings.first()
+        if (snapshot.profileId != profileId) return
+        settingsRepository.updateIfCurrent(profileId) { transform(it, snapshot.dictionaryLanguageId) }
+    }
+
     suspend fun updateTemplate(
         profileId: String,
         format: AnkiCardFormat,
@@ -272,9 +278,10 @@ internal class AnkiRepository(
         expectedProfileId: String? = null,
         expectedIdentity: AnkiConnectionIdentity? = null,
     ): AnkiFetchResult = withContext(Dispatchers.IO) {
-        val profileId = expectedProfileId ?: profileIds.first()
-        val currentSettings = settings.first()
-        if (profileIds.first() != profileId || expectedIdentity != null && currentSettings.connectionIdentity != expectedIdentity) {
+        val snapshot = profileSettings.first()
+        val profileId = expectedProfileId ?: snapshot.profileId
+        val currentSettings = snapshot.settings
+        if (snapshot.profileId != profileId || profileIds.first() != profileId || expectedIdentity != null && currentSettings.connectionIdentity != expectedIdentity) {
             throw CancellationException("Anki configuration target changed")
         }
         val activeBackend = activeBackendOrError(currentSettings).getOrElse { error ->
@@ -343,20 +350,9 @@ internal class AnkiRepository(
         settingsRepository.updateIfCurrent(profileId) { current ->
             if (current.connectionIdentity != currentSettings.connectionIdentity) return@updateIfCurrent current
             applied = true
-            val selectedDeck = decks.firstOrNull { !it.name.equals("Default", ignoreCase = true) }
-                ?: decks.first()
-            val selectedNoteType = noteTypes.first()
             val formats = current.cardFormats
                 .ifEmpty { listOf(defaultAnkiCardFormat(UUID.randomUUID().toString())) }
-                .map { format ->
-                    format.copy(
-                        selectedDeckId = selectedDeck.id,
-                        selectedDeckName = selectedDeck.name,
-                        selectedNoteTypeId = selectedNoteType.id,
-                        selectedNoteTypeName = selectedNoteType.name,
-                        fieldMappings = AnkiFieldTemplates.defaultMappings(selectedNoteType),
-                    )
-                }
+                .map { it.refreshed(decks, noteTypes, snapshot.dictionaryLanguageId) }
             current.copy(
                 cardFormats = formats,
                 availableDecks = decks,

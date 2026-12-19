@@ -47,10 +47,10 @@ index 172118f..ef3acfa 100644
  
  }
 diff --git a/src/language/en/deinflector.cpp b/src/language/en/deinflector.cpp
-index 8134030..8220c40 100644
+index 8134030..9ac68bf 100644
 --- a/src/language/en/deinflector.cpp
 +++ b/src/language/en/deinflector.cpp
-@@ -1,314 +1,842 @@
+@@ -1,314 +1,847 @@
  #include <algorithm>
 -#include <optional>
 +#include <cctype>
@@ -624,7 +624,10 @@ index 8134030..8220c40 100644
 +            }
 +            break;
 +          }
-+          if (!interposed_object_token_ok(token) || interposed_object_exclude_.contains(ascii_lower(token)) ||
++          // Initial "that" can be a determiner ("pick that book up"); later it starts a clause.
++          const auto lower = ascii_lower(token);
++          if (!interposed_object_token_ok(token) || interposed_object_exclude_.contains(lower) ||
++              (object_words != 0 && lower == "that") ||
 +              ++object_words > kInterposedMaxWords) {
 +            break;
 +          }
@@ -865,7 +868,8 @@ index 8134030..8220c40 100644
 +        "am",   "is",     "are",   "was",   "were",    "be",      "been",   "being", "has",   "have",  "had",
 +        "will", "would",  "shall", "should","can",     "could",   "may",    "might", "must",  "and",   "or",
 +        "but",  "nor",    "yet",   "if",    "when",    "while",   "because","although","though","than","which",
-+        "who",  "whom",   "whose", "where", "i",       "he",      "she",    "we",    "they",  "not"};
++        "who",  "whom",   "whose", "where", "i",       "he",      "she",    "we",    "they",  "not",
++        "what", "how",    "why",   "since", "until",   "till",    "unless", "whether"};
 +
 +    for (std::string_view w : kParticles) {
 +      phrasal_particles_.emplace(w);
@@ -889,12 +893,13 @@ index 8134030..8220c40 100644
 +  void init_placeholders() {
 +    const std::vector<PlaceholderGroupSpec> specs = {
 +        {.forms = {"my", "your", "his", "her", "its", "our", "their"},
-+         .placeholders = {"your", "one's", "somebody's", "someone's"},
++         .placeholders = {"your", "one's", "somebody's", "someone's", "sb's"},
 +         .requires_following_word = true},
++        {.forms = {"its", "their"}, .placeholders = {"sth's"}, .requires_following_word = true},
 +        {.forms = {"me", "you", "him", "her", "us", "them"},
-+         .placeholders = {"somebody", "someone"},
++         .placeholders = {"somebody", "someone", "sb"},
 +         .requires_following_word = false},
-+        {.forms = {"it", "them"}, .placeholders = {"something"}, .requires_following_word = false},
++        {.forms = {"it", "them"}, .placeholders = {"something", "sth"}, .requires_following_word = false},
 +        {.forms = {"myself", "yourself", "himself", "herself", "itself", "ourselves", "yourselves", "themselves"},
 +         .placeholders = {"yourself", "oneself"},
 +         .requires_following_word = false},
@@ -1108,7 +1113,7 @@ index 8134030..8220c40 100644
  
  namespace language::en {
  
-@@ -317,4 +845,4 @@ std::vector<DeinflectionResult> deinflect(const std::string& text) {
+@@ -317,4 +850,4 @@ std::vector<DeinflectionResult> deinflect(const std::string& text) {
    return deinflector.deinflect(text);
  }
  

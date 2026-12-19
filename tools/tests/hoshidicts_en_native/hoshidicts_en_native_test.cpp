@@ -250,6 +250,19 @@ void test_phrasal_interposed_and_placeholders() {
   EXPECT(has_deinflection(en.deinflect("gave up"), "give up"), "gave up -> give up");
   EXPECT(has_deinflection(en.deinflect("given up"), "give up"), "given up -> give up");
   EXPECT(has_deinflection(en.deinflect("took it off"), "take off"), "took it off -> take off");
+  EXPECT(has_deinflection(en.deinflect("pick that up"), "pick up"), "pick that up -> pick up");
+  EXPECT(has_deinflection(en.deinflect("pick that book up"), "pick up"), "pick that book up -> pick up");
+  EXPECT(has_deinflection(en.deinflect("made up his mind"), "make up one's mind"), "made up his mind -> make up one's mind");
+  EXPECT(has_deinflection(en.deinflect("made up his mind"), "make up your mind"), "made up his mind -> make up your mind");
+  EXPECT(has_deinflection(en.deinflect("make his mind up"), "make one's mind up"), "make his mind up -> make one's mind up");
+  EXPECT(has_deinflection(en.deinflect("tell him off"), "tell sb off"), "tell him off -> tell sb off");
+  EXPECT(has_deinflection(en.deinflect("give it away"), "give sth away"), "give it away -> give sth away");
+  EXPECT(has_deinflection(en.deinflect("pull his leg"), "pull sb's leg"), "pull his leg -> pull sb's leg");
+  EXPECT(has_deinflection(en.deinflect("lose its appeal"), "lose sth's appeal"), "lose its appeal -> lose sth's appeal");
+  EXPECT(!has_deinflection(en.deinflect("read the book that came out"), "read out"), "read the book that came out !-> read out");
+  EXPECT(!has_deinflection(en.deinflect("John's made up his mind"), "one's made up his mind"), "John's made up his mind !-> one's made up his mind");
+  EXPECT(!has_deinflection(en.deinflect("read what came out"), "read out"), "read what came out !-> read out");
+  EXPECT(!has_deinflection(en.deinflect("pull his leg"), "pull sth's leg"), "pull his leg !-> pull sth's leg");
   EXPECT(has_deinflection(en.deinflect("picked it up"), "pick up"), "picked it up -> pick up");
   EXPECT(has_deinflection(en.deinflect("broke the ice"), "break the ice"), "broke the ice -> break the ice");
   EXPECT(has_deinflection(en.deinflect("made the front pages"), "make the front page"),

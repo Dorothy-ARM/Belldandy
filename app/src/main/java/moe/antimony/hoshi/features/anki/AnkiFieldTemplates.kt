@@ -54,11 +54,22 @@ object AnkiFieldTemplates {
         ),
     )
 
-    fun matches(noteType: AnkiNoteType): Boolean =
-        templates.containsKey(noteType.name)
+    private val englishLapis = templates.getValue("Lapis")
+        .minus(listOf("ExpressionFurigana", "PitchPosition", "PitchCategories"))
+        .plus("ExpressionReading" to "{phonetic-transcriptions}")
 
-    fun defaultMappings(noteType: AnkiNoteType): Map<String, String> {
-        val defaults = templates[noteType.name].orEmpty()
+    private fun defaults(name: String, dictionaryLanguageId: String) =
+        if (dictionaryLanguageId == "en" && (name == "Lapis" || name.startsWith("Lapis-EN"))) {
+            englishLapis
+        } else {
+            templates[name]
+        }
+
+    fun matches(noteType: AnkiNoteType, dictionaryLanguageId: String = "ja"): Boolean =
+        defaults(noteType.name, dictionaryLanguageId) != null
+
+    fun defaultMappings(noteType: AnkiNoteType, dictionaryLanguageId: String = "ja"): Map<String, String> {
+        val defaults = defaults(noteType.name, dictionaryLanguageId).orEmpty()
         return noteType.fields.mapNotNull { field ->
             defaults[field]?.let { field to it }
         }.toMap()
@@ -67,9 +78,27 @@ object AnkiFieldTemplates {
     fun applyDefaultsIfUnmapped(
         noteType: AnkiNoteType,
         currentMappings: Map<String, String>,
+        dictionaryLanguageId: String = "ja",
     ): Map<String, String> {
-        if (!matches(noteType)) return currentMappings
+        if (!matches(noteType, dictionaryLanguageId)) return currentMappings
         if (noteType.fields.any { field -> currentMappings[field] != null }) return currentMappings
-        return defaultMappings(noteType)
+        return defaultMappings(noteType, dictionaryLanguageId)
     }
+}
+
+internal fun AnkiCardFormat.refreshed(
+    decks: List<AnkiDeck>,
+    noteTypes: List<AnkiNoteType>,
+    dictionaryLanguageId: String,
+): AnkiCardFormat {
+    val deck = deckIn(decks) ?: decks.firstOrNull { !it.name.equals("Default", ignoreCase = true) } ?: decks.first()
+    val existing = noteTypeIn(noteTypes)
+    val model = existing ?: noteTypes.first()
+    return copy(
+        selectedDeckId = deck.id,
+        selectedDeckName = deck.name,
+        selectedNoteTypeId = model.id,
+        selectedNoteTypeName = model.name,
+        fieldMappings = if (existing != null) fieldMappings else AnkiFieldTemplates.defaultMappings(model, dictionaryLanguageId),
+    )
 }

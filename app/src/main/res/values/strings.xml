@@ -715,8 +715,8 @@
     <string name="anki_selected_glossary_fallback">{selected-glossary} Fallback</string>
     <string name="anki_popup_selection_text_fallback">{popup-selection-text} Fallback</string>
     <string name="anki_fallback_hint">Long-press a dictionary name in the lookup popup to use its definition, or select text directly. Each fallback applies only when its selection is missing.</string>
-    <string name="anki_fetch_confirm_title">Reset card formats?</string>
-    <string name="anki_fetch_confirm_message">Fetching decks and models resets every card format to the default deck, first model, and its default field mappings. Names, icons, and tags are kept.</string>
+    <string name="anki_fetch_confirm_title">Refresh decks and note types?</string>
+    <string name="anki_fetch_confirm_message">Existing decks, note types and field mappings are kept. Missing decks or note types are replaced with defaults. Replacing a note type resets its mappings.</string>
     <string name="anki_duplicate_scope_collection">Collection</string>
     <string name="anki_duplicate_scope_deck" comment="Duplicate scope label, intentionally matching Anki deck selector label.">Deck</string>
     <string name="anki_duplicate_scope_deck_root">Deck Root</string>

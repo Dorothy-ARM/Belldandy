@@ -20,6 +20,6 @@ if git -C "$submodule_dir" apply --reverse --check "$patch_file" 2>/dev/null; th
   exit 0
 fi
 
-git -C "$submodule_dir" apply --check "$patch_file"
+git -C "$submodule_dir" apply --check --whitespace=error "$patch_file"
 git -C "$submodule_dir" apply "$patch_file"
 echo "Applied hoshidicts English patch successfully."

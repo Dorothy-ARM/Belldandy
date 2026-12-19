@@ -95,7 +95,7 @@ class AnkiRepositoryFetchTest {
     }
 
     @Test
-    fun fetchResetsEveryFormatWhilePreservingIdentityNameIconAndTags() = runBlocking {
+    fun fetchPreservesBoundFormatsAndInitializesUnboundFormats() = runBlocking {
         val settingsRepository = InMemoryAnkiSettingsRepository(
             AnkiSettings(
                 cardFormats = listOf(
@@ -130,11 +130,11 @@ class AnkiRepositoryFetchTest {
                     id = "word",
                     name = "Word",
                     icon = AnkiFormatIcon.Circle,
-                    selectedDeckId = 2L,
-                    selectedDeckName = "Mining",
+                    selectedDeckId = 1L,
+                    selectedDeckName = "Default",
                     selectedNoteTypeId = 5L,
                     selectedNoteTypeName = "Basic",
-                    fieldMappings = emptyMap(),
+                    fieldMappings = mapOf("Front" to "custom"),
                     tags = "word-tag",
                 ),
                 AnkiCardFormat(
@@ -183,6 +183,21 @@ class AnkiRepositoryFetchTest {
             ),
             format.fieldMappings,
         )
+    }
+
+    @Test
+    fun missingModelUsesDefaultsWithoutReplacingExistingDeck() = runBlocking {
+        val format = AnkiCardFormat(
+            id = "old", name = "Word", selectedDeckId = 1L, selectedNoteTypeId = 99L,
+            fieldMappings = mapOf("Front" to "old"),
+        )
+        val store = InMemoryAnkiSettingsRepository(AnkiSettings(cardFormats = listOf(format)))
+        val model = AnkiNoteType(11L, "Lapis", listOf("Expression"))
+        repository(FakeAnkiBackend(noteTypes = listOf(model)), store).fetchConfiguration()
+        val saved = store.current.cardFormats.single()
+        assertEquals(1L, saved.selectedDeckId)
+        assertEquals(11L, saved.selectedNoteTypeId)
+        assertEquals(mapOf("Expression" to "{expression}"), saved.fieldMappings)
     }
 
     private fun repository(
