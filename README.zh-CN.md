@@ -93,6 +93,12 @@ Hoshi Reader Android 是一款面向日语、英语、汉语与韩语沉浸学�
 - 云端书籍按需下载，支持仅删除本地副本。
 - 支持 ッツ bookdata 和 `.hoshi` 备份导入/导出。
 
+## 下载 Belldandy 英语版
+
+[下载 Belldandy ARM64 安装包](https://github.com/Dorothy-ARM/Hoshi-Reader-Android/releases/latest/download/Belldandy-release-arm64-v8a.apk)，可直接覆盖安装同签名的 Belldandy。自 1.5.0-en.9 起，保持「自动检查更新」开启即可收到更新提示，也可以在「设置 → 关于 → 检查正式版更新」手动检查。安装时需在手机上确认。
+
+仓库每天检查两次 HSA 稳定版，遇到代码冲突或测试失败会暂停发包。原版 Hoshi Reader 可与 Belldandy 并存。
+
 ## 下载 Hoshi Reader Android APK
 
 请从 [GitHub Releases](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/latest) 下载最新的 Hoshi Reader Android APK。

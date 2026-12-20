@@ -7,6 +7,7 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
 ### Added
 
+- Belldandy can check for stable updates automatically or from **About** and prompt you to install the signed APK.
 - In English lookups, tap a sense number to select just that definition for Anki, or select text to override it with `{selection-or-sense}`.
 - English profiles can use [Lapis-EN](../templates/Lapis-EN/README.md) or Lapis with IPA readings and a focused definition.
 - Selecting Lapis-EN in an English profile applies its recommended fields over an unchanged built-in preset and keeps custom mappings.

@@ -93,6 +93,12 @@ This project brings [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) to A
 - Download cloud books on demand and remove local copies independently.
 - Import and export ッツ bookdata and `.hoshi` backups.
 
+## Belldandy for Android
+
+[Download Belldandy for ARM64](https://github.com/Dorothy-ARM/Hoshi-Reader-Android/releases/latest/download/Belldandy-release-arm64-v8a.apk). Install over your existing signed Belldandy app. From 1.5.0-en.9 onward, leave automatic checks enabled or check manually under **Settings → About**. Android asks you to confirm installation.
+
+This fork checks twice daily for stable HSA releases. A merge conflict or a failed test stops publication. Official Hoshi Reader installs separately.
+
 ## Download Hoshi Reader Android APK
 
 Download the latest Hoshi Reader Android APK from [GitHub Releases](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/latest).

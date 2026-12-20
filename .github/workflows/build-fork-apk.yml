@@ -53,6 +53,10 @@ name: Build Fork APK
         required: false
         default: ""
         type: string
+      expected_commit:
+        description: "Optional exact main commit required for this release"
+        required: false
+        type: string
       expected_cert_sha256:
         description: "Optional expected signing certificate SHA-256 hex digest (auto-enforced on Dorothy-ARM/Hoshi-Reader-Android if blank)"
         required: false
@@ -80,9 +84,14 @@ jobs:
           INPUT_VERSION_CODE: ${{ inputs.version_code }}
           INPUT_RELEASE_TAG: ${{ inputs.publish_release_tag }}
           INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ -n "$EXPECTED_COMMIT" && "$EXPECTED_COMMIT" != "$GITHUB_SHA" ]]; then
+            echo "Release branch moved after verification." >&2
+            exit 1
+          fi
           if [[ -n "${INPUT_SUFFIX}" && ! "${INPUT_SUFFIX}" =~ ^\.[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$ ]]; then
             echo "Invalid application_id_suffix: ${INPUT_SUFFIX}" >&2
             exit 1
@@ -191,7 +200,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node --test app/src/test/js/selection.test.mjs
+          node --test app/src/test/js/*.test.mjs
 
       - name: Run full JVM unit tests and Android Lint
         env:
@@ -248,22 +257,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  build-apk:
+  assemble:
     name: Assemble Fork APK (${{ inputs.build_type }})
     needs: [verify]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
+      transfer: fork-build-${{ github.run_attempt }}
       artifact_name: ${{ steps.meta.outputs.artifact_name }}
       apk_filename: ${{ steps.meta.outputs.apk_filename }}
       checksum_filename: ${{ steps.meta.outputs.checksum_filename }}
-      commit_sha: ${{ steps.meta.outputs.commit_sha }}
-      package_name: ${{ steps.verify_apk.outputs.package_name }}
-      app_label: ${{ steps.verify_apk.outputs.app_label }}
-      version_name: ${{ steps.verify_apk.outputs.version_name }}
-      version_code: ${{ steps.verify_apk.outputs.version_code }}
-      apk_size_mb: ${{ steps.verify_apk.outputs.apk_size_mb }}
-      cert_sha256: ${{ steps.verify_apk.outputs.cert_sha256 }}
+      commit_sha: ${{ github.sha }}
 
     env:
       CMAKE_VERSION: "3.31.6"
@@ -402,13 +406,9 @@ jobs:
           cp LICENSE fork-apk-assets/LICENSE
           cp patches/THIRD_PARTY_NOTICES.md fork-apk-assets/THIRD_PARTY_NOTICES.md
 
-      - name: Decode release keystore and assemble signed release APK
+      - name: Assemble unsigned release without signing secrets
         if: inputs.build_type == 'release'
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           INPUT_ABI: ${{ inputs.abi }}
           INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
           INPUT_APP_LABEL: ${{ inputs.app_label }}
@@ -421,18 +421,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [[ -z "${!var}" ]]; then
-              echo "Missing required release signing secret: ${var}. Configure all four signing secrets or choose build_type=debug." >&2
-              exit 1
-            fi
-          done
-          keystore="${RUNNER_TEMP}/hoshi-fork-release.p12"
-          trap 'rm -f "${keystore}"' EXIT
-          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${keystore}"
-          chmod 600 "${keystore}"
-          export ANDROID_KEYSTORE_FILE="${keystore}"
-
           gradle_args=(
             assembleRelease
             "-PreleaseAbi=${INPUT_ABI}"
@@ -461,9 +449,67 @@ jobs:
             "${gradle_args[@]}"
 
           mkdir -p fork-apk-assets
-          cp app/build/outputs/apk/release/app-release.apk "fork-apk-assets/${APK_FILENAME}"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk fork-apk-assets/unsigned.apk
           cp LICENSE fork-apk-assets/LICENSE
           cp patches/THIRD_PARTY_NOTICES.md fork-apk-assets/THIRD_PARTY_NOTICES.md
+
+      - name: Transfer build outputs to a clean runner
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-build-${{ github.run_attempt }}
+          path: fork-apk-assets/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-apk:
+    name: Sign and verify APK on an isolated runner
+    needs: assemble
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact_name: ${{ needs.assemble.outputs.artifact_name }}
+      apk_filename: ${{ needs.assemble.outputs.apk_filename }}
+      checksum_filename: ${{ needs.assemble.outputs.checksum_filename }}
+      commit_sha: ${{ github.sha }}
+      package_name: ${{ steps.verify_apk.outputs.package_name }}
+      app_label: ${{ steps.verify_apk.outputs.app_label }}
+      version_name: ${{ steps.verify_apk.outputs.version_name }}
+      version_code: ${{ steps.verify_apk.outputs.version_code }}
+      apk_size_mb: ${{ steps.verify_apk.outputs.apk_size_mb }}
+      cert_sha256: ${{ steps.verify_apk.outputs.cert_sha256 }}
+
+    steps:
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager "build-tools;37.0.0"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.assemble.outputs.transfer }}
+          path: fork-apk-assets
+      - name: Sign release from main without checking out or running project code
+        if: inputs.build_type == 'release'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APK_FILENAME: ${{ needs.assemble.outputs.apk_filename }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$APK_FILENAME" =~ ^[A-Za-z0-9._-]+\.apk$ ]]
+          cd fork-apk-assets
+          [[ -f unsigned.apk && ! -L unsigned.apk && ! -e "$APK_FILENAME" ]]
+          umask 077
+          keystore="$RUNNER_TEMP/hoshi-fork-release.p12"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign \
+            --ks "$keystore" --ks-type PKCS12 --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --v4-signing-enabled false --out "$APK_FILENAME" unsigned.apk
+          rm -f unsigned.apk
 
       - name: Verify APK metadata, ABI contents, and signature
         id: verify_apk
@@ -476,9 +522,9 @@ jobs:
           INPUT_VERSION_CODE: ${{ inputs.version_code }}
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_EXPECTED_CERT: ${{ inputs.expected_cert_sha256 }}
-          APK_FILENAME: ${{ steps.meta.outputs.apk_filename }}
-          CHECKSUM_FILENAME: ${{ steps.meta.outputs.checksum_filename }}
-          COMMIT_SHA: ${{ steps.meta.outputs.commit_sha }}
+          APK_FILENAME: ${{ needs.assemble.outputs.apk_filename }}
+          CHECKSUM_FILENAME: ${{ needs.assemble.outputs.checksum_filename }}
+          COMMIT_SHA: ${{ github.sha }}
           REPO_NAME: ${{ github.repository }}
         shell: bash
         run: |
@@ -620,15 +666,10 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.meta.outputs.artifact_name }}
+          name: ${{ needs.assemble.outputs.artifact_name }}
           path: fork-apk-assets/
           if-no-files-found: error
           retention-days: 90
-
-      - name: Clean up release keystore (defense-in-depth)
-        if: always() && inputs.build_type == 'release'
-        shell: bash
-        run: rm -f "${RUNNER_TEMP}/hoshi-fork-release.p12"
 
   publish-release:
     name: Publish Fork GitHub Release
@@ -695,14 +736,18 @@ jobs:
           - **Signing Cert SHA-256**: \`${CERT_SHA256}\`
           - **Commit**: \`${COMMIT_SHA}\`
 
-          Includes Fushi-derived English deinflection & lookup fixes, case-insensitive English Sasayaki SRT matching, and English reading statistics support.
+          Belldandy 会在启动和定期检查时提示正式版更新，也可以在「设置 → 关于」手动检查。仅支持同一签名的 Belldandy 覆盖升级。请勿卸载原有应用。
           See bundled \`LICENSE\` and \`THIRD_PARTY_NOTICES.md\` for GPLv3 and attribution notices.
           EOF
 
-          if gh release view "${TAG}" --repo "${GH_REPO}" >/dev/null 2>&1; then
-            gh release edit "${TAG}" --repo "${GH_REPO}" --title "${APP_LABEL} (${TAG})" --notes-file release_notes.md
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            [[ "$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft -q .isDraft)" == true ]] || {
+              echo "Refusing to overwrite a published release." >&2
+              exit 1
+            }
+            gh release edit "$TAG" --target "$COMMIT_SHA" --repo "${GH_REPO}" --title "${APP_LABEL} (${TAG})" --notes-file release_notes.md
           else
-            gh release create "${TAG}" \
+            gh release create "$TAG" --draft \
               --repo "${GH_REPO}" \
               --target "${COMMIT_SHA}" \
               --title "${APP_LABEL} (${TAG})" \
@@ -716,3 +761,4 @@ jobs:
             "release-assets/LICENSE" \
             "release-assets/THIRD_PARTY_NOTICES.md" \
             --clobber
+          gh release edit "$TAG" --repo "$GH_REPO" --draft=false --latest

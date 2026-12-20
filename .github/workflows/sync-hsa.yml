@@ -1,0 +1,78 @@
+---
+name: Follow HSA stable releases
+"on":
+  schedule:
+    - cron: "23 1,13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: belldandy-stable-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Dorothy-ARM/Hoshi-Reader-Android' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    permissions:
+      contents: write
+      actions: write
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Merge official stable tag into an isolated candidate
+        id: plan
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 tools/sync_hsa.py
+      - name: No stable update
+        if: steps.plan.outputs.candidate == ''
+        run: echo 'Belldandy already covers the current stable HSA version.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Run Android CI on the exact candidate
+        if: steps.plan.outputs.candidate != ''
+        env:
+          BRANCH: ${{ steps.plan.outputs.branch }}
+          SHA: ${{ steps.plan.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          gh workflow run android-ci.yml --ref "$BRANCH"
+          for attempt in {1..24}; do
+            run="$(gh run list -w android-ci.yml --branch "$BRANCH" --event workflow_dispatch \
+              --commit "$SHA" --json databaseId -q '.[0].databaseId // empty')"
+            if [[ -n "$run" ]]; then break; fi
+            sleep 5
+          done
+          [[ "$run" =~ ^[0-9]+$ ]]
+          echo "Candidate CI: https://github.com/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
+          gh run watch "$run" --exit-status --interval 30
+      - name: Fast-forward only the tested SHA and trigger the signed release
+        if: steps.plan.outputs.candidate != ''
+        env:
+          SHA: ${{ steps.plan.outputs.candidate }}
+          UPSTREAM: ${{ steps.plan.outputs.upstream }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          PREVIOUS: ${{ steps.plan.outputs.previous }}
+          RELEASE: ${{ steps.plan.outputs.release }}
+          VERSION: ${{ steps.plan.outputs.name }}
+          CODE: ${{ steps.plan.outputs.code }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" == "$PREVIOUS" ]]
+          [[ "$(gh api "repos/HuangAntimony/Hoshi-Reader-Android/releases/latest" --jq .tag_name)" == "$TAG" ]]
+          [[ "$(gh api "repos/HuangAntimony/Hoshi-Reader-Android/commits/$TAG" --jq .sha)" == "$UPSTREAM" ]]
+          [[ "$(gh run list -w build-fork-apk.yml --branch main --json status -q '[.[] | select(.status != "completed")] | length')" == 0 ]]
+          git push origin "$SHA:refs/heads/main"
+          gh workflow run build-fork-apk.yml --ref main \
+            -f build_type=release -f abi=arm64-v8a -f application_id_suffix=.en \
+            -f app_label=Belldandy -f fork_icon=belldandy -f expected_commit="$SHA" \
+            -f version_code="$CODE" -f version_name="$VERSION" -f publish_release_tag="$RELEASE"
+          echo "Requested $RELEASE from tested commit $SHA." >> "$GITHUB_STEP_SUMMARY"
