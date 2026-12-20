@@ -71,6 +71,7 @@ internal fun String.referencesSelectedSense(): Boolean = senseTokens.any { it in
 
 private val selectedGlossaryTokens = setOf("{selected-glossary}", "{selected-glossary-brief}", "{selected-glossary-no-dictionary}")
 
+@Serializable
 data class EnglishAnkiMiningPayload(
     val expression: String,
     val reading: String = "",

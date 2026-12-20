@@ -1,0 +1,36 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -55,6 +55,7 @@
+     src/language/zh/processor.cpp
+     src/query.cpp
+     src/lookup.cpp
++    src/language/en/lookup.cpp
+     src/hoshidicts_c.cpp
+ )
+
+diff --git a/include/hoshidicts/lookup.hpp b/include/hoshidicts/lookup.hpp
+--- a/include/hoshidicts/lookup.hpp
++++ b/include/hoshidicts/lookup.hpp
+@@ -28,6 +28,8 @@
+                                    const LookupOptions& options = {}) const;
+
+  private:
++  std::vector<LookupResult> lookup_english(const std::string& lookup_string, int max_results, size_t scan_length,
++                                            const LookupOptions& options) const;
+   void filter_by_pos(std::vector<TermResult>& terms, const DeinflectionResult& d) const;
+
+   DictionaryQuery& query_;
+diff --git a/src/lookup.cpp b/src/lookup.cpp
+--- a/src/lookup.cpp
++++ b/src/lookup.cpp
+@@ -371,6 +371,9 @@
+
+ std::vector<LookupResult> Lookup::lookup(const std::string& lookup_string, int max_results, size_t scan_length,
+                                          const LookupOptions& options) const {
++  if (language_.id() == "en") {
++    return lookup_english(lookup_string, max_results, scan_length, options);
++  }
+   std::map<LookupResultKey, LookupResult> result_map;
+   std::map<std::string, std::vector<TermResult>> raw_entries_cache;
+   std::map<HeadwordKey, std::vector<FrequencyEntry>> term_frequency_cache;

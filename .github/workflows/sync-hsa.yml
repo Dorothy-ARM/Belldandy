@@ -1,9 +1,13 @@
 ---
-name: Follow HSA stable releases
+name: Merge an HSA stable release on request
 "on":
-  schedule:
-    - cron: "23 1,13 * * *"
   workflow_dispatch:
+    inputs:
+      publish_after_checks:
+        type: boolean
+        description: "Fast-forward main and sign a release after candidate checks pass"
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -54,7 +58,7 @@ jobs:
           echo "Candidate CI: https://github.com/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
           gh run watch "$run" --exit-status --interval 30
       - name: Fast-forward only the tested SHA and trigger the signed release
-        if: steps.plan.outputs.candidate != ''
+        if: inputs.publish_after_checks && steps.plan.outputs.candidate != ''
         env:
           SHA: ${{ steps.plan.outputs.candidate }}
           UPSTREAM: ${{ steps.plan.outputs.upstream }}

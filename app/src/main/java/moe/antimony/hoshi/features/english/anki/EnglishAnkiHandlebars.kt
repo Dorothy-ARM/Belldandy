@@ -1,6 +1,5 @@
 package moe.antimony.hoshi.features.anki
 
-import androidx.compose.ui.text.TextRange
 import moe.antimony.hoshi.R
 
 internal object EnglishAnkiHandlebarOptions {

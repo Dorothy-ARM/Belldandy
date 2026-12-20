@@ -25,8 +25,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Check original Japanese paths against HSA
+        run: python3 tools/verify_hsa.py
 
       - name: Initialize required submodules
         shell: bash
@@ -124,6 +127,14 @@ jobs:
           ./gradlew --no-daemon --stacktrace \
             "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             test lint assembleDebug
+
+      - name: Build device tests for profile isolation
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Hoshi-Reader-Android'
+        run: ./gradlew --no-daemon "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" :app:assembleDebugAndroidTest
+      - name: Run isolated Android and WebView tests
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Hoshi-Reader-Android'
+        timeout-minutes: 18
+        run: bash tools/test-disposable-android.sh
 
       - name: Upload debug APK
         if: success()

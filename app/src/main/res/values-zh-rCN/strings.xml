@@ -703,8 +703,10 @@
     <string name="anki_selected_glossary_fallback">{selected-glossary} 默认值</string>
     <string name="anki_popup_selection_text_fallback">{popup-selection-text} 默认值</string>
     <string name="anki_fallback_hint">在查词弹窗中长按辞典名选用释义，再次长按取消。也可以直接选中文字。未选辞典或文字时，分别使用对应的默认值。</string>
-    <string name="anki_fetch_confirm_title">刷新牌组和笔记类型？</string>
-    <string name="anki_fetch_confirm_message">保留现有牌组、笔记类型和字段映射。缺失的牌组或笔记类型将改用默认值。更换缺失的笔记类型时，将使用新类型的默认映射。</string>
+    <string name="anki_fetch_confirm_title">重置卡片格式？</string>
+    <string name="english_anki_fetch_confirm_title">刷新牌组和笔记类型？</string>
+    <string name="anki_fetch_confirm_message">获取牌组和模板会将每个卡片格式重置为默认牌组、首个模板及其默认字段映射。名称、图标和标签会保留。</string>
+    <string name="english_anki_fetch_confirm_message">保留现有牌组、笔记类型和字段映射。缺失的牌组或笔记类型将改用默认值。更换缺失的笔记类型时，将使用新类型的默认映射。</string>
     <string name="anki_duplicate_scope_collection">全库</string>
     <string name="anki_duplicate_scope_deck" comment="Duplicate scope label, intentionally matching Anki deck selector label.">牌组</string>
     <string name="anki_duplicate_scope_deck_root">牌组根级</string>

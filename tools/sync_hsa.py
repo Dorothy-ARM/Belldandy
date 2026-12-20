@@ -5,6 +5,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from merge_english import merge_extensions
+
 FORK = "Dorothy-ARM/Hoshi-Reader-Android"
 UPSTREAM = "HuangAntimony/Hoshi-Reader-Android"
 CERT = "5815386cb0ba329b1c87ab16ac318e4bc652d49945571f6fb024a6610910fc36"
@@ -65,10 +67,12 @@ def merge(tag, target):
     if sha("MERGE_HEAD") != target:
         raise RuntimeError("Unexpected merge target")
     # The fork owns its publishing and CI permissions. Never take upstream workflow edits.
-    git("restore", "--source=HEAD", "--staged", "--worktree", "--", ".github/workflows", "tools/sync_hsa.py")
+    git("restore", "--source=HEAD", "--staged", "--worktree", "--", ".github/workflows", "tools/sync_hsa.py",
+        "tools/merge_english.py", "tools/hsa-base.txt", "tools/verify_hsa.py")
     conflicts = git("diff", "--name-only", "--diff-filter=U", stdout=subprocess.PIPE).stdout
     if conflicts:
         raise RuntimeError("Resolve conflicts manually before updating main:\n" + conflicts)
+    merge_extensions(target)
     git("diff", "--cached", "--check")
     git("commit", "-m", f"merge: track upstream HSA {tag}")
     return sha("HEAD")
@@ -76,7 +80,7 @@ def merge(tag, target):
 
 def prepare():
     if os.environ["GITHUB_REPOSITORY"] != FORK or os.environ["GITHUB_REF"] != "refs/heads/main":
-        raise RuntimeError("Only the fork's main branch can schedule updates")
+        raise RuntimeError("Only the fork's main branch can request updates")
     update = plan(latest(UPSTREAM), latest(FORK))
     if not update:
         print("Belldandy already includes the latest HSA stable version.")

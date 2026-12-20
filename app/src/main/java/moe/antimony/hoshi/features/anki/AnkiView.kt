@@ -261,8 +261,8 @@ fun AnkiView(
     }
     if (confirmFetch) {
         HoshiRemovalDialog(
-            title = stringResource(R.string.anki_fetch_confirm_title),
-            message = stringResource(R.string.anki_fetch_confirm_message),
+            title = stringResource(if (uiState.dictionaryLanguageId == "en") R.string.english_anki_fetch_confirm_title else R.string.anki_fetch_confirm_title),
+            message = stringResource(if (uiState.dictionaryLanguageId == "en") R.string.english_anki_fetch_confirm_message else R.string.anki_fetch_confirm_message),
             label = stringResource(R.string.action_confirm),
             onDismiss = { confirmFetch = false },
             onConfirm = { fetchAnki() },

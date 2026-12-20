@@ -118,8 +118,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Check original Japanese paths against HSA
+        run: python3 tools/verify_hsa.py
 
       - name: Initialize required submodules and apply English patch
         shell: bash
@@ -287,8 +290,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Check original Japanese paths against HSA
+        run: python3 tools/verify_hsa.py
 
       - name: Initialize required submodules and apply English patch
         shell: bash

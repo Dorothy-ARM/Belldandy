@@ -44,7 +44,6 @@ internal object EnglishSasayakiCueAudioRangeResolver {
         val index = cues.indexOfFirst { it.id == cue.id }
         if (index < 0) return cue.audioRange()
 
-
         val isEnglishSubtitle = matchData.source == SasayakiMatchSource.Subtitles &&
             SasayakiEnglishProjection.isLatinDominantMatchData(matchData) &&
             !SasayakiEnglishProjection.containsCjkOrHangul(sentence) &&

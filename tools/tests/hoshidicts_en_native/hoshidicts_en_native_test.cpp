@@ -571,6 +571,17 @@ void test_lookup_and_redirect_guard() {
 
   // Japanese session redirects must remain completely unaffected by the English-only guard
   const Lookup ja_lookup(query, language::get("ja"));
+  // Exercise alternating lookups on the same query without leaking the English guard.
+  for (int iteration = 0; iteration < 1000; ++iteration) {
+    const auto english = en_lookup.lookup("seeded", 16, 32);
+    const auto japanese = ja_lookup.lookup("食べた", 16, 32);
+    EXPECT(std::ranges::any_of(english, [](const LookupResult& r) {
+             return r.term.expression == "seed" && r.matched == "seeded";
+           }), "alternating English lookup");
+    EXPECT(std::ranges::any_of(japanese, [](const LookupResult& r) {
+             return r.term.expression == "食う" && r.matched == "食べた";
+           }), "alternating Japanese lookup");
+  }
   const auto ja_res = ja_lookup.lookup("食べた", 16, 32);
   EXPECT(std::ranges::any_of(ja_res, [](const LookupResult& r) {
            return r.term.expression == "食う" && r.matched == "食べた";

@@ -125,13 +125,13 @@ class AnkiFieldTemplatesTest {
         val model = AnkiNoteType(7, "Lapis-EN", listOf("ExpressionReading"))
         val format = AnkiCardFormat(id = "1", name = "Word", selectedDeckId = 88, selectedNoteTypeId = 7,
             selectedNoteTypeName = "Old", fieldMappings = mapOf("Gone" to "custom"))
-        val result = format.refreshed(decks, listOf(model), "en")
+        val result = format.refreshedEnglish(decks, listOf(model), "en")
         assertEquals(2L, result.selectedDeckId)
         assertEquals("Lapis-EN", result.selectedNoteTypeName)
         assertEquals(format.fieldMappings, result.fieldMappings)
-        val replaced = format.copy(selectedNoteTypeId = 99).refreshed(decks, listOf(model), "en")
+        val replaced = format.copy(selectedNoteTypeId = 99).refreshedEnglish(decks, listOf(model), "en")
         assertEquals(mapOf("ExpressionReading" to "{phonetic-transcriptions}"), replaced.fieldMappings)
-        assertEquals(result, result.copy(selectedNoteTypeId = 99).refreshed(decks, listOf(model), "en"))
+        assertEquals(result, result.copy(selectedNoteTypeId = 99).refreshedEnglish(decks, listOf(model), "en"))
     }
 
     @Test
