@@ -382,6 +382,7 @@ void test_lookup_and_redirect_guard() {
     ["win","","","v",0,["to triumph"],1,""],
     ["don't","","","",0,["do not"],1,""],
     ["y’all","","","",0,["you all"],1,""],
+    ["ma\u2019am","","","",0,["madam"],1,""],
     ["take","","","v",0,["to grasp"],1,""],
     ["take off","","","v",0,["to depart"],1,""],
     ["give","","","v",0,["to hand over"],1,""],
@@ -515,6 +516,11 @@ void test_lookup_and_redirect_guard() {
            return r.term.expression == "can" && r.matched == "can\xca\xbct";
          }),
          "can<U+02BC>t -> can");
+
+  const auto escaped_headword = en_lookup.lookup("ma'am", 16, 32);
+  EXPECT(std::ranges::any_of(escaped_headword, [](const LookupResult& r) {
+           return r.term.expression == "ma\xe2\x80\x99" "am" && r.matched == "ma'am";
+         }), "ASCII apostrophe resolves a JSON-escaped dictionary headword");
 
   const auto ascii_to_curly = en_lookup.lookup("y'all", 16, 32);
   EXPECT(std::ranges::any_of(ascii_to_curly, [](const LookupResult& r) {

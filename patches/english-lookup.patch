@@ -1,8 +1,7 @@
 diff --git a/src/language/en/lookup.cpp b/src/language/en/lookup.cpp
-index f612578..ca7181d 100644
 --- a/src/language/en/lookup.cpp
 +++ b/src/language/en/lookup.cpp
-@@ -290,19 +290,66 @@ std::vector<TraceCandidate> make_lookup_trace_candidates(const DeinflectionResul
+@@ -290,18 +290,65 @@
    return candidates;
  }
 
@@ -63,14 +62,13 @@ index f612578..ca7181d 100644
    for (const auto& source_candidate : source_candidates) {
      if (results.size() >= kMaxDictionaryRedirectBranches || generated_candidates >= kMaxDictionaryRedirectCandidates) {
        return;
-     }
++    }
 +    if (redirect_is_inflection && has_inflection_trace(source_candidate)) {
 +      continue;
-+    }
+     }
      TraceCandidate candidate = source_candidate;
      candidate.deinflected = redirect.form_of;
-     candidate.source = candidate.trace.empty() ? TraceSource::Dictionary
-@@ -328,7 +375,8 @@ std::vector<DictionaryRedirectResult> get_dictionary_deinflections(const std::ve
+@@ -328,7 +375,8 @@
                                                                     const std::vector<TraceCandidate>& source_candidates,
                                                                     const std::vector<std::string>& visited,
                                                                     std::set<DictionaryRedirectKey>& seen,
@@ -80,7 +78,7 @@ index f612578..ca7181d 100644
    std::vector<DictionaryRedirectResult> results;
 
    for (const auto& term : terms) {
-@@ -337,7 +385,8 @@ std::vector<DictionaryRedirectResult> get_dictionary_deinflections(const std::ve
+@@ -337,7 +385,8 @@
          continue;
        }
        for (const auto& redirect : glossary.redirects) {
@@ -90,7 +88,29 @@ index f612578..ca7181d 100644
          if (results.size() >= kMaxDictionaryRedirectBranches ||
              generated_candidates >= kMaxDictionaryRedirectCandidates) {
            return results;
-@@ -478,9 +527,10 @@ std::vector<LookupResult> Lookup::lookup(const std::string& lookup_string, int m
+@@ -382,6 +431,21 @@
+     }
+
+     auto terms = query_.query_raw_entries(expression);
++    // The shared importer indexes raw JSON headwords. Some dictionaries encode
++    // the typographic apostrophe as six ASCII bytes. Query that key only in
++    // English, then restore the display spelling before grouping results.
++    const std::string apostrophe = "\xe2\x80\x99";
++    if (expression.find(apostrophe) != std::string::npos) {
++      std::string escaped = expression;
++      for (size_t i = 0; (i = escaped.find(apostrophe, i)) != std::string::npos; i += 6) {
++        escaped.replace(i, apostrophe.size(), "\\u2019");
++      }
++      for (auto& term : query_.query_raw_entries(escaped)) {
++        if (term.expression == escaped) term.expression = expression;
++        if (term.reading == escaped) term.reading = expression;
++        terms.push_back(std::move(term));
++      }
++    }
+     raw_entries_cache.emplace(expression, terms);
+     return terms;
+   };
+@@ -478,9 +542,10 @@
                make_lookup_trace_candidates(deinflection, postprocessed.text, variant.steps + postprocessed.steps);
            std::set<DictionaryRedirectKey> seen_dictionary_deinflections;
            size_t generated_dictionary_deinflections = 0;
@@ -102,7 +122,7 @@ index f612578..ca7181d 100644
            std::ranges::reverse(dictionary_deinflections);
            add_lookup_terms(search_str, trace_candidates, std::move(terms));
 
-@@ -491,7 +541,7 @@ std::vector<LookupResult> Lookup::lookup(const std::string& lookup_string, int m
+@@ -491,7 +556,7 @@
              filter_by_pos(redirected_terms, dictionary_redirect.deinflection);
              auto nested_redirects = get_dictionary_deinflections(
                  redirected_terms, dictionary_redirect.deinflection.trace_candidates, dictionary_redirect.visited,

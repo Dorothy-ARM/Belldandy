@@ -116,7 +116,10 @@ class SasayakiSubtitleExportTest {
         destination.writeText("keep")
         withContext(Dispatchers.Main) { model.save(Uri.fromFile(destination)) }
         val failed = withTimeout(5000) { model.uiState.first { !it.busy } }
-        assertEquals(UiText.Resource(R.string.sasayaki_srt_export_failed), failed.message)
+        val failure = failed.message as UiText.Joined
+        assertEquals(2, failure.parts.size)
+        assertEquals(UiText.Resource(R.string.sasayaki_srt_export_failed), failure.parts.first())
+        assertTrue((failure.parts.last() as UiText.Literal).value.contains(missing.name))
         assertEquals("keep", destination.readText())
         prepare()
         withContext(Dispatchers.Main) { model.launchFailed() }
