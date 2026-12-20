@@ -59,28 +59,14 @@ object SasayakiMatcher {
         val cursor: Int,
     )
 
-    fun match(
-        book: EpubBook,
-        cues: List<SasayakiCue>,
-        english: Boolean = true,
-        checkCancellation: () -> Unit = {},
-    ): SasayakiMatchData {
-        checkCancellation()
-        if (english && SasayakiEnglishProjection.shouldUseEnglishAlignment(book = book, cues = cues)) {
-            return SasayakiEnglishAligner.match(
-                book = book,
-                cues = cues,
-                checkCancellation = checkCancellation,
-            )
-        }
+    fun match(book: EpubBook, cues: List<SasayakiCue>): SasayakiMatchData {
         val chapterTexts = mutableListOf<IntArray>()
         val chapters = mutableListOf<ChapterRange>()
         var sourceLength = 0
-        SasayakiSource.includedChapters(book).forEach { (chapterIndex, chapter) ->
-            checkCancellation()
-            val codePoints = chapter.html.filteredReaderText().codePointsArray()
+        SasayakiSource.chapters(book).forEach { chapter ->
+            val codePoints = chapter.text
             chapters += ChapterRange(
-                chapterIndex = chapterIndex,
+                chapterIndex = chapter.index,
                 start = sourceLength,
                 length = codePoints.size,
             )
@@ -90,17 +76,12 @@ object SasayakiMatcher {
         val source = IntArray(sourceLength)
         var sourceOffset = 0
         chapterTexts.forEach { chapterText ->
-            if (english) {
-                for (i in chapterText.indices) source[sourceOffset + i] = Character.toLowerCase(chapterText[i])
-            } else {
-                chapterText.copyInto(source, destinationOffset = sourceOffset)
-            }
+            chapterText.copyInto(source, destinationOffset = sourceOffset)
             sourceOffset += chapterText.size
         }
 
         val matchCues = cues.map { cue ->
-            val text = cue.text.filteredReaderText().codePointsArray()
-            MatchCue(cue = cue, text = if (english) text.foldCodePointCase() else text)
+            MatchCue(cue = cue, text = cue.text.filteredReaderText().codePointsArray())
         }
         val startAlignment = selectStartAlignment(
             source = source,
@@ -129,7 +110,6 @@ object SasayakiMatcher {
         }
 
         while (cueIndex < matchCues.size) {
-            if ((cueIndex and 63) == 0) checkCancellation()
             val (cue, chars) = matchCues[cueIndex]
             if (chars.isEmpty()) {
                 unresolvedStartIndex = unresolvedStartIndex ?: cueIndex
@@ -498,6 +478,3 @@ object SasayakiMatcher {
 
 internal fun String.codePointsArray(): IntArray =
     codePoints().toArray()
-
-private fun IntArray.foldCodePointCase(): IntArray =
-    IntArray(size) { index -> Character.toLowerCase(this[index]) }

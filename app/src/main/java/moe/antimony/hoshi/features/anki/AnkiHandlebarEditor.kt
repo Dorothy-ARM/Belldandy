@@ -81,7 +81,8 @@ private fun HandlebarPicker(
     var style by rememberSaveable { mutableStateOf(GlossaryStyle.Full) }
     val resources = LocalResources.current
     val choices = remember(dictionaryNames, english, resources.configuration.locales) {
-        AnkiHandlebarOptions.choices(dictionaryNames, english, resources::getString)
+        if (english) EnglishAnkiHandlebarOptions.choices(dictionaryNames, true, resources::getString)
+        else AnkiHandlebarOptions.choices(dictionaryNames, resources::getString)
     }
     val query = search.text.toString().trim()
     val matches = remember(choices, group, query, style) {

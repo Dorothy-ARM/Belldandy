@@ -39,7 +39,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("1", 2.0, 4.0, """"Give it to me quick," said Della."""),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1"), result.matches.map { it.id })
         assertEquals(0, result.unmatched)
@@ -74,7 +74,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("2", 2.5, 5.0, "Harry stepped inside and looked around the room."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "2"), result.matches.map { it.id })
         assertEquals(1, result.unmatched)
@@ -111,7 +111,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("2", 6.0, 9.0, third),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1", "2"), result.matches.map { it.id })
         assertEquals(0, result.unmatched)
@@ -150,7 +150,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("4", 6.0, 8.0, "Outside the rain hammered steadily against the glass."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         // Ambiguous "Good night." (appears twice before anchor) must stay unmatched,
         // while unique tight "Hello." immediately preceding the first anchor is recovered.
@@ -193,7 +193,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("3", 8.0, 10.0, "Instantly the wicked woman gave a loud cry of fear."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "2", "3"), result.matches.map { it.id })
         assertEquals(1, result.unmatched)
@@ -220,7 +220,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("3", 3.5, 5.5, "Everybody stopped at once."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1", "2", "3"), result.matches.map { it.id })
         assertEquals(0, result.unmatched)
@@ -247,7 +247,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("3", 5.0, 7.0, "Everyone nodded at once."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1", "2", "3"), result.matches.map { it.id })
         assertEquals(0, result.unmatched)
@@ -288,7 +288,7 @@ class SasayakiEnglishAlignerTest {
         val cues = listOf(SasayakiCue("open", 0.0, 1.0, "Initial story line that locks the cursor before a long interruption.")) +
             garbageCues + resumedCues
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("open", "r0", "r1", "r2", "r3"), result.matches.map { it.id })
         assertEquals(44, result.unmatched)
@@ -332,7 +332,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("7", 13.5, 17.0, "They were the last people you'd expect to be involved in anything strange or mysterious."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1", "3", "4", "5", "6", "7"), result.matches.map { it.id })
         assertEquals(1, result.unmatched)
@@ -368,7 +368,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("4", 10.0, 12.0, "She walked quietly back to the small wooden table."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1", "2", "3", "4"), result.matches.map { it.id })
         assertEquals(0, result.unmatched)
@@ -437,7 +437,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("10", 23.0, 26.0, "Dorothy sat up and noticed that the house was not moving nor was it dark."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("2", "3", "4", "7", "8", "9", "10"), result.matches.map { it.id })
         assertEquals(4, result.unmatched)
@@ -482,7 +482,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("7", 14.0, 16.0, "The next day would be Christmas and she had nothing else."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "3", "4", "5", "6", "7"), result.matches.map { it.id })
         assertEquals(2, result.unmatched)
@@ -504,7 +504,7 @@ class SasayakiEnglishAlignerTest {
                 SasayakiCue("m$i", i + 61.0, i + 62.0, "Completely different mismatched transcript line number $i here.")
             }
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(0, result.matches.size)
         assertEquals(cues.size, result.unmatched)
@@ -524,7 +524,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("0", 0.0, 2.0, "First half of the sentence second half of the sentence"),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(0, result.matches.size)
         assertEquals(1, result.unmatched)
@@ -589,7 +589,7 @@ class SasayakiEnglishAlignerTest {
             @Suppress("DEPRECATION")
             val threadId = Thread.currentThread().id
             val before = allocationBean.getThreadAllocatedBytes(threadId)
-            val result = SasayakiMatcher.match(book = book, cues = testCues)
+            val result = EnglishSasayakiMatcher.match(book = book, cues = testCues)
             val allocated = allocationBean.getThreadAllocatedBytes(threadId) - before
             assertEquals(0, result.matches.size)
             assertEquals(cueCount, result.unmatched)
@@ -637,7 +637,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("4", 8.0, 10.0, "She walked back to the wooden house."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1", "2", "3", "4"), result.matches.map { it.id })
         assertEquals(0, result.unmatched)
@@ -694,7 +694,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("8", 18.0, 19.5, "Home Again."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1", "2", "3", "4", "5", "6", "7", "8"), result.matches.map { it.id })
         assertEquals(0, result.unmatched)
@@ -778,7 +778,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("2", 4.0, 6.0, "Another completely unrelated sentence from another book."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(0, result.matches.size)
         assertEquals(3, result.unmatched)
@@ -804,7 +804,7 @@ class SasayakiEnglishAlignerTest {
         var checks = 0
         var aborted = false
         try {
-            SasayakiMatcher.match(book, cues) {
+            EnglishSasayakiMatcher.match(book, cues) {
                 checks += 1
                 if (checks >= 3) throw IllegalStateException("cancelled-for-test")
             }
@@ -869,7 +869,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("1", 3.0, 6.0, "Her favorite color was bright emerald green across the valley."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1"), result.matches.map { it.id })
         assertEquals(listOf(0, 2), result.matches.map { it.chapterIndex })
@@ -902,7 +902,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("1", 3.0, 6.0, "Her favorite color was bright emerald green across the valley."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1"), result.matches.map { it.id })
         assertEquals(listOf(0, 1), result.matches.map { it.chapterIndex })
@@ -941,7 +941,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("anchor2", 7.0, 9.0, "She waited quietly by the wooden fence until sunset."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("anchor1", "anchor2"), result.matches.map { it.id })
         assertEquals(3, result.unmatched)
@@ -975,7 +975,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("line3", 6.5, 9.0, "Later that evening he returned home before the rain began."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("line1", "line2", "line3"), result.matches.map { it.id })
         assertEquals(1, result.unmatched)
@@ -1005,7 +1005,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("1", 3.0, 6.0, "The letter was dated nineteen hundred and five in neat blue ink."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1"), result.matches.map { it.id })
         assertEquals(0, result.unmatched)
@@ -1052,7 +1052,7 @@ class SasayakiEnglishAlignerTest {
         var checks = 0
         var aborted = false
         try {
-            SasayakiMatcher.match(book, cues) {
+            EnglishSasayakiMatcher.match(book, cues) {
                 checks += 1
                 if (checks >= 2) throw IllegalStateException("jp-cancelled")
             }
@@ -1086,7 +1086,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("5", 6.0, 8.0, "Hogwarts Express whistled loudly as the steam rose above the tracks."),
         )
 
-        val result = SasayakiMatcher.match(book, wrongBookCues)
+        val result = EnglishSasayakiMatcher.match(book, wrongBookCues)
 
         assertEquals(0, result.matches.size)
         assertEquals(wrongBookCues.size, result.unmatched)
@@ -1109,7 +1109,7 @@ class SasayakiEnglishAlignerTest {
         )
         val cues = lines.mapIndexed { i, text -> SasayakiCue("$i", i.toDouble(), i + 1.0, text) }
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1", "2", "3", "4", "5"), result.matches.map { it.id })
         assertEquals(0, result.unmatched)
@@ -1135,7 +1135,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("2", 4.0, 7.0, "Dorothy stepped into the bright hall."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("0", "1", "2"), result.matches.map { it.id })
         assertEquals("chapterxiv".length, result.matches[0].length)
@@ -1169,7 +1169,7 @@ class SasayakiEnglishAlignerTest {
             SasayakiCue("a2", 4.0, 6.5, "She waited quietly by the wooden fence until sunset."),
         )
 
-        val result = SasayakiMatcher.match(book, cues)
+        val result = EnglishSasayakiMatcher.match(book, cues)
 
         assertEquals(listOf("a1", "a2"), result.matches.map { it.id })
         assertEquals(1, result.unmatched)

@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.di.DefaultDispatcher
 import moe.antimony.hoshi.features.reader.ReaderSettingsRepository
 import moe.antimony.hoshi.features.sync.SyncReloadScheduler
@@ -168,17 +167,6 @@ internal class StatisticsViewModel internal constructor(
             try {
                 val loaded = repository.loadSnapshot()
                 if (generation == reloadGeneration) {
-                    val availableLanguages = availableStatisticsLanguages(loaded.days)
-                    val showLanguageFilter = availableLanguages.size > 1 ||
-                        ContentLanguageProfile.EnglishLanguageId in availableLanguages
-                    selection.update { current ->
-                        val selected = current.selectedLanguageId
-                        if (selected != null && (!showLanguageFilter || selected !in availableLanguages)) {
-                            current.copy(selectedLanguageId = null, referenceDate = null, selectedBucketKey = null)
-                        } else {
-                            current
-                        }
-                    }
                     snapshot.value = loaded
                     loadedVersion = version
                     // A write during a read must not be acknowledged by the older snapshot.
@@ -206,21 +194,11 @@ internal class StatisticsViewModel internal constructor(
             is StatisticsEvent.SelectDailyTargetType -> updateTargets {
                 it.copy(dailyTargetType = event.type)
             }
-            is StatisticsEvent.SelectDailyWordTargetType -> updateTargets {
-                it.copy(dailyWordTargetType = event.type)
-            }
             is StatisticsEvent.UpdateDailyCharacterTarget -> updateTargets {
                 it.copy(dailyCharacterTarget = event.characters).coerceStatisticsTargetSettings()
             }
-            is StatisticsEvent.UpdateDailyWordTarget -> updateTargets {
-                it.copy(dailyWordTarget = event.words).coerceStatisticsTargetSettings()
-            }
             is StatisticsEvent.UpdateDailyDurationTargetMinutes -> updateTargets {
                 it.copy(dailyDurationTargetMinutes = event.minutes).coerceStatisticsTargetSettings()
-            }
-            is StatisticsEvent.SelectLanguage -> selection.update { current ->
-                if (event.languageId == current.selectedLanguageId) current
-                else current.copy(selectedLanguageId = event.languageId, referenceDate = null, selectedBucketKey = null)
             }
             is StatisticsEvent.SelectRangeMode -> selection.update { current ->
                 current.copy(rangeMode = event.mode, referenceDate = null, selectedBucketKey = null)
@@ -284,7 +262,6 @@ internal class StatisticsViewModel internal constructor(
 private data class StatisticsSelectionState(
     val today: LocalDate,
     val resetMinutes: Int? = null,
-    val selectedLanguageId: String? = null,
     val rangeMode: StatisticsRangeMode = StatisticsRangeMode.Week,
     val referenceDate: LocalDate? = null,
     val selectedBucketKey: String? = null,
@@ -300,25 +277,18 @@ private fun buildStatisticsUiState(
 ): StatisticsUiState {
     val snapshot = loadedSnapshot ?: StatisticsSnapshot(days = emptyList(), availableYears = emptyList())
     val today = selection.today
-    val availableLanguages = availableStatisticsLanguages(snapshot.days)
-    val showLanguageFilter = availableLanguages.size > 1 ||
-        ContentLanguageProfile.EnglishLanguageId in availableLanguages
-    val effectiveLanguageId = selection.selectedLanguageId
-        ?.takeIf { showLanguageFilter && it in availableLanguages }
-    val usesWords = isWordMetricLanguage(effectiveLanguageId)
-    val scopedDays = filterStatisticsDaysByLanguage(snapshot.days, effectiveLanguageId)
-    val daysByDate = scopedDays.associateBy { it.date }
+    val daysByDate = snapshot.days.associateBy { it.date }
     val rangeMode = selection.rangeMode
-    val activity = scopedDays.filter { it.isActiveReadingDay() && !it.date.isAfter(today) }
+    val activity = snapshot.days.filter { it.isActiveReadingDay() && !it.date.isAfter(today) }
     val firstDate = activity.minOfOrNull { it.date } ?: today
     val earliestPeriod = selectedStatisticsRange(rangeMode, firstDate, today, firstDate).start
     val anchor = minOf(selection.referenceDate ?: today, today).coerceAtLeast(earliestPeriod)
     val selectedRange = selectedStatisticsRange(rangeMode, anchor, today, firstDate)
     val pageCount = statisticsPeriodPageCount(rangeMode, firstDate, today)
     val selectedPage = (pageCount - statisticsPeriodPageCount(rangeMode, anchor, today)).coerceIn(0, pageCount - 1)
-    val heatLevels = readingHeatLevels(activity, usesWords)
+    val heatLevels = readingHeatLevels(activity)
     val rangeDays = activity.filter { selectedRange.contains(it.date) }
-    val rangeSummary = overviewRangeSummary(scopedDays, settings, rangeMode, anchor, today, usesWords = usesWords)
+    val rangeSummary = overviewRangeSummary(snapshot.days, settings, rangeMode, anchor, today)
     val trendPoints = trendPoints(rangeMode, selectedRange, rangeDays)
     val selectedBucket = selection.selectedBucketKey?.let { statisticsTrendBucket(rangeMode, it) }
         ?.takeIf { !it.end.isBefore(selectedRange.start) && !it.start.isAfter(selectedRange.end) && !it.start.isAfter(today) }
@@ -327,7 +297,7 @@ private fun buildStatisticsUiState(
     return StatisticsUiState(
         hasSnapshot = loadedSnapshot != null,
         isLoading = isLoading,
-        today = todaySummary(daysByDate, today, settings, usesWords),
+        today = todaySummary(daysByDate, today, settings),
         settings = StatisticsTargetSettingsUi(
             values = settings.coerceStatisticsTargetSettings(),
             isEditorVisible = selection.isTargetEditorVisible,
@@ -347,17 +317,17 @@ private fun buildStatisticsUiState(
                 val pageRange = selectedStatisticsRange(rangeMode, pageAnchor, today, firstDate)
                 StatisticsChartPage(
                     points = trendPoints(rangeMode, pageRange, activity.filter { pageRange.contains(it.date) }),
-                    averageSeconds = overviewRangeSummary(activity, settings, rangeMode, pageAnchor, today, usesWords = usesWords).averageReadingSecondsPerBucket,
+                    averageSeconds = overviewRangeSummary(activity, settings, rangeMode, pageAnchor, today).averageReadingSecondsPerBucket,
                 )
             },
-            summary = if (selectedBucket != null) aggregateRange(detailDays, settings, usesWords) else rangeSummary,
+            summary = if (selectedBucket != null) aggregateRange(detailDays, settings) else rangeSummary,
             selectedBucket = selectedBucket,
             trendAverageSeconds = rangeSummary.averageReadingSecondsPerBucket,
             periodChangePercent = rangeSummary.averageReadingTimeChangePercent,
             trendPoints = trendPoints,
             distributionRows = distributionRows,
         ),
-        history = statisticsHistorySummary(scopedDays, today, settings, usesWords),
+        history = statisticsHistorySummary(snapshot.days, today, settings),
         emptyState = StatisticsEmptyState(
             hasAnyStatistics = snapshot.days.isNotEmpty(),
             hasPartialReadError = snapshot.skippedCorruptBookIds.isNotEmpty(),
@@ -371,7 +341,5 @@ private fun buildStatisticsUiState(
                 })
             },
         ),
-        availableLanguages = availableLanguages,
-        selectedLanguageId = effectiveLanguageId,
     )
 }

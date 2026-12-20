@@ -7,19 +7,14 @@ import org.junit.Test
 
 class AnkiFieldTemplatesTest {
     @Test
-    fun japaneseManualFetchUsesUpstreamDefaultsAndEnglishPreservesItsBinding() {
+    fun englishManualFetchPreservesItsBinding() {
         val decks = listOf(AnkiDeck(1, "Default"), AnkiDeck(2, "Mining"))
         val models = listOf(AnkiNoteType(3, "Lapis", listOf("Expression")), AnkiNoteType(4, "Basic", listOf("Front")))
         val format = AnkiCardFormat(
             id = "a", name = "Word", selectedDeckId = 1, selectedNoteTypeId = 4,
             fieldMappings = mapOf("Front" to "custom"), tags = "tag",
         )
-        val japanese = format.refreshed(decks, models, "ja")
-        assertEquals(2L, japanese.selectedDeckId)
-        assertEquals(3L, japanese.selectedNoteTypeId)
-        assertEquals(mapOf("Expression" to "{expression}"), japanese.fieldMappings)
-        assertEquals(format.tags, japanese.tags)
-        val english = format.refreshed(decks, models, "en")
+        val english = format.refreshedEnglish(decks, models, "en")
         assertEquals(1L, english.selectedDeckId)
         assertEquals(format.fieldMappings, english.fieldMappings)
     }
@@ -31,13 +26,13 @@ class AnkiFieldTemplatesTest {
             val model = AnkiNoteType(7, name, fields)
             assertEquals(
                 mapOf("Expression" to "{expression}", "ExpressionReading" to "{phonetic-transcriptions}", "SelectionText" to "{selection-or-sense}"),
-                AnkiFieldTemplates.defaultMappings(model, "en"),
+                EnglishAnkiFieldTemplates.defaultMappings(model, "en"),
             )
             val custom = mapOf("Expression" to "manual")
-            assertEquals(custom, AnkiFieldTemplates.applyDefaultsIfUnmapped(model, custom, "en"))
+            assertEquals(custom, EnglishAnkiFieldTemplates.applyDefaultsIfUnmapped(model, custom, "en"))
         }
-        for (language in listOf("ja", "zh", "ko")) {
-            assertEquals("{reading}", AnkiFieldTemplates.defaultMappings(AnkiNoteType(7, "Lapis", fields), language)["ExpressionReading"])
+        run {
+            assertEquals("{reading}", AnkiFieldTemplates.defaultMappings(AnkiNoteType(7, "Lapis", fields))["ExpressionReading"])
         }
     }
 
@@ -46,7 +41,7 @@ class AnkiFieldTemplatesTest {
         val model = AnkiNoteType(7, "Lapis-EN", listOf(
             "Expression", "SelectionText", "MainDefinition", "Glossary", "IsWordAndSentenceCard", "SentenceAudio",
         ))
-        val preset = AnkiFieldTemplates.defaultMappings(model, "en") +
+        val preset = EnglishAnkiFieldTemplates.defaultMappings(model, "en") +
             mapOf("IsWordAndSentenceCard" to "1", "SentenceAudio" to "{sentence-audio}")
         val focus = mapOf("Expression" to "have", "SelectionText" to "x".repeat(43000),
             "IsWordAndSentenceCard" to "1", "SentenceAudio" to "[sound:voice.mp3]")
@@ -62,7 +57,7 @@ class AnkiFieldTemplatesTest {
     @Test
     fun oversizedEnglishNotesKeepWholePagesAndNeverLoseTheLastDefinition() {
         val model = AnkiNoteType(7, "Lapis-EN", listOf("Expression", "SelectionText", "MainDefinition", "Glossary"))
-        val preset = AnkiFieldTemplates.defaultMappings(model, "en")
+        val preset = EnglishAnkiFieldTemplates.defaultMappings(model, "en")
         val full = mapOf("Expression" to "run", "SelectionText" to "move", "MainDefinition" to "first", "Glossary" to "all")
         val huge = "英".repeat(DirectNoteCharacterBudget)
         val large = full + ("Glossary" to huge)
@@ -75,7 +70,7 @@ class AnkiFieldTemplatesTest {
         fun rejected(block: () -> Unit) {
             assertTrue(runCatching(block).exceptionOrNull() is AnkiNoteTooLargeException)
         }
-        val payload = AnkiMiningPayload.fromJson("""{"expression":"run","aggregateOmitted":true}""")
+        val payload = EnglishAnkiMiningPayload.fromJson("""{"expression":"run","aggregateOmitted":true}""")
         assertTrue(payload.aggregateOmitted)
         val omitted = full + ("Glossary" to "") + ("MainDefinition" to "")
         assertEquals(full - "Glossary" - "MainDefinition",
@@ -112,16 +107,16 @@ class AnkiFieldTemplatesTest {
         val lapis = AnkiNoteType(1, "Lapis", fields)
         val target = AnkiNoteType(2, "Lapis-EN", fields + "ContextNote")
         val old = AnkiFieldTemplates.defaultMappings(lapis)
-        val english = AnkiFieldTemplates.defaultMappings(target, "en")
-        fun switched(current: Map<String, String>) = AnkiFieldTemplates.applyDefaultsIfUnmapped(target, current, "en")
+        val english = EnglishAnkiFieldTemplates.defaultMappings(target, "en")
+        fun switched(current: Map<String, String>) = EnglishAnkiFieldTemplates.applyDefaultsIfUnmapped(target, current, "en")
         assertEquals(english, switched(old))
         assertEquals(english, switched(emptyMap()))
         for (custom in listOf(old - "PitchPosition", old + ("Sentence" to "custom"),
             old + ("Inactive" to "custom"), mapOf("Expression" to ""), mapOf("Other" to "custom"))) {
             assertEquals(custom, switched(custom))
         }
-        assertEquals(old, AnkiFieldTemplates.applyDefaultsIfUnmapped(target, old, "ja"))
-        assertEquals(old, AnkiFieldTemplates.applyDefaultsIfUnmapped(lapis, old, "en"))
+        assertEquals(old, AnkiFieldTemplates.applyDefaultsIfUnmapped(target, old))
+        assertEquals(old, EnglishAnkiFieldTemplates.applyDefaultsIfUnmapped(lapis, old, "en"))
     }
 
     @Test

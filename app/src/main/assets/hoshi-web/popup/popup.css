@@ -604,32 +604,3 @@ html[data-hoshi-eink-mode="true"] .pronunciation-nasal-indicator {
     background-color: rgba(160, 160, 160, 0.4) !important;
     color: inherit;
 }
-
-.sense-select-btn {
-    display: inline-block;
-    vertical-align: baseline;
-    margin-inline-end: .4em;
-    border: 1px solid currentColor;
-    border-radius: .25em;
-    padding: 0 .32em;
-    min-width: 1.65em;
-    font: bold .82em/1.2 sans-serif;
-    color: var(--text-color);
-    background: transparent;
-    user-select: none;
-    -webkit-user-select: none;
-    touch-action: manipulation;
-}
-.sense-selected {
-    outline: 1px solid currentColor;
-    outline-offset: 1px;
-}
-.sense-select-btn[aria-pressed="true"] {
-    color: var(--background-color, Canvas);
-    background: var(--text-color);
-}
-html[data-hoshi-eink-mode="true"] .sense-select-btn {
-    transition: none;
-    border-radius: 0;
-    font-weight: bold;
-}

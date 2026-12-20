@@ -41,7 +41,6 @@ internal object AnkiHandlebarOptions {
 
     fun choices(
         dictionaryNames: List<String>,
-        english: Boolean = false,
         label: (Int) -> String,
     ): List<HandlebarChoice> = buildList {
         fun term(name: String, title: Int, help: Int) {
@@ -62,10 +61,6 @@ internal object AnkiHandlebarOptions {
         glossary("glossary", R.string.anki_handle_glossary, R.string.anki_handle_glossary_hint)
         glossary("glossary-first", R.string.anki_handle_first, R.string.anki_handle_first_hint)
         glossary("selected-glossary", R.string.anki_handle_selected, R.string.anki_handle_selected_hint)
-        if (english) {
-            glossary("selected-sense", R.string.anki_handle_sense, R.string.anki_handle_sense_hint)
-            glossary("selection-or-sense", R.string.anki_handle_selection_sense, R.string.anki_handle_selection_sense_hint)
-        }
         glossary("monolingual-definition", R.string.anki_handle_monolingual, R.string.anki_handle_monolingual_hint)
         glossary("bilingual-definition", R.string.anki_handle_bilingual, R.string.anki_handle_bilingual_hint)
         glossary("monolingual-definition-fallback", R.string.anki_handle_mono_first, R.string.anki_handle_mono_first_hint)

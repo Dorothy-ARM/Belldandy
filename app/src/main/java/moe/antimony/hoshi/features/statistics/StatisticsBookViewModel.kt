@@ -26,10 +26,6 @@ internal data class StatisticsSessionDraft(
     val characters: String,
     val hours: String,
     val minutes: String,
-    val usesWords: Boolean = false,
-    val initialCharacters: String = characters,
-    val initialHours: String = hours,
-    val initialMinutes: String = minutes,
 ) {
     val totalMinutes: Int?
         get() {
@@ -37,45 +33,12 @@ internal data class StatisticsSessionDraft(
             val m = minutes.toIntOrNull()?.takeIf { it in 0..59 } ?: return null
             return (h.toLong() * 60 + m).takeIf { it <= Int.MAX_VALUE }?.toInt()
         }
-    val countChanged: Boolean
-        get() {
-            val current = characters.toIntOrNull()
-            val initial = initialCharacters.toIntOrNull()
-            return if (current != null && initial != null) current != initial else characters != initialCharacters
-        }
-    val durationChanged: Boolean get() = hours != initialHours || minutes != initialMinutes
-    val parsedRawCharacters: Int?
-        get() {
-            val parsed = characters.toIntOrNull()?.takeIf { it >= 0 } ?: return null
-            return if (usesWords) {
-                (parsed.toLong() * StatisticsCharactersPerWord.toLong())
-                    .takeIf { it <= Int.MAX_VALUE }
-                    ?.toInt()
-            } else {
-                parsed
-            }
-        }
-    val canSave: Boolean
-        get() {
-            val countValid = if (countChanged) {
-                parsedRawCharacters != null
-            } else {
-                characters.toIntOrNull()?.let { it >= 0 } == true
-            }
-            return countValid && totalMinutes != null
-        }
+    val canSave: Boolean get() = characters.toIntOrNull()?.let { it >= 0 } == true && totalMinutes != null
 
     companion object {
-        fun from(id: String, statistic: ReadingSession, usesWords: Boolean = false): StatisticsSessionDraft {
+        fun from(id: String, statistic: ReadingSession): StatisticsSessionDraft {
             val minutes = (statistic.readingTime / 60).roundToLong().coerceIn(0, Int.MAX_VALUE.toLong())
-            return StatisticsSessionDraft(
-                id = id,
-                startedAt = statistic.startedAt,
-                characters = statisticsDisplayCount(statistic.charactersRead, usesWords).toString(),
-                hours = (minutes / 60).toString(),
-                minutes = (minutes % 60).toString(),
-                usesWords = usesWords,
-            )
+            return StatisticsSessionDraft(id, statistic.startedAt, statistic.charactersRead.toString(), (minutes / 60).toString(), (minutes % 60).toString())
         }
     }
 }
@@ -141,17 +104,8 @@ internal class StatisticsBookViewModel internal constructor(
 
     fun edit(id: String) {
         if (_uiState.value.isSaving) return
-        val book = _uiState.value.book ?: return
-        val statistic = book.sessions[id]?.value ?: return
-        _uiState.update {
-            it.copy(
-                draft = StatisticsSessionDraft.from(
-                    id = id,
-                    statistic = statistic,
-                    usesWords = isWordMetricLanguage(book.languageId),
-                ),
-            )
-        }
+        val statistic = _uiState.value.book?.sessions?.get(id)?.value ?: return
+        _uiState.update { it.copy(draft = StatisticsSessionDraft.from(id, statistic)) }
     }
 
     fun changeDraft(transform: (StatisticsSessionDraft) -> StatisticsSessionDraft) {
@@ -164,9 +118,10 @@ internal class StatisticsBookViewModel internal constructor(
 
     fun saveSession() {
         val draft = _uiState.value.draft?.takeIf { it.canSave } ?: return
-        if (_uiState.value.book?.sessions?.get(draft.id)?.value == null) return cancelEdit()
-        val characters = if (draft.countChanged) draft.parsedRawCharacters else null
-        val seconds = if (draft.durationChanged) requireNotNull(draft.totalMinutes) * 60.0 else null
+        val original = _uiState.value.book?.sessions?.get(draft.id)?.value ?: return cancelEdit()
+        val previous = StatisticsSessionDraft.from(draft.id, original)
+        val characters = draft.characters.toInt().takeIf { draft.characters != previous.characters }
+        val seconds = (requireNotNull(draft.totalMinutes) * 60.0).takeIf { draft.hours != previous.hours || draft.minutes != previous.minutes }
         mutate { folder -> repository.editSession(folder, draft.id, characters, seconds) }
     }
 

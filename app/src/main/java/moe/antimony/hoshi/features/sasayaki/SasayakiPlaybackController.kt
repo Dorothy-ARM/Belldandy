@@ -458,11 +458,12 @@ internal class SasayakiPlaybackController(
 
     override fun exportCueAudio(cue: SasayakiMatch, sentence: String, english: Boolean): File? {
         val source = audioSourceRepository.playbackSource(playback) ?: return null
-        val range = SasayakiCueAudioRangeResolver.resolve(
+        val range = if (english) {
+            EnglishSasayakiCueAudioRangeResolver.resolve(matchData = matchData, cue = cue, sentence = sentence, delay = delay)
+        } else SasayakiCueAudioRangeResolver.resolve(
             matchData = matchData,
             cue = cue,
             sentence = sentence,
-            english = english,
             delay = delay,
         )
         return cueAudioExporter.export(

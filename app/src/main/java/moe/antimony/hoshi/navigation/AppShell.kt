@@ -72,8 +72,11 @@ import moe.antimony.hoshi.features.backup.BackupSettingsView
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettingsView
 import moe.antimony.hoshi.features.wallpaper.BookCoverWallpaperSettingsView
 import moe.antimony.hoshi.features.statistics.StatisticsView
+import moe.antimony.hoshi.features.english.statistics.StatisticsView as EnglishStatisticsView
 import moe.antimony.hoshi.features.statistics.StatisticsSettingsView
+import moe.antimony.hoshi.features.english.statistics.StatisticsSettingsView as EnglishStatisticsSettingsView
 import moe.antimony.hoshi.features.statistics.StatisticsBookView
+import moe.antimony.hoshi.features.english.statistics.StatisticsBookView as EnglishStatisticsBookView
 import moe.antimony.hoshi.features.update.AboutAcknowledgementsScreen
 import moe.antimony.hoshi.features.update.AboutDependenciesScreen
 import moe.antimony.hoshi.features.update.AboutScreen
@@ -312,11 +315,19 @@ fun AppShell(
                     onPendingLookupConsumed = currentOnPendingDictionaryLookupConsumed,
                     modifier = Modifier.fillMaxSize(),
                 )
-                AppRoute.StatisticsRoute -> StatisticsView(
-                    onOpenBook = { folder -> statisticsBackStack.add(AppRoute.StatisticsBookRoute(folder)) },
-                    layoutSpec = checkNotNull(LocalMainShellLayoutSpec.current),
-                    modifier = Modifier.fillMaxSize(),
-                )
+                AppRoute.StatisticsRoute -> if (profileState.effectiveProfile.dictionaryLanguageId == "en") {
+                    EnglishStatisticsView(
+                        onOpenBook = { folder -> statisticsBackStack.add(AppRoute.StatisticsBookRoute(folder)) },
+                        layoutSpec = checkNotNull(LocalMainShellLayoutSpec.current),
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    StatisticsView(
+                        onOpenBook = { folder -> statisticsBackStack.add(AppRoute.StatisticsBookRoute(folder)) },
+                        layoutSpec = checkNotNull(LocalMainShellLayoutSpec.current),
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 AppRoute.SettingsRoute -> SettingsTab(
                     modifier = Modifier.fillMaxSize(),
                     layoutSpec = checkNotNull(LocalMainShellLayoutSpec.current),
@@ -327,8 +338,16 @@ fun AppShell(
                         }
                     },
                 )
-                AppRoute.StatisticsSettingsRoute -> StatisticsSettingsView(onClose = ::popRoute)
-                is AppRoute.StatisticsBookRoute -> StatisticsBookView(folder = route.folder, onClose = ::popRoute)
+                AppRoute.StatisticsSettingsRoute -> if (profileState.effectiveProfile.dictionaryLanguageId == "en") {
+                    EnglishStatisticsSettingsView(onClose = ::popRoute)
+                } else {
+                    StatisticsSettingsView(onClose = ::popRoute)
+                }
+                is AppRoute.StatisticsBookRoute -> if (profileState.effectiveProfile.dictionaryLanguageId == "en") {
+                    EnglishStatisticsBookView(folder = route.folder, onClose = ::popRoute)
+                } else {
+                    StatisticsBookView(folder = route.folder, onClose = ::popRoute)
+                }
                 is AppRoute.SettingsDetailRoute -> SettingsDetailDestination(
                     route = route,
                     menu = menu ?: return@NavEntry,

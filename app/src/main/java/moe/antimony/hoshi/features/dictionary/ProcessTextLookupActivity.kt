@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.dictionary
 
+import moe.antimony.hoshi.features.english.reader.forProfile
 import androidx.core.graphics.drawable.toDrawable
 import moe.antimony.hoshi.features.display.DisplayAccentSource
 import moe.antimony.hoshi.features.reader.ReaderSettingsHostError
@@ -187,7 +188,7 @@ private fun ProcessTextLookupOverlay(
     val ankiViewModel: AnkiViewModel = hiltViewModel()
     val ankiUiState by ankiViewModel.popupUiState.collectAsStateWithLifecycle()
     RefreshAnkiPopupDuplicates(iframeHostWebView, ankiViewModel, ankiUiState.popupSettings.useAnkiConnect)
-    val assets = remember(context) { LookupPopupAssets.load(context) }
+    val assets = remember(context, contentLanguageProfile) { LookupPopupAssets.load(context).forProfile(context, contentLanguageProfile) }
     val fontLibraryState by dependencies.readerFontManager.libraryState.collectAsStateWithLifecycle()
     val fontFaceCss = remember(dependencies.readerFontManager, fontLibraryState.revision) {
         dependencies.readerFontManager.popupFontFaceCss()
@@ -206,12 +207,12 @@ private fun ProcessTextLookupOverlay(
         readerSettings.popupReducedMotionScrollPercent,
         readerSettings.popupReducedMotionSwipeThreshold,
         readerSettings.popupScale,
-        ankiUiState.popupSettings,
+        ankiUiState,
         fontFaceCss,
         noAudioFoundText,
         audioLoadingText,
     ) {
-        LookupPopupHtml.renderIframeDocument(
+        ProfilePopup.renderIframeDocument(
             assets = null,
             assetVersion = assets.hashCode(),
             dictionaryStyles = popupSettings?.dictionaryStyles.orEmpty(),
@@ -224,7 +225,7 @@ private fun ProcessTextLookupOverlay(
             audioSettings = popupAudioSettings,
             noAudioFoundText = noAudioFoundText,
             audioLoadingText = audioLoadingText,
-            ankiSettings = ankiUiState.popupSettings,
+            ankiState = ankiUiState,
             fontFaceCss = fontFaceCss,
             popupScale = readerSettings.popupScale,
             contentLanguageProfile = contentLanguageProfile,
@@ -440,7 +441,7 @@ private fun ProcessTextLookupOverlay(
                         settings.scanLength,
                         settings.lookupOptions(),
                     )
-                    val first = results.firstOrNull()?.let { LookupPopupHtml.entryJsonString(it, popup.state.contentLanguageProfile.dictionaryLanguageId) }
+                    val first = results.firstOrNull()?.let { ProfilePopup.entryJsonString(it, popup.state.contentLanguageProfile.dictionaryLanguageId) }
                     val resultKey = nextLookupPopupResultKey()
                     val response = readerPopupBridgeHolder.prepareLookupRedirect(message, results.size, first, resultKey) {
                         if (popupById(popup.id)?.resultKey != popup.resultKey) return@prepareLookupRedirect

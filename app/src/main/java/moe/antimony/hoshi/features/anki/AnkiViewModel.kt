@@ -76,12 +76,10 @@ internal data class AnkiUiState(
             }
             var usesSelection = false
             var usesSelectedGlossary = false
-            var usesSelectedSense = false
             val formats = settings.cardFormats.map { format ->
                 val noteType = format.noteTypeIn(availableNoteTypes)
                 val first = noteType?.fields?.firstOrNull()?.let(format.fieldMappings::get).orEmpty()
                 usesSelection = usesSelection || PopupSelectionToken in first
-                usesSelectedSense = usesSelectedSense || (dictionaryLanguageId == "en" && first.referencesSelectedSense())
                 usesSelectedGlossary = usesSelectedGlossary || first.referencesSelectedGlossary()
                 val mappings = noteType?.let(format.fieldMappings::activeAnkiFieldMappings) ?: format.fieldMappings
                 val audio = mappings.values.handlebarUsage("{audio}", settings)
@@ -92,15 +90,6 @@ internal data class AnkiUiState(
                     needsAudio = audio.direct,
                     selectionFallbackNeedsAudio = audio.selectionFallback,
                     glossaryFallbackNeedsAudio = audio.glossaryFallback,
-                    definitions = if (dictionaryLanguageId == "en") {
-                        val inputs = (mappings.values + format.tags).definitionInputs(settings)
-                        if (settings.backendKind == AnkiBackendKind.AnkiDroid && '{' !in format.tags &&
-                            noteType?.hasStandardEnglishPages(mappings) == true
-                        ) inputs.copy(
-                            directBudget = LapisPreviewCharacterBudget,
-                            firstDictionary = termDictionaries?.firstOrNull { it.category != DictionaryCategory.Exclude }?.name,
-                        ) else inputs
-                    } else null,
                 )
             }
             return AnkiPopupSettings(
@@ -110,7 +99,6 @@ internal data class AnkiUiState(
                 selectionPreview = if (usesSelection) settings.popupSelectionTextFallback.previewInput() else AnkiPreviewInput.None,
                 glossaryPreview = if (usesSelectedGlossary) settings.selectedGlossaryFallback.previewInput() else AnkiPreviewInput.None,
                 usesSelectedGlossary = usesSelectedGlossary,
-                usesSelectedSense = usesSelectedSense,
                 allowDupes = settings.allowDupes,
                 preventAccidentalDuplicates = settings.allowDupes && settings.preventAccidentalDuplicates,
                 compactGlossaries = settings.compactGlossaries,
@@ -347,7 +335,7 @@ internal class AnkiViewModel @Inject constructor(
                         selectedDeckName = deck?.name,
                         selectedNoteTypeId = noteType?.id,
                         selectedNoteTypeName = noteType?.name,
-                        fieldMappings = noteType?.let { AnkiFieldTemplates.defaultMappings(it, language) }.orEmpty(),
+                        fieldMappings = noteType?.let { if (language == "en") EnglishAnkiFieldTemplates.defaultMappings(it, language) else AnkiFieldTemplates.defaultMappings(it) }.orEmpty(),
                         tags = DefaultAnkiTag,
                     ),
                 )
@@ -406,7 +394,8 @@ internal class AnkiViewModel @Inject constructor(
                 settings.updateCardFormat(formatId) { format -> format.copy(
                     selectedNoteTypeId = noteType.id,
                     selectedNoteTypeName = noteType.name,
-                    fieldMappings = AnkiFieldTemplates.applyDefaultsIfUnmapped(noteType, format.fieldMappings, language),
+                    fieldMappings = if (language == "en") EnglishAnkiFieldTemplates.applyDefaultsIfUnmapped(noteType, format.fieldMappings, language)
+                        else AnkiFieldTemplates.applyDefaultsIfUnmapped(noteType, format.fieldMappings),
                 ) }.copy(
                     availableNoteTypes = (settings.availableNoteTypes + noteType).distinctBy(AnkiNoteType::id),
                 )

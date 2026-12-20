@@ -629,7 +629,7 @@ internal class ReaderLookupPopupResourceHandler(
         if (path == "/popup/iframe.html") {
             return textResponse("text/html", iframeDocument())
         }
-        if (path.startsWith("/popup/icons/")) {
+        if (path.startsWith("/popup/icons/") || path.startsWith("/popup/english/icons/")) {
             val name = uri.lastPathSegment?.takeIf { it.endsWith(".svg") } ?: return null
             return runCatching {
                 WebResourceResponse(

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.reader
 
+import moe.antimony.hoshi.features.english.reader.forProfile
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color as AndroidColor
@@ -153,7 +154,7 @@ internal fun ChapterWebView(
     val nativePopupDark = LocalHoshiDarkTheme.current
     val nativePopupEInk = LocalHoshiEInkMode.current
     val context = LocalContext.current
-    val readerWebAssets = remember(context) { ReaderWebAssets.load(context) }
+    val readerWebAssets = remember(context, contentLanguageProfile) { ReaderWebAssets.load(context).forProfile(context, contentLanguageProfile) }
     val viewportDensity = LocalResources.current.displayMetrics.density.coerceAtLeast(1f)
     val webViewViewportCssSize = remember(webViewViewportSize, viewportDensity) {
         IntSize(

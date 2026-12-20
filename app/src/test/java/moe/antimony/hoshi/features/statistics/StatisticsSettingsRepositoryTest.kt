@@ -118,40 +118,6 @@ class StatisticsSettingsRepositoryTest {
         }
     }
 
-    @Test
-    fun persistsAndCoercesIndependentEnglishWordTargetSettings() = runBlocking {
-        repository().use { repository ->
-            repository.update {
-                it.copy(
-                    dailyTargetType = DailyTargetType.Characters,
-                    dailyCharacterTarget = 8_000,
-                    dailyWordTargetType = DailyTargetType.Duration,
-                    dailyWordTarget = 1_260,
-                )
-            }
-            assertEquals(
-                StatisticsTargetSettings(
-                    dailyTargetType = DailyTargetType.Characters,
-                    dailyCharacterTarget = 8_000,
-                    dailyDurationTargetMinutes = 30,
-                    dailyWordTargetType = DailyTargetType.Duration,
-                    dailyWordTarget = 1_300,
-                ),
-                repository.settings.first(),
-            )
-
-            repository.update {
-                it.copy(dailyWordTarget = 50_000)
-            }
-            assertEquals(40_000, repository.settings.first().dailyWordTarget)
-
-            repository.update {
-                it.copy(dailyWordTarget = 10)
-            }
-            assertEquals(100, repository.settings.first().dailyWordTarget)
-        }
-    }
-
     private fun repository(): RepositoryHandle {
         val scope = CoroutineScope(Dispatchers.IO + Job())
         val dataStore = PreferenceDataStoreFactory.create(

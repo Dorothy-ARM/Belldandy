@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.reader
 
+import moe.antimony.hoshi.features.english.reader.forProfile
 import android.os.Build
 import android.widget.FrameLayout
 import androidx.compose.runtime.*
@@ -96,7 +97,7 @@ internal fun ReaderPageCounter(
                             // Only a cache miss waits for reading to settle, before creating a WebView.
                             scheduler.awaitIdle()
                             scheduler.onRestoreStarted = cancelForRestore
-                            val assets = ReaderWebAssets.load(context)
+                            val assets = ReaderWebAssets.load(context).forProfile(context, contentLanguage)
                             ReaderPageMeasurer(parent, book, assets, fontManager::fontFileForRequest, scheduler) { token, resources ->
                                 val measurementFont = resources.font(font)
                                 readerSetupScript(0.0, null, settings.copy(textAnimation = false), measurementFont?.faces?.firstOrNull()?.url,

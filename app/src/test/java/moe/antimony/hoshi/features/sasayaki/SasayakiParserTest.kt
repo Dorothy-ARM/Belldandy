@@ -49,14 +49,14 @@ class SasayakiParserTest {
         val bytes = ("00:00:01,000 --> 00:00:02,000\n一\n\n" +
             "2\n00:00:02,000 --> 00:00:03,000\n二").toByteArray()
         assertEquals(listOf("1"), SasayakiParser.parseCues(bytes).map { it.id })
-        assertEquals(listOf("0", "1"), SasayakiParser.parseEnglishCues(bytes).map { it.id })
+        assertEquals(listOf("0", "1"), EnglishSasayakiParser.parseEnglishCues(bytes).map { it.id })
     }
 
     @Test
     fun handlesExtraBlankLinesWhitespaceSeparatorsAndCrEndings() {
         val srt = "\uFEFF1\r00:00:01,500 --> 00:00:03,000\rFirst line.\r   \r\r2\r01:02.250 --> 01:04.750\rSecond line.\r\t\r"
 
-        val cues = SasayakiParser.parseEnglishCues(srt.toByteArray())
+        val cues = EnglishSasayakiParser.parseEnglishCues(srt.toByteArray())
 
         assertEquals(2, cues.size)
         assertEquals(1.5, cues[0].startTime, 0.0001)
@@ -78,7 +78,7 @@ class SasayakiParserTest {
             With positioning settings.
         """.trimIndent()
 
-        val cues = SasayakiParser.parseEnglishCues(srt.toByteArray())
+        val cues = EnglishSasayakiParser.parseEnglishCues(srt.toByteArray())
 
         assertEquals(2, cues.size)
         assertEquals("No index line here.", cues[0].text)
@@ -113,7 +113,7 @@ class SasayakiParserTest {
             Zero duration cue.
         """.trimIndent()
 
-        val cues = SasayakiParser.parseEnglishCues(srt.toByteArray())
+        val cues = EnglishSasayakiParser.parseEnglishCues(srt.toByteArray())
 
         assertEquals(1, cues.size)
         assertEquals("Valid surviving cue.", cues[0].text)

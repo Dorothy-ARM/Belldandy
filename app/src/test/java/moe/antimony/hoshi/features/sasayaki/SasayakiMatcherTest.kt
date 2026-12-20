@@ -239,53 +239,6 @@ class SasayakiMatcherTest {
     }
 
     @Test
-    fun japaneseProfileKeepsMixedCaseAndDoesNotAutoDetectAnEnglishChapter() {
-        val text = "THE QUICK BROWN FOX JUMPED OVER THE LAZY DOG"
-        val book = EpubBook(
-            title = "原文", language = "en",
-            chapters = listOf(EpubChapter("c", "c.xhtml", "application/xhtml+xml", "<p>$text</p>")),
-        )
-        val cue = SasayakiCue("0", 0.0, 1.0, text)
-        assertEquals(1, SasayakiMatcher.match(book, listOf(cue), english = false).matches.size)
-        assertTrue(SasayakiMatcher.match(book, listOf(cue.copy(text = text.lowercase())), english = false).matches.isEmpty())
-    }
-
-    @Test
-    fun matchesEnglishCuesRegardlessOfCaseWhilePreservingCueTextAndOffsets() {
-        val book = EpubBook(
-            title = "English Case Book",
-            chapters = listOf(
-                EpubChapter(
-                    id = "chapter",
-                    href = "chapter.xhtml",
-                    mediaType = "application/xhtml+xml",
-                    html = """
-                        <html><body>
-                          <p>CHAPTER ONE</p>
-                          <p>The Quick Brown Fox Jumped Over The Lazy Dog.</p>
-                          <p>He gave up and walked away without looking back.</p>
-                          <p>IT WAS A BRIGHT COLD DAY IN APRIL.</p>
-                        </body></html>
-                    """.trimIndent(),
-                ),
-            ),
-        )
-        val cues = listOf(
-            SasayakiCue("0", 0.0, 2.0, "the quick brown fox jumped over the lazy dog."),
-            SasayakiCue("1", 2.0, 4.0, "HE GAVE UP AND WALKED AWAY WITHOUT LOOKING BACK!"),
-            SasayakiCue("2", 4.0, 6.0, "It was a bright cold day in April."),
-        )
-
-        val match = SasayakiMatcher.match(book = book, cues = cues)
-
-        assertEquals(listOf("0", "1", "2"), match.matches.map { it.id })
-        assertEquals(0, match.unmatched)
-        assertEquals(cues.map { it.text }, match.matches.map { it.text })
-        assertEquals("CHAPTERONE".length, match.matches[0].start)
-        assertEquals("thequickbrownfoxjumpedoverthelazydog".length, match.matches[0].length)
-    }
-
-    @Test
     fun resynchronizesOnlyWhenMultipleLaterCuesFormACoherentSequence() {
         val openingLines = listOf(
             "最初の固有文章です",

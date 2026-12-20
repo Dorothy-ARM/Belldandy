@@ -385,60 +385,6 @@ class StatisticsCalculationsTest {
         ))
     }
 
-    @Test
-    fun englishWordMetricsAndLanguageFilteringStayConsistentAcrossCalculations() {
-        assertEquals(0, statisticsDisplayCount(0, usesWords = true))
-        assertEquals(1, statisticsDisplayCount(1, usesWords = true))
-        assertEquals(1, statisticsDisplayCount(5, usesWords = true))
-        assertEquals(2, statisticsDisplayCount(6, usesWords = true))
-        assertEquals(999, statisticsDisplayCount(4_995, usesWords = true))
-        assertEquals(1_000, statisticsDisplayCount(4_996, usesWords = true))
-
-        val mixedDays = listOf(
-            day(
-                "2026-06-29",
-                contributions = listOf(
-                    contribution("ja-1", "JP Book", 5_000, 1_800.0).copy(languageId = "ja"),
-                    contribution("en-1", "EN Book", 4_995, 900.0).copy(languageId = "en"),
-                ),
-            ),
-            day(
-                "2026-06-30",
-                contributions = listOf(
-                    contribution("en-1", "EN Book", 5_000, 1_200.0).copy(languageId = "en"),
-                    contribution("unknown-1", "Legacy Book", 1_000, 300.0).copy(languageId = null),
-                ),
-            ),
-        )
-
-        assertEquals(listOf("ja", "en"), availableStatisticsLanguages(mixedDays))
-
-        val allRows = distributionRows(mixedDays).associateBy { it.bookId }
-        assertEquals("en", allRows.getValue("en-1").languageId)
-        assertEquals("ja", allRows.getValue("ja-1").languageId)
-        assertEquals(null, allRows.getValue("unknown-1").languageId)
-
-        val enDays = filterStatisticsDaysByLanguage(mixedDays, "en")
-        assertEquals(2, enDays.size)
-        assertEquals(listOf(4_995, 5_000), enDays.map { it.totalCharacters })
-
-        val settings = StatisticsTargetSettings(
-            dailyTargetType = DailyTargetType.Duration,
-            dailyCharacterTarget = 10_000,
-            dailyDurationTargetMinutes = 30,
-            dailyWordTargetType = DailyTargetType.Characters,
-            dailyWordTarget = 1_000,
-        )
-        // 4,995 chars = 999 words (not met); 5,000 chars = 1,000 words (met).
-        assertEquals(0.999, enDays[0].targetRatio(settings, usesWords = true), 0.0001)
-        assertEquals(1.0, enDays[1].targetRatio(settings, usesWords = true), 0.0001)
-
-        val history = statisticsHistorySummary(enDays, LocalDate.parse("2026-06-30"), settings, usesWords = true)
-        assertEquals(1, history.metDays)
-        assertEquals(1, history.currentStreak.count)
-        assertEquals(LocalDate.parse("2026-06-30"), history.bestDay?.date)
-    }
-
     private fun day(
         date: String,
         characters: Int = 0,

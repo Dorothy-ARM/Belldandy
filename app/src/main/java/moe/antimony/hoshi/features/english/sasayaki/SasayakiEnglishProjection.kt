@@ -143,7 +143,7 @@ internal object SasayakiEnglishProjection {
         val language = book.language?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (isExplicitCjkLanguage(language)) return false
 
-        val included = SasayakiSource.includedChapters(book)
+        val included = englishChapters(book)
         if (included.isEmpty()) return false
 
         val sampleChapterIndices = if (included.size <= 5) {
@@ -284,7 +284,7 @@ internal object SasayakiEnglishProjection {
         book: EpubBook,
         checkCancellation: () -> Unit = {},
     ): List<ProjectedChapter> =
-        SasayakiSource.includedChapters(book).map { (chapterIndex, rawChapter) ->
+        englishChapters(book).map { (chapterIndex, rawChapter) ->
             checkCancellation()
             projectChapter(
                 chapterIndex = chapterIndex,

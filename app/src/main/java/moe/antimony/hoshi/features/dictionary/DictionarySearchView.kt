@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.dictionary
 
+import moe.antimony.hoshi.features.english.reader.forProfile
 import moe.antimony.hoshi.navigation.MainTabScaffold
 import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 import moe.antimony.hoshi.ui.theme.hoshiSurfaces
@@ -155,7 +156,6 @@ internal fun DictionarySearchView(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val appContainer = LocalHoshiUiDependencies.current
-    val assets = remember(context) { LookupPopupAssets.load(context) }
     val searchViewModel: DictionarySearchViewModel = hiltViewModel()
     val ankiViewModel: AnkiViewModel = hiltViewModel()
     val uiState by rememberDictionarySearchState(session, searchViewModel)
@@ -185,6 +185,7 @@ internal fun DictionarySearchView(
     val fontLibraryState by fontManager.libraryState.collectAsStateWithLifecycle()
     val fontFaceCss = remember(fontManager, fontLibraryState.revision) { fontManager.popupFontFaceCss() }
     val rootContentLanguageProfile = profileState.effectiveContentLanguageProfile
+    val assets = remember(context, rootContentLanguageProfile) { LookupPopupAssets.load(context).forProfile(context, rootContentLanguageProfile) }
     val readerPopupBridgeHolder = session.bridge
     val popupDarkMode = LocalHoshiDarkTheme.current
     val popupOptions = dictionarySearchPopupOptions(
@@ -227,14 +228,14 @@ internal fun DictionarySearchView(
         readerSettings.popupReducedMotionScrollPercent,
         readerSettings.popupReducedMotionSwipeThreshold,
         popupAudioSettings,
-        ankiUiState.popupSettings,
+        ankiUiState,
         fontFaceCss,
         readerSettings.popupScale,
         rootContentLanguageProfile,
         noAudioFoundText,
         audioLoadingText,
     ) {
-        LookupPopupHtml.renderIframeDocument(
+        ProfilePopup.renderIframeDocument(
             assets = null,
             assetVersion = assets.hashCode(),
             dictionaryStyles = uiState.dictionaryStyles,
@@ -247,7 +248,7 @@ internal fun DictionarySearchView(
             audioSettings = popupAudioSettings,
             noAudioFoundText = noAudioFoundText,
             audioLoadingText = audioLoadingText,
-            ankiSettings = ankiUiState.popupSettings,
+            ankiState = ankiUiState,
             fontFaceCss = fontFaceCss,
             popupScale = readerSettings.popupScale,
             contentLanguageProfile = rootContentLanguageProfile,
@@ -505,7 +506,7 @@ internal fun DictionarySearchView(
                 } else {
                     val popup = popupById(message.popupId) ?: return
                     val redirected = searchViewModel.lookupRedirect(message.query)
-                    val first = redirected.firstOrNull()?.let { LookupPopupHtml.entryJsonString(it, popup.state.contentLanguageProfile.dictionaryLanguageId) }
+                    val first = redirected.firstOrNull()?.let { ProfilePopup.entryJsonString(it, popup.state.contentLanguageProfile.dictionaryLanguageId) }
                     val resultKey = nextLookupPopupResultKey()
                     readerPopupBridgeHolder.prepareLookupRedirect(message, redirected.size, first, resultKey) {
                         val currentPopups = searchViewModel.uiState.value.popups

@@ -202,32 +202,7 @@ data class AnkiPopupFormat(
     val needsAudio: Boolean = false,
     val selectionFallbackNeedsAudio: Boolean = false,
     val glossaryFallbackNeedsAudio: Boolean = false,
-    val definitions: AnkiDefinitionInputs? = null,
 )
-
-data class AnkiDefinitionInputs(
-    val aggregate: Boolean,
-    val singles: Boolean,
-    val sense: Boolean,
-    val directBudget: Int? = null,
-    val firstDictionary: String? = null,
-)
-
-internal fun Collection<String>.definitionInputs(settings: AnkiSettings): AnkiDefinitionInputs {
-    // Include tags and both reachable fallbacks. First/category mappings need the
-    // repository's ordered dictionaries, which can differ from popup order.
-    val inputs = toMutableList()
-    if (any { PopupSelectionToken in it }) inputs.add(settings.popupSelectionTextFallback)
-    if (any { it.referencesSelectedGlossary() }) inputs.add(settings.selectedGlossaryFallback)
-    return AnkiDefinitionInputs(
-        aggregate = inputs.any { "{glossary}" in it || "{glossary-brief}" in it || "{glossary-no-dictionary}" in it },
-        singles = inputs.any {
-            "{glossary-first" in it || "{selected-glossary" in it || "{single-glossary-" in it ||
-                "{monolingual-definition" in it || "{bilingual-definition" in it
-        },
-        sense = inputs.any { it.referencesSelectedSense() },
-    )
-}
 
 @Serializable
 internal data class AnkiDuplicateState(val isDuplicate: Boolean, val hasRemoteNote: Boolean)
@@ -239,7 +214,6 @@ data class AnkiPopupSettings(
     val selectionPreview: AnkiPreviewInput = AnkiPreviewInput.None,
     val glossaryPreview: AnkiPreviewInput = AnkiPreviewInput.None,
     val usesSelectedGlossary: Boolean = false,
-    val usesSelectedSense: Boolean = false,
     val allowDupes: Boolean = false,
     val preventAccidentalDuplicates: Boolean = false,
     val compactGlossaries: Boolean = false,
@@ -260,12 +234,6 @@ internal fun String.previewInput(): AnkiPreviewInput = when {
         this == "{frequency-harmonic-rank}" || this == "{phonetic-transcriptions}" -> AnkiPreviewInput.TermDetails
     else -> AnkiPreviewInput.None
 }
-
-private val senseTokens = listOf("selected-sense", "selection-or-sense").flatMap { name ->
-    listOf("{$name}", "{$name-brief}", "{$name-no-dictionary}")
-}.toSet()
-
-internal fun String.referencesSelectedSense(): Boolean = senseTokens.any { it in this }
 
 private val selectedGlossaryTokens = setOf("{selected-glossary}", "{selected-glossary-brief}", "{selected-glossary-no-dictionary}")
 
@@ -315,11 +283,9 @@ data class AnkiMiningPayload(
     val pitchAccentGraphs: String = "",
     val phoneticTranscriptions: String = "",
     val popupSelectionText: String = "",
-    val selectedSenseHtml: String = "",
     val audio: String = "",
     val selectedDictionary: String = "",
     val dictionaryMedia: List<DictionaryMedia> = emptyList(),
-    val aggregateOmitted: Boolean = false,
 ) {
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
@@ -350,11 +316,9 @@ data class AnkiMiningPayload(
                 pitchAccentGraphs = root.string("pitchAccentGraphs"),
                 phoneticTranscriptions = root.string("phoneticTranscriptions"),
                 popupSelectionText = root.string("popupSelectionText"),
-                selectedSenseHtml = root.string("selectedSenseHtml"),
                 audio = root.string("audio"),
                 selectedDictionary = root.string("selectedDictionary"),
                 dictionaryMedia = dictionaryMedia,
-                aggregateOmitted = root.string("aggregateOmitted") == "true",
             )
         }
 
@@ -410,8 +374,7 @@ internal object AnkiHandlebarRenderer {
         loadTermDictionaries: () -> List<AnkiTermDictionary>,
     ): Map<String, String> {
         val previewGlossary = "{selected-glossary}" in values
-        val previewSense = "{selected-sense}" in values
-        if (!previewSense && !previewGlossary && (!values[PopupSelectionToken].isNullOrEmpty() || !isFallback(fallback))) return values
+        if (!previewGlossary && (!values[PopupSelectionToken].isNullOrEmpty() || !isFallback(fallback))) return values
         val payload = values["selectionDetails"]?.let { runCatching { AnkiMiningPayload.fromJson(it) }.getOrNull() }
         val dictionaries by lazy { loadTermDictionaries() }
         fun resolve(token: String): String? {
@@ -425,12 +388,6 @@ internal object AnkiHandlebarRenderer {
             if (values[PopupSelectionToken].isNullOrEmpty() && isFallback(fallback)) {
                 val value = resolve(fallback)
                 if (value == null) remove(PopupSelectionToken) else put(PopupSelectionToken, value)
-            }
-            if (previewSense) {
-                // Read the original selection, never a value resolved through the popup fallback.
-                for (token in senseTokens) {
-                    put(token, senseValue(token, values[PopupSelectionToken].orEmpty(), payload?.selectedSenseHtml.orEmpty()))
-                }
             }
             if (previewGlossary) {
                 val html = payload?.selectedGlossary() ?: resolve(selectedGlossaryFallback)
@@ -448,13 +405,9 @@ internal object AnkiHandlebarRenderer {
 
     fun hasSelectedGlossary(payload: AnkiMiningPayload): Boolean = payload.selectedGlossary() != null
 
-    private fun senseValue(token: String, selection: String, html: String): String =
-        if (token.startsWith("{selection-or-sense") && selection.isNotBlank()) selection
-        else formatSelectedGlossary(token, html)
-
-    private fun formatSelectedGlossary(token: String, html: String): String = when {
-        token.endsWith("-brief}") -> stripGlossaryHeaders(html)
-        token.endsWith("-no-dictionary}") -> stripDictionaryName(html)
+    private fun formatSelectedGlossary(token: String, html: String): String = when (token) {
+        "{selected-glossary-brief}" -> stripGlossaryHeaders(html)
+        "{selected-glossary-no-dictionary}" -> stripDictionaryName(html)
         else -> html
     }
 
@@ -509,7 +462,6 @@ internal object AnkiHandlebarRenderer {
 
         return when (handlebar) {
             PopupSelectionToken -> payload.popupSelectionText.ifEmpty { fallback(popupSelectionTextFallback) }
-            in senseTokens -> senseValue(handlebar, payload.popupSelectionText, payload.selectedSenseHtml)
             in selectedGlossaryTokens -> formatSelectedGlossary(
                 handlebar,
                 payload.selectedGlossary() ?: fallback(selectedGlossaryFallback),
@@ -727,7 +679,7 @@ internal object AnkiHandlebarRenderer {
         val sentence: String get() = if (body.isEmpty()) prefix else "${prefix}<b>${body}</b>${suffix}"
     }
 
-    private val NonFallbackHandlebars = selectedGlossaryTokens + senseTokens + setOf(
+    private val NonFallbackHandlebars = selectedGlossaryTokens + setOf(
         PopupSelectionToken,
         "{selected-glossary-fallback}",
         "{selected-glossary-brief-fallback}",

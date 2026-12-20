@@ -54,23 +54,11 @@ object AnkiFieldTemplates {
         ),
     )
 
-    private val englishLapis = templates.getValue("Lapis")
-        .minus(listOf("ExpressionFurigana", "PitchPosition", "PitchCategories"))
-        .plus("ExpressionReading" to "{phonetic-transcriptions}")
-        .plus("SelectionText" to "{selection-or-sense}")
+    fun matches(noteType: AnkiNoteType): Boolean =
+        templates.containsKey(noteType.name)
 
-    private fun defaults(name: String, dictionaryLanguageId: String) =
-        if (dictionaryLanguageId == "en" && (name == "Lapis" || name.startsWith("Lapis-EN"))) {
-            englishLapis
-        } else {
-            templates[name]
-        }
-
-    fun matches(noteType: AnkiNoteType, dictionaryLanguageId: String = "ja"): Boolean =
-        defaults(noteType.name, dictionaryLanguageId) != null
-
-    fun defaultMappings(noteType: AnkiNoteType, dictionaryLanguageId: String = "ja"): Map<String, String> {
-        val defaults = defaults(noteType.name, dictionaryLanguageId).orEmpty()
+    fun defaultMappings(noteType: AnkiNoteType): Map<String, String> {
+        val defaults = templates[noteType.name].orEmpty()
         return noteType.fields.mapNotNull { field ->
             defaults[field]?.let { field to it }
         }.toMap()
@@ -79,80 +67,9 @@ object AnkiFieldTemplates {
     fun applyDefaultsIfUnmapped(
         noteType: AnkiNoteType,
         currentMappings: Map<String, String>,
-        dictionaryLanguageId: String = "ja",
     ): Map<String, String> {
-        if (!matches(noteType, dictionaryLanguageId)) return currentMappings
-        if (dictionaryLanguageId == "en" && noteType.name.startsWith("Lapis-EN")) {
-            // Compare the whole preset, including any inactive or deliberately cleared fields.
-            if (currentMappings.isNotEmpty() && currentMappings !in templates.values) return currentMappings
-        } else if (noteType.fields.any { field -> currentMappings[field] != null }) {
-            return currentMappings
-        }
-        return defaultMappings(noteType, dictionaryLanguageId)
+        if (!matches(noteType)) return currentMappings
+        if (noteType.fields.any { field -> currentMappings[field] != null }) return currentMappings
+        return defaultMappings(noteType)
     }
-}
-
-internal fun AnkiCardFormat.refreshed(
-    decks: List<AnkiDeck>,
-    noteTypes: List<AnkiNoteType>,
-    dictionaryLanguageId: String,
-): AnkiCardFormat {
-    // HSA's explicit Japanese fetch resets all formats, including custom fields.
-    val reset = dictionaryLanguageId == "ja"
-    val deck = (if (reset) null else deckIn(decks))
-        ?: decks.firstOrNull { !it.name.equals("Default", ignoreCase = true) } ?: decks.first()
-    val existing = if (reset) null else noteTypeIn(noteTypes)
-    val model = existing ?: noteTypes.first()
-    return copy(
-        selectedDeckId = deck.id,
-        selectedDeckName = deck.name,
-        selectedNoteTypeId = model.id,
-        selectedNoteTypeName = model.name,
-        fieldMappings = if (existing != null) fieldMappings else AnkiFieldTemplates.defaultMappings(model, dictionaryLanguageId),
-    )
-}
-
-// Budget the joined UTF-16 fields and tags conservatively before dictionary uploads.
-// Leave room for media names, the provider request and other transactions.
-internal const val DirectNoteCharacterBudget = 400 * 1024
-// The editor passes every field to its preview Activity, including hidden pages.
-// Reserve additional headroom for the editor state, HTML conversion and other IPC.
-internal const val LapisPreviewCharacterBudget = 96 * 1024
-internal class AnkiNoteTooLargeException : IllegalArgumentException()
-internal class AnkiReducedNote(val focusedOnly: Boolean, syncFailure: Throwable?) : Exception(syncFailure)
-
-internal fun AnkiNoteType.hasStandardEnglishPages(mappings: Map<String, String>): Boolean {
-    if (name != "Lapis-EN" || fields.firstOrNull() != "Expression") return false
-    val defaults = AnkiFieldTemplates.defaultMappings(this, "en")
-    // A card switch or alternate audio source does not change the dictionary pages.
-    // Never drop a customized page or elide inputs used by another field.
-    val required = setOf("Expression", "SelectionText", "MainDefinition", "Glossary")
-    if (required.any { it !in defaults || mappings[it] != defaults[it] }) return false
-    return mappings.all { (field, value) ->
-        value == defaults[field] || value.isBlank() ||
-            field in setOf("IsWordAndSentenceCard", "IsClickCard", "IsSentenceCard", "IsAudioCard") && '{' !in value ||
-            field == "SentenceAudio" && value == "{sentence-audio}"
-    }
-}
-
-internal fun fitDirectEnglishNote(
-    fields: Map<String, String>,
-    tags: Set<String>,
-    noteType: AnkiNoteType,
-    mappings: Map<String, String>,
-    aggregateOmitted: Boolean = false,
-): Map<String, String> {
-    val overhead = tags.sumOf { it.length.toLong() + 1 } + noteType.fields.size
-    val standardPages = noteType.hasStandardEnglishPages(mappings)
-    val limit = if (standardPages) LapisPreviewCharacterBudget else DirectNoteCharacterBudget
-    fun fits(values: Map<String, String>) =
-        overhead + values.values.sumOf { it.length.toLong() } <= limit
-    if (!aggregateOmitted && fits(fields)) return fields
-    if (!standardPages) throw AnkiNoteTooLargeException()
-
-    val primary = fields - "Glossary"
-    if (!primary["MainDefinition"].isNullOrBlank() && fits(primary)) return primary
-    val focused = primary - "MainDefinition"
-    if (!focused["SelectionText"].isNullOrBlank() && fits(focused)) return focused
-    throw AnkiNoteTooLargeException()
 }

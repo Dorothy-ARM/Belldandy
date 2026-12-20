@@ -68,38 +68,19 @@ internal fun SasayakiSubtitleMatchSection(
         }
         scope.launch {
             runCatching {
-                val (book, cues) = withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     val srtBytes = context.contentResolver.openInputStream(uri).use { input ->
                         requireNotNull(input) { resources.getString(R.string.sasayaki_open_srt_failed) }.readBytes()
                     }
-                    val parsedCues = if (activeDependencies.english) {
-                        SasayakiParser.parseEnglishCues(srtBytes)
-                    } else {
-                        SasayakiParser.parseCues(srtBytes)
-                    }
-                    require(parsedCues.isNotEmpty()) {
-                        resources.getString(R.string.sasayaki_no_valid_subtitles)
-                    }
-                    val parsedBook = activeDependencies.epubBookParser.parse(activeDependencies.bookEntry)
-                    parsedBook to parsedCues
-                }
-                val nextMatch = withContext(Dispatchers.Default) {
-                    val matchContext = currentCoroutineContext()
-                    SasayakiMatcher.match(
+                    val book = activeDependencies.epubBookParser.parse(activeDependencies.bookEntry)
+                    val nextMatch = SasayakiMatcher.match(
                         book = book,
-                        cues = cues,
-                        english = activeDependencies.english,
-                        checkCancellation = { matchContext.ensureActive() },
+                        cues = SasayakiParser.parseCues(srtBytes),
                     )
-                }
-                require(nextMatch.matches.isNotEmpty()) {
-                    resources.getString(R.string.sasayaki_no_matched_subtitles)
-                }
-                withContext(Dispatchers.IO) {
                     currentCoroutineContext().ensureActive()
                     activeDependencies.bookRepository.saveSasayakiMatch(activeDependencies.bookEntry.root, nextMatch)
+                    nextMatch
                 }
-                nextMatch
             }.onSuccess { nextMatch ->
                 onMatchUpdated(nextMatch)
                 matchUiState = matchUiState.finishMatching(errorMessage = null)

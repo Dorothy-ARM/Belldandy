@@ -8,25 +8,25 @@ class AnkiHandlebarRendererTest {
     @Test
     fun selectedSenseUsesRawSelectionAndNeverASelectionFallback() {
         val html = """<li data-dictionary="Dict"><i>(v, Dict)</i> <span>move</span></li>"""
-        val payload = AnkiMiningPayload.fromJson("""{"expression":"run","selectedSenseHtml":"<li data-dictionary=\"Dict\"><i>(v, Dict)</i> <span>move</span></li>"}""")
+        val payload = EnglishAnkiMiningPayload.fromJson("""{"expression":"run","selectedSenseHtml":"<li data-dictionary=\"Dict\"><i>(v, Dict)</i> <span>move</span></li>"}""")
         assertEquals(html, payload.selectedSenseHtml)
         val formats = mapOf("" to html, "-brief" to html.replace("<i>(v, Dict)</i> ", ""), "-no-dictionary" to html.replace(", Dict", ""))
         for ((suffix, formatted) in formats) {
             for (name in listOf("selected-sense", "selection-or-sense")) {
                 val token = "{$name$suffix}"
-                assertEquals(false, AnkiHandlebarRenderer.isFallback(token))
+                assertEquals(false, EnglishAnkiHandlebarRenderer.isFallback(token))
                 for (selection in listOf("", " ", "manual")) {
                     val selected = payload.copy(popupSelectionText = selection)
                     val expected = if (name == "selection-or-sense" && selection.isNotBlank()) selection else formatted
-                    val preview = AnkiHandlebarRenderer.previewValues(
+                    val preview = EnglishAnkiHandlebarRenderer.previewValues(
                         mapOf(PopupSelectionToken to selection, "{selected-sense}" to "", "{expression}" to "run",
-                            "selectionDetails" to kotlinx.serialization.json.Json.encodeToString(AnkiMiningPayload.serializer(), selected)),
+                            "selectionDetails" to kotlinx.serialization.json.Json.encodeToString(EnglishAnkiMiningPayload.serializer(), selected)),
                         "{expression}",
                     ) { error("no dictionary read") }
-                    assertEquals(expected, AnkiHandlebarRenderer.previewKey(token, preview))
-                    assertEquals(expected, AnkiHandlebarRenderer.render(token, selected, AnkiMiningContext(""), popupSelectionTextFallback = "{expression}"))
+                    assertEquals(expected, EnglishAnkiHandlebarRenderer.previewKey(token, preview))
+                    assertEquals(expected, EnglishAnkiHandlebarRenderer.render(token, selected, AnkiMiningContext(""), popupSelectionTextFallback = "{expression}"))
                 }
-                assertEquals("", AnkiHandlebarRenderer.render(token, AnkiMiningPayload("run"), AnkiMiningContext(""), popupSelectionTextFallback = "{expression}"))
+                assertEquals("", EnglishAnkiHandlebarRenderer.render(token, EnglishAnkiMiningPayload("run"), AnkiMiningContext(""), popupSelectionTextFallback = "{expression}"))
             }
         }
     }

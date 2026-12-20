@@ -493,35 +493,44 @@ private fun SasayakiResourcesTab(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    val characterSummary = sasayakiSubtitleMatchSummary(subtitleMatchData, matchDependencies?.characterCount)
-                    val cueSummary = if (matchDependencies?.english == true) {
-                        sasayakiSubtitleCueMatchSummary(subtitleMatchData)
-                    } else null
-                    if (characterSummary == null && cueSummary == null) {
-                        Text(
-                            stringResource(R.string.sasayaki_no_subtitle_match),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        characterSummary?.let { summary ->
+                    if (matchDependencies?.english == true) {
+                        val characterSummary = matchDependencies.characterCount?.takeIf { it > 0 }?.let { subtitleMatchData?.englishCoverageText(it) }
+                        val cueSummary = if (matchDependencies?.english == true) {
+                            sasayakiSubtitleCueMatchSummary(subtitleMatchData)
+                        } else null
+                        if (characterSummary == null && cueSummary == null) {
                             Text(
-                                summary,
+                                stringResource(R.string.sasayaki_no_subtitle_match),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        } else {
+                            characterSummary?.let { summary ->
+                                Text(
+                                    summary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            cueSummary?.let { summary ->
+                                Text(
+                                    stringResource(R.string.sasayaki_subtitle_cue_match_format, summary),
+                                    style = if (characterSummary == null) {
+                                        MaterialTheme.typography.bodyMedium
+                                    } else {
+                                        MaterialTheme.typography.bodySmall
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        cueSummary?.let { summary ->
-                            Text(
-                                stringResource(R.string.sasayaki_subtitle_cue_match_format, summary),
-                                style = if (characterSummary == null) {
-                                    MaterialTheme.typography.bodyMedium
-                                } else {
-                                    MaterialTheme.typography.bodySmall
-                                },
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                    } else {
+                        Text(
+                            sasayakiSubtitleMatchSummary(subtitleMatchData, matchDependencies?.characterCount)
+                                ?: stringResource(R.string.sasayaki_no_subtitle_match),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 SasayakiSubtitleExportControl(bookTitle, subtitleMatchData, subtitleExportViewModel)
@@ -534,12 +543,21 @@ private fun SasayakiResourcesTab(
             modifier = Modifier.padding(horizontal = SettingsPageMargin, vertical = 8.dp),
         )
         when (transcriptionState.mode) {
-            SasayakiMatchMode.Subtitles -> SasayakiSubtitleMatchSection(
-                dependencies = matchDependencies,
-                onMatchUpdated = onSubtitleMatchUpdated,
-                enabled = !isImporting && !transcriptionState.controlsLocked,
-                onMatchingChange = onSubtitleMatchingChange,
-            )
+            SasayakiMatchMode.Subtitles -> if (matchDependencies?.english == true) {
+                EnglishSasayakiSubtitleMatchSection(
+                    dependencies = matchDependencies,
+                    onMatchUpdated = onSubtitleMatchUpdated,
+                    enabled = !isImporting && !transcriptionState.controlsLocked,
+                    onMatchingChange = onSubtitleMatchingChange,
+                )
+            } else {
+                SasayakiSubtitleMatchSection(
+                    dependencies = matchDependencies,
+                    onMatchUpdated = onSubtitleMatchUpdated,
+                    enabled = !isImporting && !transcriptionState.controlsLocked,
+                    onMatchingChange = onSubtitleMatchingChange,
+                )
+            }
             SasayakiMatchMode.Transcription -> SasayakiTranscriptionSection(
                 showDialogs = active,
                 state = transcriptionState,

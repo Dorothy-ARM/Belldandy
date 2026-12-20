@@ -1,0 +1,214 @@
+package moe.antimony.hoshi.features.english.statistics
+
+import android.text.format.DateFormat
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.ExperimentalMaterial3Api
+import moe.antimony.hoshi.ui.HoshiRemovalDialog
+import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
+import moe.antimony.hoshi.R
+import moe.antimony.hoshi.epub.StatisticsArchiveSummary
+import moe.antimony.hoshi.ui.ErrorDetailsText
+import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
+import moe.antimony.hoshi.features.reader.ReaderSettings
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import moe.antimony.hoshi.ui.asString
+import moe.antimony.hoshi.features.settings.SettingsGroupSpacing
+import moe.antimony.hoshi.features.settings.SettingsPagePadding
+import moe.antimony.hoshi.features.settings.SettingsSwitchRow
+import moe.antimony.hoshi.features.settings.SettingsSection
+import moe.antimony.hoshi.features.settings.SettingsActionRow
+import moe.antimony.hoshi.features.settings.SettingsEditRow
+
+@Composable
+internal fun StatisticsSettingsView(
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    viewModel: StatisticsSettingsViewModel = hiltViewModel(),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LifecycleStartEffect(viewModel) {
+        val observer = viewModel.observeArchive()
+        onStopOrDispose { observer.cancel() }
+    }
+    SettingsDetailScaffold(
+        state = state.loadState,
+        title = stringResource(R.string.reader_statistics),
+        onClose = onClose,
+        modifier = modifier,
+        onRetry = viewModel::retryLoad,
+    ) { innerPadding, values ->
+        StatisticsSettingsContent(
+            settings = values.settings,
+            archiveSummary = values.archiveSummary,
+            isWorking = state.isWorking,
+            onSettingsChange = viewModel::update,
+            onClearArchive = viewModel::clearArchive,
+            contentPadding = innerPadding,
+        )
+    }
+    state.error?.let { error ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissError,
+            text = { ErrorDetailsText(error.asString()) },
+            confirmButton = {
+                TextButton(onClick = viewModel::dismissError) { Text(stringResource(R.string.action_ok)) }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StatisticsSettingsContent(
+    settings: ReaderSettings,
+    onSettingsChange: ((ReaderSettings) -> ReaderSettings) -> Unit,
+    archiveSummary: StatisticsArchiveSummary,
+    isWorking: Boolean,
+    onClearArchive: () -> Unit,
+    contentPadding: PaddingValues,
+) {
+    val archivedBookCount = archiveSummary.bookCount
+    var showClearArchiveConfirmation by remember { mutableStateOf(false) }
+    var showResetTimePicker by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
+    val is24Hour = DateFormat.is24HourFormat(context)
+    val resetTimeText = remember(settings.statisticsResetMinutes, locale, is24Hour) {
+        val pattern = DateFormat.getBestDateTimePattern(
+            locale,
+            if (is24Hour) "Hm" else "hm",
+        )
+        LocalTime.of(
+            settings.statisticsResetMinutes / 60,
+            settings.statisticsResetMinutes % 60,
+        ).format(DateTimeFormatter.ofPattern(pattern, locale))
+    }
+    val colorScheme = MaterialTheme.colorScheme
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(contentPadding),
+        contentPadding = SettingsPagePadding,
+        verticalArrangement = Arrangement.spacedBy(SettingsGroupSpacing),
+    ) {
+        item(key = "autostart") {
+            SettingsSection(footer = stringResource(R.string.reader_statistics_settings_hint)) {
+                SettingsSwitchRow(
+                    label = stringResource(R.string.reader_statistics_autostart_on_book_open),
+                    checked = settings.statisticsAutostartOnBookOpen,
+                    onCheckedChange = {
+                        onSettingsChange { current -> current.copy(statisticsAutostartOnBookOpen = it) }
+                    },
+                )
+                SettingsSwitchRow(
+                    label = stringResource(R.string.reader_statistics_autostart_on_page_turn),
+                    checked = settings.statisticsAutostartOnPageTurn,
+                    onCheckedChange = {
+                        onSettingsChange { current -> current.copy(statisticsAutostartOnPageTurn = it) }
+                    },
+                )
+            }
+        }
+        item(key = "reset_time") {
+            SettingsSection {
+                SettingsEditRow(
+                    label = stringResource(R.string.reader_statistics_reset_time),
+                    value = resetTimeText,
+                    onEdit = { showResetTimePicker = true },
+                )
+            }
+        }
+        if (archiveSummary.hasArchivedData) {
+            item(key = "archive") {
+                SettingsSection(
+                    title = stringResource(R.string.statistics_archive_heading),
+                    footer = listOfNotNull(
+                        pluralStringResource(R.plurals.statistics_archived_book_count, archivedBookCount, archivedBookCount),
+                        stringResource(R.string.statistics_partial_unavailable).takeIf { archiveSummary.readErrors.isNotEmpty() },
+                    ).joinToString("\n"),
+                ) {
+                    SettingsActionRow(
+                        label = stringResource(R.string.statistics_clear_archive),
+                        color = colorScheme.error,
+                        enabled = !isWorking,
+                        onClick = { showClearArchiveConfirmation = true },
+                    )
+                }
+            }
+        }
+    }
+    if (showClearArchiveConfirmation) {
+        HoshiRemovalDialog(
+            title = stringResource(R.string.statistics_clear_archive),
+            message = pluralStringResource(
+                R.plurals.statistics_clear_archive_confirmation,
+                archiveSummary.totalBookCount,
+                archiveSummary.totalBookCount,
+            ),
+            enabled = !isWorking,
+            onDismiss = { showClearArchiveConfirmation = false },
+            onConfirm = onClearArchive,
+        )
+    }
+    if (showResetTimePicker) {
+        StatisticsResetTimePickerDialog(
+            resetMinutes = settings.statisticsResetMinutes,
+            onConfirm = { resetMinutes ->
+                showResetTimePicker = false
+                onSettingsChange { current -> current.copy(statisticsResetMinutes = resetMinutes) }
+            },
+            onDismiss = { showResetTimePicker = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StatisticsResetTimePickerDialog(
+    resetMinutes: Int,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val timePickerState = rememberTimePickerState(
+        initialHour = resetMinutes / 60,
+        initialMinute = resetMinutes % 60,
+        is24Hour = DateFormat.is24HourFormat(LocalContext.current),
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = { onConfirm(timePickerState.hour * 60 + timePickerState.minute) }) {
+                Text(stringResource(R.string.action_ok))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+        text = { TimePicker(state = timePickerState) },
+    )
+}

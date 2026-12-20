@@ -37,11 +37,11 @@ class LookupPopupHtmlTest {
         )
         val result = LookupResult("run", TermResult("run", "", "", glossaries, emptyArray(), emptyArray()), emptyArray())
         for (language in listOf("ja", "zh", "ko")) {
-            val raw = LookupPopupHtml.entryJsonString(result, language)
+            val raw = ProfilePopup.entryJsonString(result, language)
             assertFalse(raw.contains("glossaryIndex"))
             assertFalse(raw.contains("senses"))
         }
-        val entries = Json.parseToJsonElement(LookupPopupHtml.entryJsonString(result, "en")).jsonObject.getValue("glossaries").jsonArray
+        val entries = Json.parseToJsonElement(ProfilePopup.entryJsonString(result, "en")).jsonObject.getValue("glossaries").jsonArray
         assertFalse("senses" in entries[1].jsonObject)
         val last = entries[2].jsonObject.getValue("senses").jsonArray.single().jsonObject
         assertEquals("2", last.getValue("glossaryIndex").jsonPrimitive.content)

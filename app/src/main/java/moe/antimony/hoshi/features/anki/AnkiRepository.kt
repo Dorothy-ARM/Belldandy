@@ -350,9 +350,30 @@ internal class AnkiRepository(
         settingsRepository.updateIfCurrent(profileId) { current ->
             if (current.connectionIdentity != currentSettings.connectionIdentity) return@updateIfCurrent current
             applied = true
+            if (snapshot.dictionaryLanguageId == "en") {
+                val formats = current.cardFormats
+                    .ifEmpty { listOf(defaultAnkiCardFormat(UUID.randomUUID().toString())) }
+                    .map { it.refreshedEnglish(decks, noteTypes, snapshot.dictionaryLanguageId) }
+                return@updateIfCurrent current.copy(
+                    cardFormats = formats,
+                    availableDecks = decks,
+                    availableNoteTypes = noteTypes,
+                )
+            }
+            val selectedDeck = decks.firstOrNull { !it.name.equals("Default", ignoreCase = true) }
+                ?: decks.first()
+            val selectedNoteType = noteTypes.first()
             val formats = current.cardFormats
                 .ifEmpty { listOf(defaultAnkiCardFormat(UUID.randomUUID().toString())) }
-                .map { it.refreshed(decks, noteTypes, snapshot.dictionaryLanguageId) }
+                .map { format ->
+                    format.copy(
+                        selectedDeckId = selectedDeck.id,
+                        selectedDeckName = selectedDeck.name,
+                        selectedNoteTypeId = selectedNoteType.id,
+                        selectedNoteTypeName = selectedNoteType.name,
+                        fieldMappings = AnkiFieldTemplates.defaultMappings(selectedNoteType),
+                    )
+                }
             current.copy(
                 cardFormats = formats,
                 availableDecks = decks,
@@ -406,6 +427,11 @@ internal class AnkiRepository(
     ): Boolean = withContext(io) {
         val snapshot = profileSettings.first()
         if (expectedTarget != null && expectedTarget != snapshot.miningTarget) return@withContext false
+        if (snapshot.dictionaryLanguageId == "en") {
+            return@withContext mineEnglishEntry(
+                snapshot, rawPayload, context, decks, noteTypes, formatId, onSynchronizationFailure, onReducedNote,
+            )
+        }
         val settings = snapshot.settings
         val termDictionaries = loadTermDictionaries()
         val format = settings.cardFormat(formatId) ?: return@withContext false
@@ -423,12 +449,148 @@ internal class AnkiRepository(
         val fieldMappings = format.fieldMappings.activeAnkiFieldMappings(noteType)
         val payload = runCatching { AnkiMiningPayload.fromJson(rawPayload) }.getOrNull()
             ?: return@withContext false
-        val directEnglish = !isConnect && snapshot.dictionaryLanguageId == "en"
+        val hasSelectedGlossary = AnkiHandlebarRenderer.hasSelectedGlossary(payload)
+        fun needs(token: String) = fieldMappings.values.handlebarUsage(token, settings)
+            .needed(payload.popupSelectionText.isNotEmpty(), hasSelectedGlossary)
+        val needsCover = needs("{book-cover}")
+        val needsSasayakiAudio = needs("{sasayaki-audio}")
+        val needsSentenceAudio = !context.sentenceAudioSuppressed && needs("{sentence-audio}")
+        if (needsSentenceAudio && context.sentenceAudioPath.isNullOrBlank()) return@withContext false
+        val needsAudio = needs("{audio}")
+        val wordAudio = payload.audio.takeIf { needsAudio && it.isNotBlank() }?.let { prepareWordAudio(it) }
+
+        suspend fun renderNote(activeBackend: AnkiNoteMedia): RenderedAnkiNote? {
+            coroutineContext.ensureActive()
+            val uploadedAudio = mutableMapOf<String, Result<String?>>()
+            suspend fun uploadSentence(path: String, required: Boolean): String? {
+                val uploaded = uploadedAudio.getOrPut(path) {
+                    runCatching { addHashedMediaFile(path, "hoshi_sasayaki", activeBackend, settings.backendKind) }
+                }
+                return uploaded.getOrElse { error ->
+                    if (error is CancellationException || error is AnkiQueueMediaWriteException || required) throw error
+                    ErrorDiagnosticEvents.buffer.record(UiText.Resource(R.string.anki_operation_failed), error)
+                    null
+                }
+            }
+            val mediaContext = AnkiMiningContext(
+                sentence = context.sentence,
+                documentTitle = context.documentTitle,
+                coverPath = context.coverPath?.takeIf { needsCover }?.let {
+                    optionalMedia { addHashedMediaFile(it, AnkiCoverMediaPrefix, activeBackend, settings.backendKind) }
+                },
+                sasayakiAudioPath = context.sasayakiAudioPath?.takeIf { needsSasayakiAudio }?.let {
+                    uploadSentence(it, required = false)
+                },
+                sentenceAudioPath = context.sentenceAudioPath?.takeIf { needsSentenceAudio }?.let { uploadSentence(it, required = true) },
+                sentenceOffset = context.sentenceOffset,
+            )
+            if (needsSentenceAudio && mediaContext.sentenceAudioPath.isNullOrBlank()) return null
+            val mediaPayload = payload.copy(
+                audio = wordAudio?.let { addWordAudio(it, activeBackend, settings.backendKind) }.orEmpty(),
+            )
+            val renderedFields = fieldMappings.mapValues { (_, template) ->
+                AnkiHandlebarRenderer.render(
+                    template = template,
+                    payload = mediaPayload,
+                    context = mediaContext,
+                    selectedGlossaryFallback = settings.selectedGlossaryFallback,
+                    popupSelectionTextFallback = settings.popupSelectionTextFallback,
+                    termDictionaries = termDictionaries,
+                )
+            }
+            val dictionaryMediaNames = payload.dictionaryMedia
+                .filter { media -> media.filename.isNotEmpty() && renderedFields.values.any { media.filename in it } }
+                .associate { media ->
+                    media.filename to addDictionaryMedia(media, activeBackend, settings.backendKind).orEmpty()
+                }.filterValues { it.isNotBlank() }
+            val fields = renderedFields.mapValues { (_, rendered) ->
+                dictionaryMediaNames.entries.fold(rendered) { value, (filename, name) -> value.replace(filename, name) }
+                    .let(::normalizeAnkiDictionaryHtml)
+            }.filterValues { it.isNotBlank() }
+
+            val tags = AnkiHandlebarRenderer.renderTags(
+                template = format.tags,
+                payload = mediaPayload,
+                context = mediaContext,
+                selectedGlossaryFallback = settings.selectedGlossaryFallback,
+                popupSelectionTextFallback = settings.popupSelectionTextFallback,
+                termDictionaries = termDictionaries,
+            ).split(Regex("\\s+")).filter { it.isNotBlank() }.toSet()
+            return RenderedAnkiNote(fields, tags)
+        }
+
+        if (connectTarget != null) {
+            queue.enqueue(existingMatch = { existing, prepared ->
+                val key = noteType.fields.firstOrNull()?.let(prepared.fields::get).orEmpty()
+                !settings.allowDupes && existing.matches(prepared.destination, deck, noteType, key, settings)
+            }) { id, directory ->
+                val media = AnkiQueueMediaWriter(directory)
+                val rendered = renderNote(media) ?: return@enqueue null
+                if (profileSettings.first().miningTarget != snapshot.miningTarget) return@enqueue null
+                val word = noteType.fields.firstOrNull()?.let(rendered.fields::get).orEmpty()
+                val referenced = media.files.filter { file -> rendered.fields.values.any { file.filename in it } }
+                for (file in media.files - referenced.toSet()) directory.resolve(file.filename).delete()
+                AnkiQueuedNote(
+                    id, connectTarget.destination, System.currentTimeMillis(), payload.expression.ifBlank { word },
+                    deck, noteType, rendered.fields, rendered.tags, referenced,
+                )
+            } ?: return@withContext false
+            return@withContext true
+        }
+
+        val activeBackend = checkNotNull(directBackend)
+        val added = miningWrites.withLock {
+            val rendered = renderNote(activeBackend) ?: return@withLock false
+            coroutineContext.ensureActive()
+            activeBackend.addNote(deck, noteType, rendered.fields, rendered.tags, settings.allowDupes,
+                settings.duplicateScope, settings.checkDuplicatesAcrossAllModels)
+        }
+        if (added) {
+            try {
+                coroutineContext.ensureActive()
+                if (settings.ankiDroidForceSync) activeBackend.sync()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                onSynchronizationFailure(error)
+            }
+        }
+        added
+    }
+
+    private suspend fun mineEnglishEntry(
+        snapshot: AnkiProfileSettings,
+        rawPayload: String,
+        context: AnkiMiningContext,
+        decks: List<AnkiDeck>,
+        noteTypes: List<AnkiNoteType>,
+        formatId: String,
+        onSynchronizationFailure: (Throwable) -> Unit,
+        onReducedNote: (Boolean) -> Unit,
+    ): Boolean = withContext(io) {
+        val settings = snapshot.settings
+        val termDictionaries = loadTermDictionaries()
+        val format = settings.cardFormat(formatId) ?: return@withContext false
+        val connectTarget = snapshot.connectionTarget
+        val isConnect = settings.backendKind == AnkiBackendKind.AnkiConnect
+        val directBackend = if (isConnect) null else activeBackendOrError(settings).getOrThrow()
+        if (isConnect && connectTarget == null) return@withContext false
+        if (directBackend?.checkAvailability() == false) return@withContext false
+        val availableDecks = if (isConnect) settings.availableDecks else decks.ifEmpty { directBackend!!.fetchDecks() }
+        val availableNoteTypes = if (isConnect) settings.availableNoteTypes else noteTypes.ifEmpty { directBackend!!.fetchNoteTypes() }
+        val deck = format.deckIn(availableDecks)
+            ?: return@withContext false
+        val noteType = format.noteTypeIn(availableNoteTypes)
+            ?: return@withContext false
+        val fieldMappings = format.fieldMappings.activeAnkiFieldMappings(noteType)
+        val payload = runCatching { EnglishAnkiMiningPayload.fromJson(rawPayload) }.getOrNull()
+            ?: return@withContext false
+        val directEnglish = !isConnect
         // Refuse stale compact payloads if the format or connection changed while mining.
         if (payload.aggregateOmitted && (!directEnglish || '{' in format.tags ||
                 !noteType.hasStandardEnglishPages(fieldMappings))
         ) throw AnkiNoteTooLargeException()
-        val hasSelectedGlossary = AnkiHandlebarRenderer.hasSelectedGlossary(payload)
+        val hasSelectedGlossary = EnglishAnkiHandlebarRenderer.hasSelectedGlossary(payload)
         fun needs(token: String) = fieldMappings.values.handlebarUsage(token, settings)
             .needed(payload.popupSelectionText.isNotEmpty(), hasSelectedGlossary)
         val needsCover = needs("{book-cover}")
@@ -469,7 +631,7 @@ internal class AnkiRepository(
                 audio = wordAudio?.let { addWordAudio(it, activeBackend, settings.backendKind) }.orEmpty(),
             )
             val allFields = fieldMappings.mapValues { (_, template) ->
-                AnkiHandlebarRenderer.render(
+                EnglishAnkiHandlebarRenderer.render(
                     template = template,
                     payload = mediaPayload,
                     context = mediaContext,
@@ -478,7 +640,7 @@ internal class AnkiRepository(
                     termDictionaries = termDictionaries,
                 )
             }
-            val tags = AnkiHandlebarRenderer.renderTags(
+            val tags = EnglishAnkiHandlebarRenderer.renderTags(
                 template = format.tags,
                 payload = mediaPayload,
                 context = mediaContext,
@@ -574,7 +736,11 @@ internal class AnkiRepository(
             availableNoteTypes = noteTypes.ifEmpty { activeBackend.fetchNoteTypes() }
         }
         val pending = if (isConnect) queue.notes.value else emptyList()
-        val preview = AnkiHandlebarRenderer.previewValues(
+        val preview = if (snapshot.dictionaryLanguageId == "en") {
+            EnglishAnkiHandlebarRenderer.previewValues(
+                valuesByHandlebar, settings.popupSelectionTextFallback, settings.selectedGlossaryFallback,
+            ) { termDictionaries ?: loadTermDictionaries() }
+        } else AnkiHandlebarRenderer.previewValues(
             valuesByHandlebar, settings.popupSelectionTextFallback, settings.selectedGlossaryFallback,
         ) {
             termDictionaries ?: loadTermDictionaries()
@@ -615,7 +781,8 @@ internal class AnkiRepository(
         noteTypes: List<AnkiNoteType>,
         termDictionaries: List<AnkiTermDictionary>? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val settings = settings.first()
+        val snapshot = profileSettings.first()
+        val settings = snapshot.settings
         val format = settings.cardFormat(formatId) ?: return@withContext false
         val activeBackend = activeBackendOrError(settings).getOrThrow()
         if (!activeBackend.checkAvailability()) return@withContext false
@@ -627,7 +794,11 @@ internal class AnkiRepository(
             ?: return@withContext false
         val firstField = noteType.fields.firstOrNull() ?: return@withContext false
         val template = format.fieldMappings[firstField] ?: return@withContext false
-        val preview = AnkiHandlebarRenderer.previewValues(
+        val preview = if (snapshot.dictionaryLanguageId == "en") {
+            EnglishAnkiHandlebarRenderer.previewValues(
+                valuesByHandlebar, settings.popupSelectionTextFallback, settings.selectedGlossaryFallback,
+            ) { termDictionaries ?: loadTermDictionaries() }
+        } else AnkiHandlebarRenderer.previewValues(
             valuesByHandlebar, settings.popupSelectionTextFallback, settings.selectedGlossaryFallback,
         ) {
             termDictionaries ?: loadTermDictionaries()

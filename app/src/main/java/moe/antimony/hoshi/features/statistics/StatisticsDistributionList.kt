@@ -121,13 +121,8 @@ private fun DistributionRow(row: BookDistributionRow, onClick: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                val usesWords = isWordMetricLanguage(row.languageId)
                 Text(
-                    text = if (usesWords) {
-                        formatStatisticsWords(statisticsDisplayCount(row.characters, usesWords = true))
-                    } else {
-                        stringResource(R.string.statistics_characters_value_format, formatStatisticsGroupedCount(row.characters))
-                    },
+                    text = stringResource(R.string.statistics_characters_value_format, formatStatisticsGroupedCount(row.characters)),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(end = 8.dp),

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.reader
 
+import moe.antimony.hoshi.features.english.reader.forProfile
 import moe.antimony.hoshi.features.sync.SyncProvider
 import moe.antimony.hoshi.features.sync.SyncBook
 import moe.antimony.hoshi.features.sync.syncKey
@@ -98,6 +99,7 @@ import moe.antimony.hoshi.features.dictionary.lookupOptions
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.features.dictionary.LookupPopupAssets
 import moe.antimony.hoshi.features.dictionary.LookupPopupHtml
+import moe.antimony.hoshi.features.dictionary.ProfilePopup
 import moe.antimony.hoshi.features.dictionary.LookupPopupItem
 import moe.antimony.hoshi.features.dictionary.LookupPopupOptions
 import moe.antimony.hoshi.features.dictionary.closeChildPopupsAndClearSelection
@@ -353,7 +355,7 @@ fun ReaderWebView(
     var rootSelectionHighlight by remember { mutableStateOf<ReaderRootSelectionHighlight?>(null) }
     val ankiViewModel: AnkiViewModel = hiltViewModel()
     val ankiUiState by ankiViewModel.popupUiState.collectAsStateWithLifecycle()
-    val popupAssets = remember(context) { LookupPopupAssets.load(context) }
+    val popupAssets = remember(context, contentLanguageProfile) { LookupPopupAssets.load(context).forProfile(context, contentLanguageProfile) }
     val readerPopupBridgeHolder = remember { ReaderLookupPopupBridgeCallbackHolder() }
     val popupDarkMode = effectiveSettings.usesDarkInterface(systemDarkTheme)
     val popupContentLanguageProfile = contentLanguageProfile
@@ -370,7 +372,7 @@ fun ReaderWebView(
         effectiveSettings.popupReducedMotionScrollPercent,
         effectiveSettings.popupReducedMotionSwipeThreshold,
         popupAudioSettings,
-        ankiUiState.popupSettings,
+        ankiUiState,
         fontManager,
         fontLibraryState.revision,
         effectiveSettings.popupScale,
@@ -378,7 +380,7 @@ fun ReaderWebView(
         noAudioFoundText,
         audioLoadingText,
     ) {
-        LookupPopupHtml.renderIframeDocument(
+        ProfilePopup.renderIframeDocument(
             assets = null,
             assetVersion = popupAssets.hashCode(),
             dictionaryStyles = dictionaryStyles,
@@ -391,7 +393,7 @@ fun ReaderWebView(
             audioSettings = popupAudioSettings,
             noAudioFoundText = noAudioFoundText,
             audioLoadingText = audioLoadingText,
-            ankiSettings = ankiUiState.popupSettings,
+            ankiState = ankiUiState,
             fontFaceCss = fontManager.popupFontFaceCss(),
             popupScale = effectiveSettings.popupScale,
             contentLanguageProfile = popupContentLanguageProfile,
@@ -1108,7 +1110,7 @@ fun ReaderWebView(
                     popup.state.dictionarySettings.scanLength,
                     popup.state.dictionarySettings.lookupOptions(),
                 )
-                val first = results.firstOrNull()?.let { LookupPopupHtml.entryJsonString(it, popup.state.contentLanguageProfile.dictionaryLanguageId) }
+                val first = results.firstOrNull()?.let { ProfilePopup.entryJsonString(it, popup.state.contentLanguageProfile.dictionaryLanguageId) }
                 val resultKey = nextLookupPopupResultKey()
                 val response = readerPopupBridgeHolder.prepareLookupRedirect(message, results.size, first, resultKey) {
                     if (popupById(popup.id)?.resultKey != popup.resultKey) return@prepareLookupRedirect

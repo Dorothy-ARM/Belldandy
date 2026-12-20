@@ -63,7 +63,6 @@ internal fun TodayStatisticsSection(
     targetEditor: StatisticsTargetSettingsUi,
     onEvent: (StatisticsEvent) -> Unit,
     modifier: Modifier = Modifier,
-    usesWords: Boolean = false,
 ) {
     StatisticsSection(
         title = stringResource(R.string.statistics_daily_target),
@@ -81,14 +80,12 @@ internal fun TodayStatisticsSection(
                         settings = settings,
                         targetEditor = targetEditor,
                         onEvent = onEvent,
-                        usesWords = usesWords,
                         modifier = Modifier.width(320.dp),
                     )
                     StatisticsHistoryGrid(
                         history = history,
                         settings = settings,
                         today = today.date,
-                        usesWords = usesWords,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -99,18 +96,12 @@ internal fun TodayStatisticsSection(
                         settings = settings,
                         targetEditor = targetEditor,
                         onEvent = onEvent,
-                        usesWords = usesWords,
                         modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
                     )
                     Spacer(Modifier.height(18.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Spacer(Modifier.height(14.dp))
-                    StatisticsHistoryGrid(
-                        history = history,
-                        settings = settings,
-                        today = today.date,
-                        usesWords = usesWords,
-                    )
+                    StatisticsHistoryGrid(history = history, settings = settings, today = today.date)
                 }
             }
         }
@@ -163,23 +154,20 @@ private fun DailyGoalGauge(
     targetEditor: StatisticsTargetSettingsUi,
     onEvent: (StatisticsEvent) -> Unit,
     modifier: Modifier = Modifier,
-    usesWords: Boolean = false,
 ) {
-    val targetType = settings.effectiveDailyTargetType(usesWords)
-    val displayedCount = statisticsDisplayCount(today.totalCharacters, usesWords)
-    val progress = statisticsDailyGoalProgress(today, settings, usesWords)
+    val progress = statisticsDailyGoalProgress(today, settings)
     val colors = MaterialTheme.colorScheme
     val eInkMode = LocalHoshiEInkMode.current
-    val headline = when (targetType) {
-        DailyTargetType.Characters -> formatStatisticsGroupedCount(displayedCount)
+    val headline = when (settings.dailyTargetType) {
+        DailyTargetType.Characters -> formatStatisticsGroupedCount(today.totalCharacters)
         DailyTargetType.Duration -> {
             val seconds = today.readingSeconds.roundToInt().coerceAtLeast(0)
             stringResource(R.string.statistics_goal_clock_format, seconds / 60, seconds % 60)
         }
     }
-    val secondary = when (targetType) {
+    val secondary = when (settings.dailyTargetType) {
         DailyTargetType.Characters -> stringResource(R.string.statistics_duration_minutes_format, (today.readingSeconds / 60).roundToInt())
-        DailyTargetType.Duration -> if (usesWords) formatStatisticsWords(displayedCount) else formatStatisticsCharacters(today.totalCharacters)
+        DailyTargetType.Duration -> formatStatisticsCharacters(today.totalCharacters)
     }
     BoxWithConstraints(modifier = modifier.padding(horizontal = 20.dp)) {
         val gaugeHeight = maxWidth / 2 + 5.dp
@@ -258,10 +246,10 @@ private fun DailyGoalGauge(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = when (targetType) {
+                            text = when (settings.dailyTargetType) {
                                 DailyTargetType.Characters -> stringResource(
-                                    if (usesWords) R.string.statistics_goal_words_link_format else R.string.statistics_goal_characters_link_format,
-                                    formatStatisticsGroupedCount(settings.effectiveDailyCountTarget(usesWords)),
+                                    R.string.statistics_goal_characters_link_format,
+                                    formatStatisticsGroupedCount(settings.dailyCharacterTarget),
                                 )
                                 DailyTargetType.Duration -> stringResource(
                                     R.string.statistics_goal_minutes_link_format,
@@ -282,7 +270,7 @@ private fun DailyGoalGauge(
                         )
                     }
                     if (targetEditor.isEditorVisible) {
-                        StatisticsGoalPicker(targetEditor, usesWords = usesWords, onEvent = onEvent)
+                        StatisticsGoalPicker(targetEditor, onEvent)
                     }
                 }
             }
@@ -293,17 +281,9 @@ private fun DailyGoalGauge(
 internal fun statisticsDailyGoalProgress(
     today: TodayStatisticsUi,
     settings: StatisticsTargetSettings,
-    usesWords: Boolean = false,
 ): Float {
-    val ratio = when (settings.effectiveDailyTargetType(usesWords)) {
-        DailyTargetType.Characters -> {
-            val target = settings.effectiveDailyCountTarget(usesWords)
-            if (target > 0) {
-                statisticsDisplayCount(today.totalCharacters, usesWords).toDouble() / target.toDouble()
-            } else {
-                0.0
-            }
-        }
+    val ratio = when (settings.dailyTargetType) {
+        DailyTargetType.Characters -> today.totalCharacters.toDouble() / settings.dailyCharacterTarget
         DailyTargetType.Duration -> today.readingSeconds / (settings.dailyDurationTargetMinutes * 60.0)
     }
     return ratio.toFloat().coerceIn(0f, 1f)
@@ -330,10 +310,6 @@ internal fun formatStatisticsDuration(seconds: Double): String {
 @Composable
 internal fun formatStatisticsCharacters(characters: Int): String =
     stringResource(R.string.statistics_characters_value_format, formatInteger(characters))
-
-@Composable
-internal fun formatStatisticsWords(words: Int): String =
-    pluralStringResource(R.plurals.statistics_words_value, words, formatStatisticsGroupedCount(words))
 
 @Composable
 internal fun formatStatisticsDays(days: Int): String =
