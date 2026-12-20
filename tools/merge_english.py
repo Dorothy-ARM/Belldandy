@@ -26,12 +26,13 @@ def destinations(path):
         return [str(Path(path).with_name("english-" + Path(path).name))]
     if path.startswith(FEATURES):
         feature = path[len(FEATURES):]
-        if feature in ("anki/AnkiFieldTemplates.kt", "anki/AnkiHandlebars.kt", "anki/AnkiModels.kt",
+        if feature in ("anki/AnkiHandlebarEditor.kt", "anki/AnkiOperationErrorDialog.kt", "anki/AnkiFieldTemplates.kt", "anki/AnkiHandlebars.kt", "anki/AnkiModels.kt",
                        "dictionary/LookupPopupHtml.kt", "sasayaki/SasayakiMatcher.kt",
                        "sasayaki/SasayakiParser.kt", "sasayaki/SasayakiCueAudioRangeResolver.kt",
                        "sasayaki/SasayakiSubtitleMatchSection.kt"):
             folder, name = feature.split("/")
-            return [FEATURES + "english/" + folder + "/English" + name.replace("LookupPopupHtml", "PopupHtml")]
+            prefix = "Profile" if name == "AnkiOperationErrorDialog.kt" else "English"
+            return [FEATURES + "english/" + folder + "/" + prefix + name.replace("LookupPopupHtml", "PopupHtml")]
     return []
 
 
@@ -76,5 +77,5 @@ def merge_extensions(target):
             out.write_bytes(result)
             git("add", "--", destination)
             print("Applied HSA change to", destination)
-    pin.write_text(target + "\n", encoding="ascii")
+    pin.write_bytes((target + "\n").encode("ascii"))
     git("add", "--", str(pin))

@@ -59,7 +59,7 @@ class StableUpdateTest(unittest.TestCase):
         self.assertIn('expected_commit="$SHA"', steps[-1]["run"])
 
     def test_merge_in_disposable_clone_keeps_workflows_and_blocks_source_conflicts(self):
-        for conflict in (True, False):
+        for conflict in ("source", "extension", None):
             with self.subTest(conflict=conflict), tempfile.TemporaryDirectory() as tmp:
                 before = os.getcwd()
                 os.chdir(tmp)
@@ -101,13 +101,16 @@ class StableUpdateTest(unittest.TestCase):
         extension = Path("app/src/main/assets/english/shared/selection.js")
         extension.parent.mkdir(parents=True)
         extension.write_text(original.read_text().replace("common", "English"), newline="\n")
-        if conflict:
+        if conflict == "extension":
+            extension.write_text("conflicting change\n")
+        if conflict == "source":
             app.write_text("custom\n")
         sync.git("add", ".")
         sync.git("commit", "-qm", "fork")
         base = sync.sha("HEAD")
         if conflict:
-            with self.assertRaisesRegex(RuntimeError, "app.txt"):
+            expected = "app.txt" if conflict == "source" else "Review English extension"
+            with self.assertRaisesRegex(RuntimeError, expected):
                 sync.merge("v1.6.0", target)
             self.assertEqual(sync.sha("HEAD"), base)
         else:

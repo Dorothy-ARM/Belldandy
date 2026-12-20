@@ -10,7 +10,7 @@ FEATURES = JAVA + "features/"
 ADAPTERS = {JAVA + path + ".kt" for path in (
     "BuildCommit", "HoshiApplication", "MainActivity", "navigation/AppShell",
 )} | {FEATURES + path + ".kt" for path in (
-    "anki/AnkiHandlebarEditor", "anki/AnkiOperationErrorDialog", "anki/AnkiRepository",
+    "anki/AnkiRepository",
     "anki/AnkiSettingsRepository", "anki/AnkiView", "anki/AnkiViewModel",
     "dictionary/DictionarySearchIframe", "dictionary/DictionarySearchView",
     "dictionary/DictionarySearchViewModel", "dictionary/DictionarySettings", "dictionary/LookupPopupStack",

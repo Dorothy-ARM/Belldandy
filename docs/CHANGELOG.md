@@ -34,6 +34,7 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
 ### Changed
 
+- Japanese profiles use the original Hoshi statistics dashboard and subtitle import behavior. Switch to an English profile to use language filters and English subtitle alignment.
 - English phrase lookup recognizes dictionary abbreviations such as sb and sth, and avoids joining verbs to particles across relative clauses.
 
 - In **Appearance → Layout**, the **Disable Swipe Page Turns** switch replaces the distance slider and keeps swipes off if you previously set the distance to zero.
@@ -113,7 +114,7 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 - In E-ink mode, reader panel outlines follow the panel edge as it expands behind the status bar or moves down.
 - Anki’s template editor now shows all handlebars by default and lets you choose whether to include dictionary names, tags and numbers when inserting definitions.
 - In **Settings → Anki → Advanced**, tap a dictionary to change the category shown below its name.
-- In Japanese profiles, **Fetch decks and note types** resets each card format’s deck, note type and field mappings to the Hoshi defaults.
+- Outside English profiles, **Fetch decks and note types** warns you before resetting decks, note types and field mappings to the Hoshi defaults.
 - In English profiles, **Fetch decks and note types** keeps existing bindings and mappings for note types that are still available.
 - Open **AnkiConnect** to edit the address and API key, or use **Connect** on the Anki page to retry a failed connection.
 - In continuous mode, you can scroll and select text across chapters, and the page stays still when you swipe past either end of the book. ([#110](https://github.com/HuangAntimony/Hoshi-Reader-Android/issues/110), [#185](https://github.com/HuangAntimony/Hoshi-Reader-Android/issues/185))

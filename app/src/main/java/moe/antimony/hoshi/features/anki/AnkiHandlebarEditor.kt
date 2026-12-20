@@ -49,7 +49,6 @@ internal fun AnkiHandlebarEditor(
     value: String,
     firstField: Boolean,
     dictionaryNames: List<String>,
-    english: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
@@ -60,7 +59,7 @@ internal fun AnkiHandlebarEditor(
         onDismiss = onDismiss,
         onSave = { onSave(draft.text.toString()) },
     ) {
-        HandlebarPicker(draft, firstField, dictionaryNames, english)
+        HandlebarPicker(draft, firstField, dictionaryNames)
     }
 }
 
@@ -74,15 +73,13 @@ private fun HandlebarPicker(
     draft: TextFieldState,
     firstField: Boolean,
     dictionaryNames: List<String>,
-    english: Boolean,
 ) {
     val search = rememberTextFieldState()
     var group by rememberSaveable { mutableStateOf(HandlebarGroup.All) }
     var style by rememberSaveable { mutableStateOf(GlossaryStyle.Full) }
     val resources = LocalResources.current
-    val choices = remember(dictionaryNames, english, resources.configuration.locales) {
-        if (english) EnglishAnkiHandlebarOptions.choices(dictionaryNames, true, resources::getString)
-        else AnkiHandlebarOptions.choices(dictionaryNames, resources::getString)
+    val choices = remember(dictionaryNames, resources.configuration.locales) {
+        AnkiHandlebarOptions.choices(dictionaryNames, resources::getString)
     }
     val query = search.text.toString().trim()
     val matches = remember(choices, group, query, style) {

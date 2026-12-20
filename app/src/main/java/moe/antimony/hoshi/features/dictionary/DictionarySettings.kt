@@ -178,7 +178,18 @@ class DictionarySettingsRepository(
         }
     }
 
-    private suspend fun readProfile(profile: HoshiProfile): DictionarySettings = withContext(ioDispatcher) {
+    private suspend fun readProfile(profile: HoshiProfile): DictionarySettings =
+        if (profile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) readEnglishProfile(profile)
+        else readProfile(profile.id)
+
+    private suspend fun readProfile(id: String): DictionarySettings = withContext(ioDispatcher) {
+        val file = profileRepository.dictionarySettingsFile(id)
+        if (!file.isFile) return@withContext DictionarySettings()
+        runCatching { json.decodeFromString<DictionarySettings>(file.readText()).normalized() }
+            .getOrDefault(DictionarySettings())
+    }
+
+    private suspend fun readEnglishProfile(profile: HoshiProfile): DictionarySettings = withContext(ioDispatcher) {
         val defaults = DictionarySettings.defaultForLanguage(profile.dictionaryLanguageId)
         val file = profileRepository.dictionarySettingsFile(profile.id)
         if (!file.isFile) return@withContext defaults

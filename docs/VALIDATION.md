@@ -26,6 +26,16 @@ Find tests with `rg --files app/src/test/java app/src/test/js app/src/androidTes
 Build inputs and CI checks are in [app/build.gradle.kts](../app/build.gradle.kts)
 and [android-ci.yml](../.github/workflows/android-ci.yml).
 
+### Belldandy isolation and upstream merges
+
+Use a full checkout with the commit in `tools/hsa-base.txt`. Run `python3 tools/verify_hsa.py`
+before compiling. This compares the protected files and storage changes with the
+HSA tree. Review the routing files separately. Apply the native English overlay
+with `bash tools/apply-hoshidicts-patch.sh` in an initialized, clean submodule.
+The Android CI manual run boots a disposable Android emulator for the language
+switch, popup, dictionary, subtitle, statistics and Anki checks. A successful
+debug build alone does not establish that these checks ran.
+
 ## Test and fixture pitfalls
 
 - Assert behavior, state and operation counts. Parse manifest, resource and build

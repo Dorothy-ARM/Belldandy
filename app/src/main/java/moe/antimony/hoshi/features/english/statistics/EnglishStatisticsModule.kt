@@ -21,7 +21,6 @@ internal abstract class EnglishStatisticsModule {
 
     companion object {
         @Provides
-        @JvmStatic
         @Singleton
         fun provideSettings(@ApplicationContext context: Context): StatisticsSettingsRepository =
             context.statisticsSettingsRepository()

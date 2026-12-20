@@ -5,7 +5,8 @@ set -euo pipefail
 [[ "${RUNNER_OS:-}" == Linux ]]
 image='system-images;android-35;google_apis;x86_64'
 sdkmanager "emulator" "$image"
-sudo chmod 666 /dev/kvm
+sudo chgrp "$(id -gn)" /dev/kvm
+sudo chmod g+rw /dev/kvm
 echo no | avdmanager create avd -n hsa-isolation -k "$image" --device pixel_5
 export ANDROID_SERIAL=emulator-5554
 adb start-server

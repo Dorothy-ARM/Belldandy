@@ -93,7 +93,7 @@ import moe.antimony.hoshi.features.audio.withLocalizedSourceNames
 import moe.antimony.hoshi.features.audio.WordAudioPlayer
 import moe.antimony.hoshi.features.anki.AnkiViewModel
 import moe.antimony.hoshi.features.anki.withAnkiMiningContext
-import moe.antimony.hoshi.features.anki.AnkiOperationErrorDialog
+import moe.antimony.hoshi.features.anki.ProfileAnkiOperationErrorDialog
 import moe.antimony.hoshi.features.dictionary.DictionaryImageRequestHandler
 import moe.antimony.hoshi.features.dictionary.lookupOptions
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
@@ -2626,7 +2626,7 @@ fun ReaderWebView(
             }
         }
         if (contentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
-            AnkiOperationErrorDialog(ankiOperationError, english = true) { ankiOperationError = null }
+            ProfileAnkiOperationErrorDialog(ankiOperationError, english = true) { ankiOperationError = null }
         } else {
             ankiOperationError?.let { error ->
                 AlertDialog(onDismissRequest = { ankiOperationError = null },
@@ -2641,7 +2641,7 @@ fun ReaderWebView(
                 text = { ErrorDetailsText(stringResource(R.string.tts_failed).withErrorDetails(error)) },
                 confirmButton = { TextButton(onClick = { ttsChapterCuesError = null }) { Text(stringResource(R.string.action_back)) } })
         }
-        AnkiOperationErrorDialog(ankiSynchronizationWarning, R.string.anki_sync_failed) { ankiSynchronizationWarning = null }
+        ProfileAnkiOperationErrorDialog(ankiSynchronizationWarning, R.string.anki_sync_failed, english = contentLanguageProfile.dictionaryLanguageId == "en") { ankiSynchronizationWarning = null }
         if (showSasayaki && sasayakiPlayer != null && sasayakiAudioRepository != null) {
             val confirmedSasayakiSettings = (sasayakiSettingsState as? SettingsLoadState.Loaded)?.value
             if (confirmedSasayakiSettings == null) {

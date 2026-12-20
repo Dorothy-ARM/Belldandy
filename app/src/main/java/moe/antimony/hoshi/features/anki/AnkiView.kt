@@ -427,18 +427,31 @@ fun AnkiCardFormatView(
         editingIndex?.let { index ->
             val field = fields.getOrNull(index)
             val dictionaries = dictionaryState.dictionaries[DictionaryType.Term].orEmpty()
-            AnkiHandlebarEditor(
-                title = field ?: tagsLabel,
-                value = format.templateFor(field),
-                firstField = field != null && index == 0,
-                english = uiState.dictionaryLanguageId == "en",
-                dictionaryNames = remember(dictionaries) { dictionaries.map { it.index.title } },
-                onDismiss = { editingIndex = null },
-                onSave = { template ->
-                    editingIndex = null
-                    viewModel.updateTemplate(profileId, format, field, template)
-                },
-            )
+            if (uiState.dictionaryLanguageId == "en") {
+                EnglishAnkiHandlebarEditor(
+                    title = field ?: tagsLabel,
+                    value = format.templateFor(field),
+                    firstField = field != null && index == 0,
+                    dictionaryNames = remember(dictionaries) { dictionaries.map { it.index.title } },
+                    onDismiss = { editingIndex = null },
+                    onSave = { template ->
+                        editingIndex = null
+                        viewModel.updateTemplate(profileId, format, field, template)
+                    },
+                )
+            } else {
+                AnkiHandlebarEditor(
+                    title = field ?: tagsLabel,
+                    value = format.templateFor(field),
+                    firstField = field != null && index == 0,
+                    dictionaryNames = remember(dictionaries) { dictionaries.map { it.index.title } },
+                    onDismiss = { editingIndex = null },
+                    onSave = { template ->
+                        editingIndex = null
+                        viewModel.updateTemplate(profileId, format, field, template)
+                    },
+                )
+            }
         }
     }
 }

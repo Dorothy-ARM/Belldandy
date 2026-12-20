@@ -456,6 +456,18 @@ jobs:
 
           mkdir -p fork-apk-assets
           cp app/build/outputs/apk/release/app-release-unsigned.apk fork-apk-assets/unsigned.apk
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          root = Path("app/src/main/assets")
+          with zipfile.ZipFile("fork-apk-assets/unsigned.apk") as apk:
+              for name in ("hoshi-web/shared/selection-ja.js", "hoshi-web/shared/selection.js",
+                           "hoshi-web/popup/popup.js", "hoshi-web/popup/popup.css",
+                           "english/shared/selection-en.js", "english/shared/selection.js",
+                           "english/popup/popup.js", "english/popup/popup.css"):
+                  if apk.read("assets/" + name) != (root / name).read_bytes():
+                      raise ValueError(f"Unexpected packaged asset: {name}")
+          PY
           cp LICENSE fork-apk-assets/LICENSE
           cp patches/THIRD_PARTY_NOTICES.md fork-apk-assets/THIRD_PARTY_NOTICES.md
 

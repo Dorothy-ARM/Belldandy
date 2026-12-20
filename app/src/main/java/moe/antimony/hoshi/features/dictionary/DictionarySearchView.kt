@@ -68,7 +68,7 @@ import moe.antimony.hoshi.features.audio.withLocalizedSourceNames
 import moe.antimony.hoshi.features.audio.WordAudioPlayer
 import moe.antimony.hoshi.features.anki.AnkiViewModel
 import moe.antimony.hoshi.features.anki.withAnkiMiningContext
-import moe.antimony.hoshi.features.anki.AnkiOperationErrorDialog
+import moe.antimony.hoshi.features.anki.ProfileAnkiOperationErrorDialog
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupBridgeCallbackHolder
 import moe.antimony.hoshi.features.reader.nextLookupPopupResultKey
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupBridgeCallbacks
@@ -164,8 +164,8 @@ internal fun DictionarySearchView(
     val ankiUiState by ankiViewModel.popupUiState.collectAsStateWithLifecycle()
     var ankiOperationError by remember { mutableStateOf<Throwable?>(null) }
     var ankiSynchronizationWarning by remember { mutableStateOf<Throwable?>(null) }
-    AnkiOperationErrorDialog(ankiOperationError, english = ankiUiState.dictionaryLanguageId == "en") { ankiOperationError = null }
-    AnkiOperationErrorDialog(ankiSynchronizationWarning, R.string.anki_sync_failed) { ankiSynchronizationWarning = null }
+    ProfileAnkiOperationErrorDialog(ankiOperationError, english = ankiUiState.dictionaryLanguageId == "en") { ankiOperationError = null }
+    ProfileAnkiOperationErrorDialog(ankiSynchronizationWarning, R.string.anki_sync_failed, english = ankiUiState.dictionaryLanguageId == "en") { ankiSynchronizationWarning = null }
     val profileState by appContainer.profileRepository.state.collectAsStateWithLifecycle()
     var rootIframeAtTop by session.rootAtTop
     var childHistories by session.childHistories
