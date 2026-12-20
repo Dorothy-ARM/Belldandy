@@ -1287,7 +1287,9 @@ function ankiGlossaries(idx, onlyDictionary = null, senseOnly = false, inputs = 
             ...(omit ? { aggregateOmitted: true, glossary: '' } : { glossary }),
             glossaryFirst: Object.values(singleGlossaries)[0] || '',
             singleGlossaries: JSON.stringify(singleGlossaries),
-            selectedSenseHtml: inputs?.sense === false ? '' : constructSelectedSenseHtml(idx, selectedSenses[idx], cache),
+            ...(inputs || window.usesSelectedSense || selectedSenses[idx] ? {
+                selectedSenseHtml: inputs?.sense === false ? '' : constructSelectedSenseHtml(idx, selectedSenses[idx], cache),
+            } : {}),
             dictionaryMedia: JSON.stringify([...currentDictionaryMedia.values()]),
         };
     } finally {
@@ -2405,16 +2407,22 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
 
     const termTags = [...new Set(parseTags(contents[0]?.termTags))];
     const renderContent = (parent, item) => {
+        if (!item.senses?.length) {
+            try {
+                renderStructuredContent(parent, JSON.parse(item.content), null, dictName);
+            } catch {
+                renderStructuredContent(parent, item.content, null, dictName);
+            }
+            return;
+        }
         const root = parseGlossaryContent(item.content);
         // Resolve only the supplied paths, without allocating a path per rendered node.
-        const context = item.senses?.length ? { nodes: new Map(), item, entryIdx } : null;
-        if (context) {
-            for (const sense of item.senses) {
-                if (!sense.nodePath.length) attachSenseButton(parent, sense, context);
-                else {
-                    const node = senseNode(root, sense.nodePath);
-                    if (node && typeof node === 'object') context.nodes.set(node, sense);
-                }
+        const context = { nodes: new Map(), item, entryIdx };
+        for (const sense of item.senses) {
+            if (!sense.nodePath.length) attachSenseButton(parent, sense, context);
+            else {
+                const node = senseNode(root, sense.nodePath);
+                if (node && typeof node === 'object') context.nodes.set(node, sense);
             }
         }
         renderStructuredContent(parent, root, null, dictName, false, context);
@@ -2743,7 +2751,7 @@ function restore(snapshot) {
     window.lookupEntries = snapshot.lookupEntries;
     window.entryCount = snapshot.entryCount;
     resetAudioCandidateState();
-    selectedDictionaries = snapshot.selectedDictionaries ?? {};
+    selectedDictionaries = window.hoshiSelection?.options?.language === 'en' ? snapshot.selectedDictionaries ?? {} : {};
     selectedSenses = snapshot.selectedSenses ?? {};
     applyHoshiPopupThemeOverrides(container);
     requestAnimationFrame(() => {

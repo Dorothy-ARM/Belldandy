@@ -30,8 +30,9 @@ internal object SasayakiCueAudioRangeResolver {
         cue: SasayakiMatch,
         sentence: String,
         delay: Double,
+        english: Boolean = true,
     ): SasayakiCueAudioRange {
-        val expanded = expandCue(matchData = matchData, cue = cue, sentence = sentence)
+        val expanded = expandCue(matchData, cue, sentence, english)
         val start = max(0.0, expanded.startTime + delay)
         val end = max(start, expanded.endTime + delay)
         return SasayakiCueAudioRange(startTime = start, endTime = end)
@@ -41,6 +42,7 @@ internal object SasayakiCueAudioRangeResolver {
         matchData: SasayakiMatchData?,
         cue: SasayakiMatch,
         sentence: String,
+        english: Boolean,
     ): SasayakiCueAudioRange {
         val cues = matchData
             ?.matches
@@ -48,6 +50,8 @@ internal object SasayakiCueAudioRangeResolver {
             ?: return cue.audioRange()
         val index = cues.indexOfFirst { it.id == cue.id }
         if (index < 0) return cue.audioRange()
+
+        if (!english) return expandOriginal(cues, index, sentence)
 
         val isEnglishSubtitle = matchData.source == SasayakiMatchSource.Subtitles &&
             SasayakiEnglishProjection.isLatinDominantMatchData(matchData) &&
@@ -183,6 +187,19 @@ internal object SasayakiCueAudioRangeResolver {
         } else {
             text.filteredReaderText().lowercase(Locale.ROOT)
         }
+
+    private fun expandOriginal(cues: List<SasayakiMatch>, index: Int, sentence: String): SasayakiCueAudioRange {
+        var start = index
+        var end = index
+        val filteredSentence = sentence.filteredReaderText()
+        while (start > cues.indices.first && filteredSentence.contains(cues[start - 1].text.filteredReaderText())) {
+            start -= 1
+        }
+        while (end < cues.indices.last && filteredSentence.contains(cues[end + 1].text.filteredReaderText())) {
+            end += 1
+        }
+        return SasayakiCueAudioRange(startTime = cues[start].startTime, endTime = cues[end].endTime)
+    }
 
     private fun isBookContiguous(left: SasayakiMatch, right: SasayakiMatch): Boolean {
         if (left.chapterIndex != right.chapterIndex || left.length <= 0 || right.length <= 0) return false

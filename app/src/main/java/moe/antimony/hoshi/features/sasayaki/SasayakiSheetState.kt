@@ -32,6 +32,7 @@ internal data class SasayakiMatchDependencies(
     val bookRepository: SasayakiSidecarRepository,
     val epubBookParser: EpubBookParser,
     val characterCount: Int? = null,
+    val english: Boolean = false,
 )
 
 internal fun sasayakiSubtitleMatchSummary(matchData: SasayakiMatchData?, characterCount: Int? = null): String? =

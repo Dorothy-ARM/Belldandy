@@ -81,7 +81,7 @@ internal data class AnkiUiState(
                 val noteType = format.noteTypeIn(availableNoteTypes)
                 val first = noteType?.fields?.firstOrNull()?.let(format.fieldMappings::get).orEmpty()
                 usesSelection = usesSelection || PopupSelectionToken in first
-                usesSelectedSense = usesSelectedSense || first.referencesSelectedSense()
+                usesSelectedSense = usesSelectedSense || (dictionaryLanguageId == "en" && first.referencesSelectedSense())
                 usesSelectedGlossary = usesSelectedGlossary || first.referencesSelectedGlossary()
                 val mappings = noteType?.let(format.fieldMappings::activeAnkiFieldMappings) ?: format.fieldMappings
                 val audio = mappings.values.handlebarUsage("{audio}", settings)

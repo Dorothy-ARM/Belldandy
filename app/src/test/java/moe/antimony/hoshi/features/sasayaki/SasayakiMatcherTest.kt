@@ -239,6 +239,18 @@ class SasayakiMatcherTest {
     }
 
     @Test
+    fun japaneseProfileKeepsMixedCaseAndDoesNotAutoDetectAnEnglishChapter() {
+        val text = "THE QUICK BROWN FOX JUMPED OVER THE LAZY DOG"
+        val book = EpubBook(
+            title = "原文", language = "en",
+            chapters = listOf(EpubChapter("c", "c.xhtml", "application/xhtml+xml", "<p>$text</p>")),
+        )
+        val cue = SasayakiCue("0", 0.0, 1.0, text)
+        assertEquals(1, SasayakiMatcher.match(book, listOf(cue), english = false).matches.size)
+        assertTrue(SasayakiMatcher.match(book, listOf(cue.copy(text = text.lowercase())), english = false).matches.isEmpty())
+    }
+
+    @Test
     fun matchesEnglishCuesRegardlessOfCaseWhilePreservingCueTextAndOffsets() {
         val book = EpubBook(
             title = "English Case Book",

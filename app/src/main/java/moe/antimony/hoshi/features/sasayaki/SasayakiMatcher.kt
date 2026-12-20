@@ -62,10 +62,11 @@ object SasayakiMatcher {
     fun match(
         book: EpubBook,
         cues: List<SasayakiCue>,
+        english: Boolean = true,
         checkCancellation: () -> Unit = {},
     ): SasayakiMatchData {
         checkCancellation()
-        if (SasayakiEnglishProjection.shouldUseEnglishAlignment(book = book, cues = cues)) {
+        if (english && SasayakiEnglishProjection.shouldUseEnglishAlignment(book = book, cues = cues)) {
             return SasayakiEnglishAligner.match(
                 book = book,
                 cues = cues,
@@ -89,14 +90,17 @@ object SasayakiMatcher {
         val source = IntArray(sourceLength)
         var sourceOffset = 0
         chapterTexts.forEach { chapterText ->
-            for (i in chapterText.indices) {
-                source[sourceOffset + i] = Character.toLowerCase(chapterText[i])
+            if (english) {
+                for (i in chapterText.indices) source[sourceOffset + i] = Character.toLowerCase(chapterText[i])
+            } else {
+                chapterText.copyInto(source, destinationOffset = sourceOffset)
             }
             sourceOffset += chapterText.size
         }
 
         val matchCues = cues.map { cue ->
-            MatchCue(cue = cue, text = cue.text.filteredReaderText().codePointsArray().foldCodePointCase())
+            val text = cue.text.filteredReaderText().codePointsArray()
+            MatchCue(cue = cue, text = if (english) text.foldCodePointCase() else text)
         }
         val startAlignment = selectStartAlignment(
             source = source,

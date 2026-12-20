@@ -2410,3 +2410,14 @@ test('sense-only duplicate previews skip unrelated dictionaries without media', 
     assert.match(preview.selectedSenseHtml, /chosen/);
     assert.equal(preview.glossary, undefined);
 });
+
+test('Japanese popup history clears dictionary selection and omits English mining fields', () => {
+    const { context } = popupContext();
+    context.window.hoshiSelection = { options: { language: 'ja' } };
+    context.window.lookupEntries = [{ expression: '本', glossaries: [] }];
+    vm.runInContext("selectedDictionaries[0] = { name: '辞典' };", context);
+    const snapshot = context.snapshot();
+    context.restore(snapshot);
+    assert.equal(vm.runInContext('selectedDictionaries[0]', context), undefined);
+    assert.equal('selectedSenseHtml' in context.ankiGlossaries(0), false);
+});

@@ -112,7 +112,8 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 - In E-ink mode, reader panel outlines follow the panel edge as it expands behind the status bar or moves down.
 - Anki’s template editor now shows all handlebars by default and lets you choose whether to include dictionary names, tags and numbers when inserting definitions.
 - In **Settings → Anki → Advanced**, tap a dictionary to change the category shown below its name.
-- In **Settings → Anki**, tap **Fetch decks and note types** to refresh the lists while keeping existing bindings and mappings for note types that are still available.
+- In Japanese profiles, **Fetch decks and note types** resets each card format’s deck, note type and field mappings to the Hoshi defaults.
+- In English profiles, **Fetch decks and note types** keeps existing bindings and mappings for note types that are still available.
 - Open **AnkiConnect** to edit the address and API key, or use **Connect** on the Anki page to retry a failed connection.
 - In continuous mode, you can scroll and select text across chapters, and the page stays still when you swipe past either end of the book. ([#110](https://github.com/HuangAntimony/Hoshi-Reader-Android/issues/110), [#185](https://github.com/HuangAntimony/Hoshi-Reader-Android/issues/185))
 - Books with lots of furigana can open faster in vertical continuous reading on Android WebView 158 and later.
@@ -146,6 +147,8 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
 ### Fixed
 
+- Japanese lookups scan across line break tags again and clear the selected dictionary when returning through popup history.
+- Japanese profiles use the original subtitle matching and sentence audio rules even when a chapter contains English dialogue.
 - You can retry a failed EPUB import without the app reporting success while the book file is still missing.
 - Selecting the current sync provider again keeps transfers running and preserves upload progress.
 - Anki tags and fallback choices keep working when a dictionary changes its name during an update.

@@ -59,7 +59,7 @@ internal interface SasayakiPlaybackControllerContract {
     fun restoreCueDisplay()
     fun findCue(chapterIndex: Int, offset: Int): SasayakiMatch?
     fun playCue(cue: SasayakiMatch, stop: Boolean)
-    fun exportCueAudio(cue: SasayakiMatch, sentence: String): File?
+    fun exportCueAudio(cue: SasayakiMatch, sentence: String, english: Boolean): File?
     fun release()
 }
 
@@ -456,12 +456,13 @@ internal class SasayakiPlaybackController(
         }
     }
 
-    override fun exportCueAudio(cue: SasayakiMatch, sentence: String): File? {
+    override fun exportCueAudio(cue: SasayakiMatch, sentence: String, english: Boolean): File? {
         val source = audioSourceRepository.playbackSource(playback) ?: return null
         val range = SasayakiCueAudioRangeResolver.resolve(
             matchData = matchData,
             cue = cue,
             sentence = sentence,
+            english = english,
             delay = delay,
         )
         return cueAudioExporter.export(

@@ -175,7 +175,7 @@ private fun ProcessTextLookupOverlay(
     var error by remember(query) { mutableStateOf<Throwable?>(null) }
     var ankiOperationError by remember(query) { mutableStateOf<Throwable?>(null) }
     var ankiSynchronizationWarning by remember(query) { mutableStateOf<Throwable?>(null) }
-    AnkiOperationErrorDialog(ankiOperationError) { ankiOperationError = null }
+    AnkiOperationErrorDialog(ankiOperationError, english = contentLanguageProfile.dictionaryLanguageId == "en") { ankiOperationError = null }
     AnkiOperationErrorDialog(ankiSynchronizationWarning, R.string.anki_sync_failed) { ankiSynchronizationWarning = null }
     var iframeHostWebView by remember { mutableStateOf<WebView?>(null) }
     val context = LocalContext.current

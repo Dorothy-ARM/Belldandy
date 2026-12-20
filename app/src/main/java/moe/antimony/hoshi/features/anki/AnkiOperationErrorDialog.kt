@@ -16,13 +16,14 @@ import moe.antimony.hoshi.ui.withErrorDetails
 internal fun AnkiOperationErrorDialog(
     error: Throwable?,
     @StringRes messageRes: Int = R.string.anki_operation_failed,
+    english: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     if (error == null) return
     val reduced = error as? AnkiReducedNote
     val message = when {
         reduced != null -> if (reduced.focusedOnly) R.string.anki_note_focus_only else R.string.anki_note_without_glossary
-        error is AnkiNoteTooLargeException || error is android.os.TransactionTooLargeException -> R.string.anki_note_too_large
+        error is AnkiNoteTooLargeException || (english && error is android.os.TransactionTooLargeException) -> R.string.anki_note_too_large
         else -> messageRes
     }
     HoshiAlertDialog(

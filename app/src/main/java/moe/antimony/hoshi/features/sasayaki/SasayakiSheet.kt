@@ -494,7 +494,9 @@ private fun SasayakiResourcesTab(
                         fontWeight = FontWeight.SemiBold,
                     )
                     val characterSummary = sasayakiSubtitleMatchSummary(subtitleMatchData, matchDependencies?.characterCount)
-                    val cueSummary = sasayakiSubtitleCueMatchSummary(subtitleMatchData)
+                    val cueSummary = if (matchDependencies?.english == true) {
+                        sasayakiSubtitleCueMatchSummary(subtitleMatchData)
+                    } else null
                     if (characterSummary == null && cueSummary == null) {
                         Text(
                             stringResource(R.string.sasayaki_no_subtitle_match),

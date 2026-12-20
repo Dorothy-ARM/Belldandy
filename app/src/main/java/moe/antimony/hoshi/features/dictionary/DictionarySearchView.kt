@@ -164,7 +164,7 @@ internal fun DictionarySearchView(
     val ankiUiState by ankiViewModel.popupUiState.collectAsStateWithLifecycle()
     var ankiOperationError by remember { mutableStateOf<Throwable?>(null) }
     var ankiSynchronizationWarning by remember { mutableStateOf<Throwable?>(null) }
-    AnkiOperationErrorDialog(ankiOperationError) { ankiOperationError = null }
+    AnkiOperationErrorDialog(ankiOperationError, english = ankiUiState.dictionaryLanguageId == "en") { ankiOperationError = null }
     AnkiOperationErrorDialog(ankiSynchronizationWarning, R.string.anki_sync_failed) { ankiSynchronizationWarning = null }
     val profileState by appContainer.profileRepository.state.collectAsStateWithLifecycle()
     var rootIframeAtTop by session.rootAtTop

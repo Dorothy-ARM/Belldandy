@@ -155,8 +155,8 @@ class SasayakiPlayer private constructor(
         controller.playCue(cue = cue, stop = stop)
     }
 
-    fun exportCueAudio(cue: SasayakiMatch, sentence: String): File? =
-        controller.exportCueAudio(cue = cue, sentence = sentence)
+    fun exportCueAudio(cue: SasayakiMatch, sentence: String, english: Boolean = false): File? =
+        controller.exportCueAudio(cue = cue, sentence = sentence, english = english)
 
     fun release() {
         releaseController()

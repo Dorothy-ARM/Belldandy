@@ -7,6 +7,24 @@ import org.junit.Test
 
 class AnkiFieldTemplatesTest {
     @Test
+    fun japaneseManualFetchUsesUpstreamDefaultsAndEnglishPreservesItsBinding() {
+        val decks = listOf(AnkiDeck(1, "Default"), AnkiDeck(2, "Mining"))
+        val models = listOf(AnkiNoteType(3, "Lapis", listOf("Expression")), AnkiNoteType(4, "Basic", listOf("Front")))
+        val format = AnkiCardFormat(
+            id = "a", name = "Word", selectedDeckId = 1, selectedNoteTypeId = 4,
+            fieldMappings = mapOf("Front" to "custom"), tags = "tag",
+        )
+        val japanese = format.refreshed(decks, models, "ja")
+        assertEquals(2L, japanese.selectedDeckId)
+        assertEquals(3L, japanese.selectedNoteTypeId)
+        assertEquals(mapOf("Expression" to "{expression}"), japanese.fieldMappings)
+        assertEquals(format.tags, japanese.tags)
+        val english = format.refreshed(decks, models, "en")
+        assertEquals(1L, english.selectedDeckId)
+        assertEquals(format.fieldMappings, english.fieldMappings)
+    }
+
+    @Test
     fun englishLapisUsesIpaAndLeavesJapaneseFieldsEmpty() {
         val fields = listOf("Expression", "ExpressionFurigana", "ExpressionReading", "SelectionText", "PitchPosition", "PitchCategories", "ContextNote")
         for (name in listOf("Lapis", "Lapis-EN", "Lapis-EN custom")) {

@@ -31,6 +31,15 @@ class SasayakiCueAudioRangeResolverTest {
     }
 
     @Test
+    fun japaneseExpansionKeepsAdjacentTextWhenTargetDiffersFromPrintedSentence() {
+        val target = cue("a", 1.0, 2.0, "きょうは")
+        val next = cue("b", 2.0, 4.0, "晴れだ")
+        val data = SasayakiMatchData(listOf(target, next), 0)
+        val range = SasayakiCueAudioRangeResolver.resolve(data, target, "今日は晴れだ。", 0.0, english = false)
+        assertEquals(SasayakiCueAudioRange(1.0, 4.0), range)
+    }
+
+    @Test
     fun expansionDoesNotCrossChapterBoundary() {
         val target = cue(id = "b", start = 12.0, end = 13.0, text = "は")
         val matchData = SasayakiMatchData(

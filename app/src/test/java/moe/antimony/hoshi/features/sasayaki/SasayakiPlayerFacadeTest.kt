@@ -267,7 +267,7 @@ class SasayakiPlayerFacadeTest {
             commands += "playCue:${cue.id}:$stop"
         }
 
-        override fun exportCueAudio(cue: SasayakiMatch, sentence: String): File? {
+        override fun exportCueAudio(cue: SasayakiMatch, sentence: String, english: Boolean): File? {
             commands += "exportCueAudio:${cue.id}:$sentence"
             return File("cue.m4a")
         }

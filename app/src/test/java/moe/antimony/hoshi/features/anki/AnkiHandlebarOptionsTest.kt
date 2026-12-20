@@ -11,9 +11,17 @@ class AnkiHandlebarOptionsTest {
     }
 
     @Test
+    fun englishAddsOnlySenseChoices() {
+        val english = AnkiHandlebarOptions.choices(emptyList(), true, Int::toString)
+        val original = AnkiHandlebarOptions.choices(emptyList(), label = Int::toString)
+        assertEquals(listOf("selected-sense", "selection-or-sense"), (english - original.toSet()).map { it.name })
+        assertEquals(original, english.filter { it in original })
+    }
+
+    @Test
     fun allOptionsAreAvailableOncePerCategoryAndDictionary() {
         val all = choices.matching(HandlebarGroup.All, "", GlossaryStyle.Full)
-        assertEquals(32, all.size)
+        assertEquals(30, all.size)
         assertEquals(all.size, all.distinctBy { it.token }.size)
         val terms = all.filter { it.group == HandlebarGroup.Term }
         val context = all.filter { it.group == HandlebarGroup.Context }
@@ -21,13 +29,13 @@ class AnkiHandlebarOptionsTest {
         assertEquals(9, context.size)
         assertTrue(terms.any { it.token == "{pitch-accent-graphs-first}" })
         assertTrue(context.map { it.token }.containsAll(listOf("{cloze-prefix}", "{cloze-body}", "{cloze-suffix}")))
-        assertEquals(30, AnkiHandlebarOptions.choices(emptyList(), Int::toString).size)
+        assertEquals(28, AnkiHandlebarOptions.choices(emptyList(), label = Int::toString).size)
     }
 
     @Test
-    fun formatOnlyChangesDefinitionsAndNamedDictionaries() {
+    fun formatOnlyChangesTheSevenDefinitionsAndNamedDictionaries() {
         val definitions = listOf(
-            "glossary", "glossary-first", "selected-glossary", "selected-sense", "selection-or-sense",
+            "glossary", "glossary-first", "selected-glossary",
             "monolingual-definition", "bilingual-definition",
             "monolingual-definition-fallback", "bilingual-definition-fallback",
         )
@@ -60,7 +68,7 @@ class AnkiHandlebarOptionsTest {
     @Test
     fun explicitSuffixSearchFindsTheMatchingStyleWithoutDuplicateRows() {
         val brief = choices.matching(HandlebarGroup.All, "BRIEF", GlossaryStyle.Full)
-        assertEquals(11, brief.size)
+        assertEquals(9, brief.size)
         assertTrue(brief.all { it.token.endsWith("-brief}") })
         val exact = "{monolingual-definition-fallback-no-dictionary}"
         assertEquals(exact, choices.matching(HandlebarGroup.All, exact, GlossaryStyle.Brief).single().token)

@@ -1048,7 +1048,10 @@ fun ReaderWebView(
                         val cue = popup.sasayakiCue
                         val audiobook = if ((needsSasayaki || needsSentence && linkedAudio) && cue != null) {
                             runInterruptible(Dispatchers.IO) {
-                                audioPlayer?.exportCueAudio(cue, popup.state.selection.sentence).also { exportedAudiobook = it }
+                                audioPlayer?.exportCueAudio(
+                                    cue, popup.state.selection.sentence,
+                                    english = popup.state.contentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId,
+                                ).also { exportedAudiobook = it }
                             }
                         } else null
                         val sentenceAudio = if (needsSentence) {
@@ -2621,7 +2624,7 @@ fun ReaderWebView(
             }
         }
         if (contentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
-            AnkiOperationErrorDialog(ankiOperationError) { ankiOperationError = null }
+            AnkiOperationErrorDialog(ankiOperationError, english = true) { ankiOperationError = null }
         } else {
             ankiOperationError?.let { error ->
                 AlertDialog(onDismissRequest = { ankiOperationError = null },
@@ -2658,6 +2661,7 @@ fun ReaderWebView(
                             bookRepository = bookRepository,
                             epubBookParser = appContainer.epubBookParser,
                             characterCount = book.bookInfo.characterCount,
+                            english = contentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId,
                         )
                     },
                     selectedTab = stateHolder.selectedSasayakiTab,

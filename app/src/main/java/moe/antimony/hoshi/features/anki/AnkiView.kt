@@ -431,6 +431,7 @@ fun AnkiCardFormatView(
                 title = field ?: tagsLabel,
                 value = format.templateFor(field),
                 firstField = field != null && index == 0,
+                english = uiState.dictionaryLanguageId == "en",
                 dictionaryNames = remember(dictionaries) { dictionaries.map { it.index.title } },
                 onDismiss = { editingIndex = null },
                 onSave = { template ->

@@ -97,8 +97,11 @@ internal fun AnkiCardFormat.refreshed(
     noteTypes: List<AnkiNoteType>,
     dictionaryLanguageId: String,
 ): AnkiCardFormat {
-    val deck = deckIn(decks) ?: decks.firstOrNull { !it.name.equals("Default", ignoreCase = true) } ?: decks.first()
-    val existing = noteTypeIn(noteTypes)
+    // HSA's explicit Japanese fetch resets all formats, including custom fields.
+    val reset = dictionaryLanguageId == "ja"
+    val deck = (if (reset) null else deckIn(decks))
+        ?: decks.firstOrNull { !it.name.equals("Default", ignoreCase = true) } ?: decks.first()
+    val existing = if (reset) null else noteTypeIn(noteTypes)
     val model = existing ?: noteTypes.first()
     return copy(
         selectedDeckId = deck.id,

@@ -757,7 +757,7 @@ window.hoshiSelection = {
             }
 
             const nextNode = walker.nextNode();
-            if (nextNode && this.hasNonInlineBreakBetween(node, nextNode, container)) {
+            if (this.languagePolicy?.respectSentenceBlocks && nextNode && this.hasNonInlineBreakBetween(node, nextNode, container)) {
                 break;
             }
             node = nextNode;

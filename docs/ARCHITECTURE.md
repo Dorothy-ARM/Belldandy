@@ -178,8 +178,10 @@ Names without an extension are searchable types, not necessarily filenames.
   of manually entered templates. Lookup actions require the requested format
   ID. Missing formats cannot submit notes. Selected glossary and popup text
   fallbacks are independent profile settings. Each resolves one token and
-  cannot refer to another selection. Fetch resolves each existing deck and note type
-  independently by ID then name. Only a missing note type gets new default mappings.
+  cannot refer to another selection. Explicit Japanese fetch assigns the first non-default deck (or the first deck)
+  and first note type with fresh default mappings to each format, matching upstream.
+  Other profiles resolve existing bindings independently by ID then name and use
+  new defaults only for missing models. Only English offers sense tokens in the picker.
   The effective profile language travels with the in-memory Anki snapshot, never the settings file.
   English Lapis and Lapis-EN defaults leave furigana and pitch empty and use IPA and
   raw popup text or the selected sense. Explicit English Lapis-EN selection replaces
@@ -1223,6 +1225,10 @@ and copying an asset snapshot creates independent template caches.
   scope once Android receives the request. Dismissal drops its reply without
   cancelling the job. Sentence audio is prepared independently for each request.
   Sasayaki clips use request-owned temporary files released after mining.
+  Reader passes the effective profile to subtitle import and the popup profile to
+  audio export. Only English enables extended parsing, case folding, alignment
+  detection and span-based audio expansion. Japanese retains indexed SRT blocks,
+  case-sensitive matching and adjacent cue containment even for Latin text.
 - Reader, Dictionary search and Process Text use `AnkiViewModel.popupUiState`
   to share the active profile's ordered term dictionary categories for exclusions
   and duplicate previews. Anki settings use `uiState` without starting this scan.

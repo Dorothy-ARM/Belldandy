@@ -1355,3 +1355,21 @@ test('whole-book lookup uses the tapped section for source offset, scan and sent
     assert.equal(payload.chapterIndex, 3);
     assert.equal(payload.normalizedOffset, 1);
 });
+
+test('Japanese scans across markup as in HSA after switching from English', () => {
+    const { document, selection, textNode } = loadSelection('図');
+    const paragraph = textNode.parentElement;
+    const suffix = { nodeType: 3, textContent: '書館。', parentElement: paragraph };
+    document.createTreeWalker = () => treeWalker([textNode, suffix]);
+    document.pointElement = hitElement([]);
+    selection.postTextSelected = () => {};
+    selection.clearSelection = () => {};
+    selection.getCharacterAtPoint = () => ({ node: textNode, offset: 0 });
+    for (const tagName of ['BR', 'IMG', 'DIV']) {
+        textNode.nextSibling = { nodeType: 1, tagName, parentElement: paragraph, nextSibling: suffix };
+        selection.configure({ language: 'en' });
+        selection.configure({ language: 'ja' });
+        selection.selection = null;
+        assert.equal(selection.selectText(1, 1, 16), '図書館', tagName);
+    }
+});

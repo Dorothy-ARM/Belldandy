@@ -72,7 +72,11 @@ internal fun SasayakiSubtitleMatchSection(
                     val srtBytes = context.contentResolver.openInputStream(uri).use { input ->
                         requireNotNull(input) { resources.getString(R.string.sasayaki_open_srt_failed) }.readBytes()
                     }
-                    val parsedCues = SasayakiParser.parseCues(srtBytes)
+                    val parsedCues = if (activeDependencies.english) {
+                        SasayakiParser.parseEnglishCues(srtBytes)
+                    } else {
+                        SasayakiParser.parseCues(srtBytes)
+                    }
                     require(parsedCues.isNotEmpty()) {
                         resources.getString(R.string.sasayaki_no_valid_subtitles)
                     }
@@ -84,6 +88,7 @@ internal fun SasayakiSubtitleMatchSection(
                     SasayakiMatcher.match(
                         book = book,
                         cues = cues,
+                        english = activeDependencies.english,
                         checkCancellation = { matchContext.ensureActive() },
                     )
                 }

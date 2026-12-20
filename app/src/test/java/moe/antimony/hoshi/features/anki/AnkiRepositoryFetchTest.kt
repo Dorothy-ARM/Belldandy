@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import moe.antimony.hoshi.R
@@ -95,9 +96,69 @@ class AnkiRepositoryFetchTest {
     }
 
     @Test
-    fun fetchPreservesBoundFormatsAndInitializesUnboundFormats() = runBlocking {
+    fun fetchResetsEveryFormatWhilePreservingIdentityNameIconAndTags() = runBlocking {
         val settingsRepository = InMemoryAnkiSettingsRepository(
             AnkiSettings(
+                cardFormats = listOf(
+                    AnkiCardFormat(
+                        id = "word",
+                        name = "Word",
+                        icon = AnkiFormatIcon.Circle,
+                        selectedDeckId = 1L,
+                        selectedDeckName = "Default",
+                        selectedNoteTypeId = 5L,
+                        selectedNoteTypeName = "Basic",
+                        fieldMappings = mapOf("Front" to "custom"),
+                        tags = "word-tag",
+                    ),
+                    AnkiCardFormat(
+                        id = "sentence",
+                        name = "Sentence",
+                        icon = AnkiFormatIcon.DiamondSmall,
+                        fieldMappings = mapOf("Stale" to "mapping"),
+                        tags = "sentence-tag",
+                    ),
+                ),
+            ),
+        )
+        val repository = repository(settingsRepository = settingsRepository)
+
+        repository.fetchConfiguration()
+
+        assertEquals(
+            listOf(
+                AnkiCardFormat(
+                    id = "word",
+                    name = "Word",
+                    icon = AnkiFormatIcon.Circle,
+                    selectedDeckId = 2L,
+                    selectedDeckName = "Mining",
+                    selectedNoteTypeId = 5L,
+                    selectedNoteTypeName = "Basic",
+                    fieldMappings = emptyMap(),
+                    tags = "word-tag",
+                ),
+                AnkiCardFormat(
+                    id = "sentence",
+                    name = "Sentence",
+                    icon = AnkiFormatIcon.DiamondSmall,
+                    selectedDeckId = 2L,
+                    selectedDeckName = "Mining",
+                    selectedNoteTypeId = 5L,
+                    selectedNoteTypeName = "Basic",
+                    fieldMappings = emptyMap(),
+                    tags = "sentence-tag",
+                ),
+            ),
+            settingsRepository.current.cardFormats,
+        )
+    }
+
+    @Test
+    fun englishFetchPreservesBoundFormatsAndInitializesUnboundFormats() = runBlocking {
+        val settingsRepository = InMemoryAnkiSettingsRepository(
+            language = "en",
+            initial = AnkiSettings(
                 cardFormats = listOf(
                     AnkiCardFormat(
                         id = "word",
@@ -191,7 +252,7 @@ class AnkiRepositoryFetchTest {
             id = "old", name = "Word", selectedDeckId = 1L, selectedNoteTypeId = 99L,
             fieldMappings = mapOf("Front" to "old"),
         )
-        val store = InMemoryAnkiSettingsRepository(AnkiSettings(cardFormats = listOf(format)))
+        val store = InMemoryAnkiSettingsRepository(AnkiSettings(cardFormats = listOf(format)), language = "en")
         val model = AnkiNoteType(11L, "Lapis", listOf("Expression"))
         repository(FakeAnkiBackend(noteTypes = listOf(model)), store).fetchConfiguration()
         val saved = store.current.cardFormats.single()
@@ -213,12 +274,14 @@ class AnkiRepositoryFetchTest {
 
     private class InMemoryAnkiSettingsRepository(
         initial: AnkiSettings = AnkiSettings(),
+        language: String = "ja",
     ) : AnkiSettingsRepository {
         private val state = MutableStateFlow(initial)
         val current: AnkiSettings
             get() = state.value
 
         override val settings: Flow<AnkiSettings> = state
+        override val profileSettings = state.map { AnkiProfileSettings("default", it, language) }
 
         override suspend fun update(transform: (AnkiSettings) -> AnkiSettings) {
             state.value = transform(state.value)
