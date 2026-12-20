@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.reader
 
+import moe.antimony.hoshi.features.update.BelldandyUpdates
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -9,7 +10,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.launch
-import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.LocalHoshiUiDependencies
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.settings.SettingsLoadState
@@ -72,7 +72,7 @@ internal fun ReaderBehaviorContent(
     onSettingsChange: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onAutoCheckUpdatesChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    showAutoCheckUpdates: Boolean = BuildConfig.UPSTREAM_APP_UPDATES_ENABLED,
+    showAutoCheckUpdates: Boolean = BelldandyUpdates.stableEnabled,
 ) {
     LazyColumn(
         modifier = modifier,

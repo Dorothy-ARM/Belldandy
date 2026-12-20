@@ -46,7 +46,7 @@ internal class GitHubPreviewRepository internal constructor(
         }
         val (item, mirrored) = candidates.maxByOrNull { Instant.parse(it.first.getValue("published_at").jsonPrimitive.content) }
             ?: return@withContext PreviewLookup.None
-        val release = GitHubReleaseJson.parse(item.toString())
+        val release = GitHubReleaseJson.parse(item.toString(), allowPreview = true)
         val suffix = release.tagName.removePrefix("apk-preview-")
         val asset = supportedAbis.firstNotNullOfOrNull { abi ->
             release.assets.singleOrNull { it.name == "Hoshi-Reader-preview-$suffix-$abi.apk" }

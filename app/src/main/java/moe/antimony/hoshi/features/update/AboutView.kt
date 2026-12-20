@@ -165,7 +165,7 @@ internal fun AboutScreen(
                         ?: stringResource(R.string.diagnostics_unavailable))
                 }
             }
-            if (upstreamUpdatesEnabled) {
+            if (BelldandyUpdates.stableEnabled) {
                 item {
                     SettingsSection(title = stringResource(R.string.about_updates)) {
                         AboutRow(

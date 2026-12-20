@@ -55,3 +55,18 @@ private fun PackageManager.archiveInfo(path: String): UpdateApkArchiveInfo? {
         versionName = packageInfo.versionName,
     )
 }
+
+/** Verify the archive before showing an install prompt, including downloads retried through a mirror. */
+@Suppress("DEPRECATION")
+internal fun Context.verifyBelldandyArchive(file: File, expectedVersion: String) {
+    val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+    val apk = requireNotNull(packageManager.getPackageArchiveInfo(file.absolutePath, flags)) { "Invalid APK" }
+    val installed = packageManager.getPackageInfo(packageName, flags)
+    fun android.content.pm.PackageInfo.signers() =
+        if (Build.VERSION.SDK_INT >= 28) signingInfo?.apkContentsSigners else signatures
+    val signer = requireNotNull(installed.signers()?.singleOrNull()) { "Missing installed signer" }
+    val newer = if (Build.VERSION.SDK_INT >= 28) apk.longVersionCode > installed.longVersionCode
+        else apk.versionCode > installed.versionCode
+    require(apk.packageName == packageName && apk.versionName == expectedVersion && newer &&
+        apk.signers()?.singleOrNull() == signer) { "Incompatible Belldandy update" }
+}

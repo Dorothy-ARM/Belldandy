@@ -1,5 +1,6 @@
 package moe.antimony.hoshi
 
+import moe.antimony.hoshi.features.update.BelldandyUpdates
 import android.app.Application
 import android.content.Context
 import androidx.hilt.work.HiltWorkerFactory
@@ -63,7 +64,7 @@ class HoshiApplication : Application(), Configuration.Provider, SingletonImageLo
             bookRepository.get().migrateCacheGroups(cacheDir, noBackupFilesDir.resolve("book-cache-group-v1"))
         }
         applicationScope.launch(ioDispatcher) {
-            if (BuildConfig.UPSTREAM_APP_UPDATES_ENABLED) {
+            if (BelldandyUpdates.stableEnabled) {
                 updateScheduler.get().sync()
             } else {
                 updateScheduler.get().cancel()

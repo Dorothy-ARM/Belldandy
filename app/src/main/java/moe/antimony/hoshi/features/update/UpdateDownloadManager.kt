@@ -65,6 +65,7 @@ internal class AndroidUpdateDownloadManager internal constructor(
             DownloadManager.STATUS_SUCCESSFUL -> {
                 try {
                     validateDownloadedUpdate(file, record.sha256)
+                    if (BelldandyUpdates.enabled) appContext.verifyBelldandyArchive(file, record.versionName)
                     store.markDownloaded(downloadId)
                     UpdateDownloadStatus.Downloaded(file)
                 } catch (cancelled: CancellationException) {
@@ -107,7 +108,7 @@ internal class AndroidUpdateDownloadManager internal constructor(
         val request = DownloadManager.Request(downloadUrl.toUri())
             .setTitle(update.previewCommitSha?.let {
                 languageContext.getString(R.string.preview_download_title, it.take(7))
-            } ?: "Hoshi Reader ${update.versionName}")
+            } ?: if (BelldandyUpdates.enabled) "Belldandy ${update.versionName}" else "Hoshi Reader ${update.versionName}")
             .setDescription(languageContext.getString(R.string.update_downloading_notification))
             .setMimeType(ApkMimeType)
             .setAllowedOverMetered(true)
