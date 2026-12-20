@@ -533,18 +533,12 @@ internal class AnkiViewModel @Inject constructor(
         expectedTarget: AnkiMiningTarget? = currentMiningTarget(),
     ): Boolean {
         if (expectedTarget == null) return false
-        var focusedOnly: Boolean? = null
         var synchronizationFailure: Throwable? = null
         val added = repository.mineEntry(
             rawPayload, context, _uiState.value.availableDecks, _uiState.value.availableNoteTypes, formatId,
             onSynchronizationFailure = { synchronizationFailure = it },
-            onReducedNote = { focusedOnly = it },
             expectedTarget = expectedTarget,
         )
-        focusedOnly?.let {
-            onWarning(AnkiReducedNote(it, synchronizationFailure))
-            return added
-        }
         synchronizationFailure?.let { error ->
             reportPopupOperationFailure(error, onWarning, UiText.Resource(R.string.anki_sync_failed))
         }

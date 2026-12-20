@@ -194,7 +194,7 @@ Names without an extension are searchable types, not necessarily filenames.
   checks the target again. Standard Lapis-EN pages use a smaller budget because the
   editor preview receives every field. Literal card switches and sentence audio
   can vary without changing those pages. Before uploading dictionary media the
-  repository can omit whole reference pages with a post-success notice. Custom fields never
+  repository can omit whole reference pages silently. Sync failures still surface after a successful add. Custom fields never
   get truncated. The AnkiConnect queue retains complete rendered notes.
   Reader behavior, theme/E-ink, statistics goals and TTS preferences are global;
   TTS voice routes are partitioned by content language and source, shared by profiles of the same language.

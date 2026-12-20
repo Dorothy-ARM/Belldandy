@@ -118,7 +118,6 @@ internal const val DirectNoteCharacterBudget = 400 * 1024
 // Reserve additional headroom for the editor state, HTML conversion and other IPC.
 internal const val LapisPreviewCharacterBudget = 96 * 1024
 internal class AnkiNoteTooLargeException : IllegalArgumentException()
-internal class AnkiReducedNote(val focusedOnly: Boolean, syncFailure: Throwable?) : Exception(syncFailure)
 
 internal fun AnkiNoteType.hasStandardEnglishPages(mappings: Map<String, String>): Boolean {
     if (name != "Lapis-EN" || fields.firstOrNull() != "Expression") return false

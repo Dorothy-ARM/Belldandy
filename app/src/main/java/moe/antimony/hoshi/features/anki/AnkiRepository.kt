@@ -423,13 +423,12 @@ internal class AnkiRepository(
             ErrorDiagnosticEvents.buffer.record(UiText.Resource(R.string.anki_sync_failed), error)
         },
         expectedTarget: AnkiMiningTarget? = null,
-        onReducedNote: (focusedOnly: Boolean) -> Unit = {},
     ): Boolean = withContext(io) {
         val snapshot = profileSettings.first()
         if (expectedTarget != null && expectedTarget != snapshot.miningTarget) return@withContext false
         if (snapshot.dictionaryLanguageId == "en") {
             return@withContext mineEnglishEntry(
-                snapshot, rawPayload, context, decks, noteTypes, formatId, onSynchronizationFailure, onReducedNote,
+                snapshot, rawPayload, context, decks, noteTypes, formatId, onSynchronizationFailure,
             )
         }
         val settings = snapshot.settings
@@ -566,7 +565,6 @@ internal class AnkiRepository(
         noteTypes: List<AnkiNoteType>,
         formatId: String,
         onSynchronizationFailure: (Throwable) -> Unit,
-        onReducedNote: (Boolean) -> Unit,
     ): Boolean = withContext(io) {
         val settings = snapshot.settings
         val termDictionaries = loadTermDictionaries()
@@ -600,7 +598,6 @@ internal class AnkiRepository(
         val needsAudio = needs("{audio}")
         val wordAudio = payload.audio.takeIf { needsAudio && it.isNotBlank() }?.let { prepareWordAudio(it) }
 
-        var reducedToFocus: Boolean? = null
         suspend fun renderNote(activeBackend: AnkiNoteMedia): RenderedAnkiNote? {
             coroutineContext.ensureActive()
             val uploadedAudio = mutableMapOf<String, Result<String?>>()
@@ -649,9 +646,7 @@ internal class AnkiRepository(
                 termDictionaries = termDictionaries,
             ).split(Regex("\\s+")).filter { it.isNotBlank() }.toSet()
             val renderedFields = if (directEnglish) {
-                fitDirectEnglishNote(allFields, tags, noteType, fieldMappings, payload.aggregateOmitted).also { fitted ->
-                    if (fitted.size < allFields.size) reducedToFocus = "MainDefinition" !in fitted
-                }
+                fitDirectEnglishNote(allFields, tags, noteType, fieldMappings, payload.aggregateOmitted)
             } else allFields
             val dictionaryMediaNames = payload.dictionaryMedia
                 .filter { media -> media.filename.isNotEmpty() && renderedFields.values.any { media.filename in it } }
@@ -693,7 +688,6 @@ internal class AnkiRepository(
                 settings.duplicateScope, settings.checkDuplicatesAcrossAllModels)
         }
         if (added) {
-            reducedToFocus?.let(onReducedNote)
             try {
                 coroutineContext.ensureActive()
                 if (settings.ankiDroidForceSync) activeBackend.sync()

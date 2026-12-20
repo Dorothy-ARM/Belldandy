@@ -643,6 +643,59 @@ class AnkiRepositoryBackendSelectionTest {
         assertEquals(mapOf("Front" to "definition"), backend.lastFields)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun reducedEnglishNotesOnlyWarnWhenSyncFails() = runBlocking {
+        val deck = AnkiDeck(10L, "Mining")
+        val model = AnkiNoteType(20L, "Lapis-EN", listOf("Expression", "SelectionText", "MainDefinition", "Glossary"))
+        val settings = AnkiSettings(
+            cardFormats = listOf(AnkiCardFormat(
+                id = "word", name = "Word", selectedDeckId = deck.id, selectedNoteTypeId = model.id,
+                fieldMappings = EnglishAnkiFieldTemplates.defaultMappings(model, "en"),
+            )),
+            backendKind = AnkiBackendKind.AnkiDroid,
+            ankiDroidForceSync = true,
+        )
+        val snapshot = AnkiProfileSettings("default", settings, "en")
+        val profiles = object : AnkiSettingsRepository by InMemoryAnkiSettingsRepository(settings) {
+            override val profileSettings = flowOf(snapshot)
+        }
+        val huge = "x".repeat(LapisPreviewCharacterBudget)
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            for (failure in listOf(null, IllegalStateException("sync offline"))) {
+                val backend = RecordingBackend(decks = listOf(deck), noteTypes = listOf(model), syncError = failure)
+                val viewModel = AnkiViewModel(repository(backend = backend, settingsRepository = profiles))
+                try {
+                    withTimeout(5000) { viewModel.uiState.first { it.settingsLoadState is SettingsLoadState.Loaded } }
+                    for (first in listOf("lazy and useless", huge)) {
+                        val warnings = mutableListOf<Throwable>()
+                        val payload = buildJsonObject {
+                            put("expression", "good-for-nothing")
+                            put("popupSelectionText", "lazy")
+                            put("glossaryFirst", first)
+                            put("glossary", huge)
+                        }
+                        assertTrue(viewModel.minePreparedEntry(
+                            "word", payload.toString(), AnkiMiningContext(sentence = "A good-for-nothing person."),
+                            onWarning = { warnings.add(it) },
+                        ))
+                        assertEquals("good-for-nothing", backend.lastFields["Expression"])
+                        assertEquals("lazy", backend.lastFields["SelectionText"])
+                        assertEquals(first.takeUnless { it == huge }, backend.lastFields["MainDefinition"])
+                        assertFalse("Glossary" in backend.lastFields)
+                        assertEquals(listOfNotNull(failure), warnings)
+                    }
+                    assertEquals(2, backend.syncCalls)
+                } finally {
+                    viewModel.viewModelScope.coroutineContext[Job]!!.cancelAndJoin()
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
     fun mineEntryForceSyncsAnkiDroidAfterSuccessfulAddWhenEnabled() = runBlocking {
         val deck = AnkiDeck(10L, "Mining")
@@ -1617,7 +1670,7 @@ class AnkiRepositoryBackendSelectionTest {
 
     private fun repository(
         backend: AnkiBackend = RecordingBackend(),
-        settingsRepository: InMemoryAnkiSettingsRepository = InMemoryAnkiSettingsRepository(),
+        settingsRepository: AnkiSettingsRepository = InMemoryAnkiSettingsRepository(),
         ankiConnectBackendFactory: (String, String) -> AnkiBackend = { _, _ -> RecordingBackend() },
         loadDictionaryMedia: (DictionaryMedia) -> ByteArray? = { null },
         loadTermDictionaries: () -> List<AnkiTermDictionary> = { emptyList() },
@@ -1663,6 +1716,7 @@ class AnkiRepositoryBackendSelectionTest {
         private val onFetchDecks: () -> Unit = {},
         private val availabilityError: Throwable? = null,
         private val duplicateError: Throwable? = null,
+        private val syncError: Exception? = null,
     ) : AnkiBackend {
         var fetchDecksCalls = 0
             private set
@@ -1744,6 +1798,7 @@ class AnkiRepositoryBackendSelectionTest {
 
         override fun sync(): Boolean {
             syncCalls += 1
+            syncError?.let { throw it }
             return true
         }
 

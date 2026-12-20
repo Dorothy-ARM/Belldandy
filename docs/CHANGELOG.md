@@ -12,7 +12,7 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 - English profiles can use [Lapis-EN](../templates/Lapis-EN/README.md) or Lapis with IPA readings and a focused definition.
 - Selecting Lapis-EN in an English profile applies its recommended fields over an unchanged built-in preset and keeps custom mappings.
 - Lapis-EN shows the source sentence above the definition and keeps audio controls beside the reading on mobile.
-- Direct Lapis-EN exports reserve space for editor previews and tell you when a large entry required omitting a reference page.
+- Direct Lapis-EN exports reserve space for editor previews and skip the confirmation dialog when a large entry requires omitting a reference page.
 - English lookups keep the complete sentence across wrapped lines in EPUB paragraphs and highlight the tapped occurrence.
 
 - In **Diagnostics**, tap **Copy all** to copy one record and its full saved stack trace, even when the preview is shortened.
