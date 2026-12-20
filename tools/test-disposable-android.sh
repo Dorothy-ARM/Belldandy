@@ -7,7 +7,19 @@ image='system-images;android-35;google_apis;x86_64'
 sdkmanager "emulator" "$image"
 sudo chgrp "$(id -gn)" /dev/kvm
 sudo chmod g+rw /dev/kvm
-echo no | avdmanager create avd -n hsa-isolation -k "$image" --device pixel_5
+export ANDROID_USER_HOME="$RUNNER_TEMP/android"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+avdmanager create avd -n hsa-isolation -k "$image" --device pixel_5 \
+  --path "$ANDROID_AVD_HOME/hsa-isolation.avd" --force <<<no
+# Different command-line tools may write the index in a different Android home.
+if [[ ! -s "$ANDROID_AVD_HOME/hsa-isolation.ini" ]]; then
+  test -s "$ANDROID_AVD_HOME/hsa-isolation.avd/config.ini"
+  printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' \
+    "$ANDROID_AVD_HOME/hsa-isolation.avd" > "$ANDROID_AVD_HOME/hsa-isolation.ini"
+fi
+"$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx hsa-isolation
 export ANDROID_SERIAL=emulator-5554
 adb start-server
 "$ANDROID_HOME/emulator/emulator" -avd hsa-isolation -port 5554 -no-window -no-audio \

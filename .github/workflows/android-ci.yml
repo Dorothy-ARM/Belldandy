@@ -131,10 +131,17 @@ jobs:
       - name: Build device tests for profile isolation
         if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Hoshi-Reader-Android'
         run: ./gradlew --no-daemon "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" :app:assembleDebugAndroidTest
-      - name: Run isolated Android and WebView tests
+      - name: Stage instrumentation APKs
         if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Hoshi-Reader-Android'
-        timeout-minutes: 18
-        run: bash tools/test-disposable-android.sh
+        uses: actions/upload-artifact@v4
+        with:
+          name: profile-test-apks
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
 
       - name: Upload debug APK
         if: success()
@@ -159,6 +166,30 @@ jobs:
             app/build/reports/lint-results-debug.*
           if-no-files-found: ignore
           retention-days: 7
+
+  device-tests:
+    name: Android profile isolation
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Hoshi-Reader-Android'
+    needs: test-and-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: actions/download-artifact@v4
+        with:
+          name: profile-test-apks
+          path: app/build/outputs/apk
+      - name: Run isolated Android and WebView tests
+        run: bash tools/test-disposable-android.sh
 
   preview-apks:
     name: Build preview APKs
