@@ -30,10 +30,16 @@ internal val AnkiUiState.englishPopupSettings: EnglishAnkiPopupSettings
                     val inputs = (mappings.values + format.tags).definitionInputs(settings)
                     if (settings.backendKind == AnkiBackendKind.AnkiDroid && '{' !in format.tags &&
                         noteType?.hasStandardEnglishPages(mappings) == true
-                    ) inputs.copy(
-                        directBudget = LapisPreviewCharacterBudget,
-                        firstDictionary = termDictionaries?.firstOrNull { it.category != DictionaryCategory.Exclude }?.name,
-                    ) else inputs
+                    ) {
+                        val activeOrder = termDictionaries.orEmpty()
+                            .filter { it.category != DictionaryCategory.Exclude }
+                            .map { it.name }
+                        inputs.copy(
+                            directBudget = LapisPreviewCharacterBudget,
+                            firstDictionary = activeOrder.firstOrNull(),
+                            dictionaryOrder = activeOrder,
+                        )
+                    } else inputs
                 } else null,
             )
         }

@@ -20,7 +20,7 @@ internal fun ProfileAnkiOperationErrorDialog(
     onDismiss: () -> Unit,
 ) {
     if (error == null) return
-    val tooLarge = error is AnkiNoteTooLargeException || error is android.os.TransactionTooLargeException
+    val tooLarge = error.isTooLargeFailure()
     if (!english || messageRes == R.string.anki_sync_failed || !tooLarge) {
         AnkiOperationErrorDialog(error, messageRes, onDismiss)
         return
@@ -37,4 +37,16 @@ internal fun ProfileAnkiOperationErrorDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_ok)) } },
     )
+}
+
+internal fun Throwable.isTooLargeFailure(): Boolean {
+    val visited = mutableSetOf<Throwable>()
+    var current: Throwable? = this
+    while (current != null && visited.add(current)) {
+        if (current is AnkiNoteTooLargeException || current is android.os.TransactionTooLargeException) {
+            return true
+        }
+        current = current.cause
+    }
+    return false
 }

@@ -50,8 +50,54 @@ class AnkiFieldTemplatesTest {
         assertEquals(focus, fit(full))
         assertEquals(focus, fit(full + mapOf("MainDefinition" to "x".repeat(66519), "Glossary" to "y".repeat(66522))))
         assertEquals(focus + ("MainDefinition" to "short"), fit(full + ("MainDefinition" to "short")))
+        // Multi-dictionary deduplication keeps primary + other dictionaries before dropping Glossary.
+        val dedupPrimary = "p".repeat(45_000)
+        val dedupOthers = "o".repeat(40_000)
+        val smallFocus = focus + ("SelectionText" to "s".repeat(7_000))
+        val multiFull = smallFocus + mapOf("MainDefinition" to dedupPrimary, "Glossary" to dedupPrimary + dedupOthers)
+        assertEquals(
+            smallFocus + mapOf("MainDefinition" to dedupPrimary, "Glossary" to dedupOthers),
+            fitDirectEnglishNote(multiFull, emptySet(), model, preset, glossaryWithoutFirst = dedupOthers),
+        )
+        // Oversized primary dictionary still keeps SelectionText + other dictionaries in Glossary.
+        val hugePrimary = smallFocus + mapOf("MainDefinition" to "", "Glossary" to "")
+        assertEquals(
+            smallFocus + mapOf("MainDefinition" to "", "Glossary" to dedupOthers) - "MainDefinition",
+            fitDirectEnglishNote(hugePrimary, emptySet(), model, preset, aggregateOmitted = true, glossaryWithoutFirst = dedupOthers),
+        )
+        // Even without a selected sense, other dictionaries survive in Glossary when primary is too large.
+        val noFocusHugePrimary = hugePrimary - "SelectionText"
+        assertEquals(
+            noFocusHugePrimary - "MainDefinition" + ("Glossary" to dedupOthers),
+            fitDirectEnglishNote(noFocusHugePrimary, emptySet(), model, preset, aggregateOmitted = true, glossaryWithoutFirst = dedupOthers),
+        )
         assertFalse(model.hasStandardEnglishPages(preset + ("Glossary" to "my own text")))
         assertFalse(model.hasStandardEnglishPages(preset + ("SentenceAudio" to "{glossary}")))
+    }
+
+    @Test
+    fun exactFirstGlossaryDictionaryRefusesNormalizedAliases() {
+        val exactPayload = EnglishAnkiMiningPayload(
+            expression = "run",
+            singleGlossaries = linkedMapOf("LDOCE5++" to "primary", "OALD10" to "second"),
+        )
+        assertEquals(
+            "LDOCE5++",
+            EnglishAnkiHandlebarRenderer.exactFirstGlossaryDictionary(
+                exactPayload,
+                listOf(
+                    AnkiTermDictionary("Excluded", moe.antimony.hoshi.dictionary.DictionaryCategory.Exclude),
+                    AnkiTermDictionary("LDOCE5++", moe.antimony.hoshi.dictionary.DictionaryCategory.Monolingual),
+                ),
+            ),
+        )
+        assertEquals(
+            null,
+            EnglishAnkiHandlebarRenderer.exactFirstGlossaryDictionary(
+                exactPayload,
+                listOf(AnkiTermDictionary("LDOCE5++ [2026]", moe.antimony.hoshi.dictionary.DictionaryCategory.Monolingual)),
+            ),
+        )
     }
 
     @Test

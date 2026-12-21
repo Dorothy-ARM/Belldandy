@@ -139,6 +139,7 @@ internal fun fitDirectEnglishNote(
     noteType: AnkiNoteType,
     mappings: Map<String, String>,
     aggregateOmitted: Boolean = false,
+    glossaryWithoutFirst: String = "",
 ): Map<String, String> {
     val overhead = tags.sumOf { it.length.toLong() + 1 } + noteType.fields.size
     val standardPages = noteType.hasStandardEnglishPages(mappings)
@@ -148,9 +149,21 @@ internal fun fitDirectEnglishNote(
     if (!aggregateOmitted && fits(fields)) return fields
     if (!standardPages) throw AnkiNoteTooLargeException()
 
+    val hasPrimary = !fields["MainDefinition"].isNullOrBlank()
+    val hasOthers = glossaryWithoutFirst.isNotBlank()
+    val hasFocus = !fields["SelectionText"].isNullOrBlank()
+
+    if (hasPrimary && hasOthers) {
+        val deduplicated = fields + ("Glossary" to glossaryWithoutFirst)
+        if (fits(deduplicated)) return deduplicated
+    }
     val primary = fields - "Glossary"
-    if (!primary["MainDefinition"].isNullOrBlank() && fits(primary)) return primary
+    if (hasPrimary && fits(primary)) return primary
+    if (hasOthers) {
+        val focusedAndOthers = (fields - "MainDefinition") + ("Glossary" to glossaryWithoutFirst)
+        if (fits(focusedAndOthers)) return focusedAndOthers
+    }
     val focused = primary - "MainDefinition"
-    if (!focused["SelectionText"].isNullOrBlank() && fits(focused)) return focused
+    if (hasFocus && fits(focused)) return focused
     throw AnkiNoteTooLargeException()
 }

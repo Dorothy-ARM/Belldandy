@@ -645,18 +645,61 @@ internal class AnkiRepository(
                 popupSelectionTextFallback = settings.popupSelectionTextFallback,
                 termDictionaries = termDictionaries,
             ).split(Regex("\\s+")).filter { it.isNotBlank() }.toSet()
+            val verifiedGlossaryWithoutFirst = if (
+                directEnglish &&
+                payload.glossaryWithoutFirst.isNotBlank() &&
+                payload.deduplicatedDictionary.isNotBlank() &&
+                EnglishAnkiHandlebarRenderer.exactFirstGlossaryDictionary(payload, termDictionaries) == payload.deduplicatedDictionary
+            ) payload.glossaryWithoutFirst else ""
             val renderedFields = if (directEnglish) {
-                fitDirectEnglishNote(allFields, tags, noteType, fieldMappings, payload.aggregateOmitted)
+                fitDirectEnglishNote(
+                    allFields,
+                    tags,
+                    noteType,
+                    fieldMappings,
+                    payload.aggregateOmitted,
+                    verifiedGlossaryWithoutFirst,
+                )
             } else allFields
-            val dictionaryMediaNames = payload.dictionaryMedia
-                .filter { media -> media.filename.isNotEmpty() && renderedFields.values.any { media.filename in it } }
-                .associate { media ->
-                    media.filename to addDictionaryMedia(media, activeBackend, settings.backendKind).orEmpty()
-                }.filterValues { it.isNotBlank() }
-            val fields = renderedFields.mapValues { (_, rendered) ->
-                dictionaryMediaNames.entries.fold(rendered) { value, (filename, name) -> value.replace(filename, name) }
+            val dictionaryMediaNames = mutableMapOf<String, String>()
+            suspend fun ensureMediaUploaded(values: Collection<String>) {
+                for (media in payload.dictionaryMedia) {
+                    if (media.filename.isEmpty() || media.filename in dictionaryMediaNames) continue
+                    if (values.any { media.filename in it }) {
+                        val stored = addDictionaryMedia(media, activeBackend, settings.backendKind).orEmpty()
+                        if (stored.isNotBlank()) dictionaryMediaNames[media.filename] = stored
+                    }
+                }
+            }
+            fun finalizeField(value: String): String =
+                dictionaryMediaNames.entries.fold(value) { acc, (filename, name) -> acc.replace(filename, name) }
                     .let(::normalizeAnkiDictionaryHtml)
-            }.filterValues { it.isNotBlank() }
+            ensureMediaUploaded(renderedFields.values)
+            val normalizedFields = renderedFields.mapValues { (_, rendered) -> finalizeField(rendered) }
+                .filterValues { it.isNotBlank() }
+            val fields = if (directEnglish) {
+                val postBudget = if (noteType.hasStandardEnglishPages(fieldMappings)) {
+                    LapisPreviewCharacterBudget
+                } else DirectNoteCharacterBudget
+                val postOverhead = tags.sumOf { it.length.toLong() + 1 } + noteType.fields.size
+                val exceedsAfterFinalize = postOverhead + normalizedFields.values.sumOf { it.length.toLong() } > postBudget
+                val fallbackOthers = when {
+                    !exceedsAfterFinalize || verifiedGlossaryWithoutFirst.isBlank() -> ""
+                    renderedFields["Glossary"] == verifiedGlossaryWithoutFirst -> normalizedFields["Glossary"].orEmpty()
+                    else -> {
+                        ensureMediaUploaded(listOf(verifiedGlossaryWithoutFirst))
+                        finalizeField(verifiedGlossaryWithoutFirst)
+                    }
+                }
+                fitDirectEnglishNote(
+                    normalizedFields,
+                    tags,
+                    noteType,
+                    fieldMappings,
+                    aggregateOmitted = false,
+                    glossaryWithoutFirst = fallbackOthers,
+                ).filterValues { it.isNotBlank() }
+            } else normalizedFields
 
             return RenderedAnkiNote(fields, tags)
         }

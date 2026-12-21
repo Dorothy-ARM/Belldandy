@@ -27,6 +27,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -694,6 +695,125 @@ class AnkiRepositoryBackendSelectionTest {
         } finally {
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun englishDirectMiningRefitsAfterMediaExpansionAndUsesVerifiedDeduplicatedGlossary() = runBlocking {
+        val deck = AnkiDeck(10L, "Mining")
+        val model = AnkiNoteType(20L, "Lapis-EN", listOf("Expression", "SelectionText", "MainDefinition", "Glossary"))
+        val settings = AnkiSettings(
+            cardFormats = listOf(AnkiCardFormat(
+                id = "word", name = "Word", selectedDeckId = deck.id, selectedNoteTypeId = model.id,
+                fieldMappings = EnglishAnkiFieldTemplates.defaultMappings(model, "en"),
+            )),
+            backendKind = AnkiBackendKind.AnkiDroid,
+        )
+        val snapshot = AnkiProfileSettings("default", settings, "en")
+        val profiles = object : AnkiSettingsRepository by InMemoryAnkiSettingsRepository(settings) {
+            override val profileSettings = flowOf(snapshot)
+        }
+        val reads = mutableListOf<DictionaryMedia>()
+        val backend = RecordingBackend(decks = listOf(deck), noteTypes = listOf(model))
+        val repository = repository(
+            backend = backend,
+            settingsRepository = profiles,
+            loadDictionaryMedia = { media ->
+                reads += media
+                null
+            },
+            loadTermDictionaries = {
+                listOf(
+                    AnkiTermDictionary("LDOCE5++", DictionaryCategory.Monolingual),
+                    AnkiTermDictionary("OALD10", DictionaryCategory.Monolingual),
+                )
+            },
+        )
+
+        // 1. Verified multi-dictionary deduplication keeps MainDefinition + OALD10 in Glossary.
+        val primary = "p".repeat(45_000)
+        val others = "o".repeat(40_000)
+        val multiPayload = buildJsonObject {
+            put("expression", "and")
+            put("selectedSenseHtml", "s".repeat(5_000))
+            put("singleGlossaries", """{"LDOCE5++":"$primary","OALD10":"$others"}""")
+            put("glossaryFirst", primary)
+            put("glossary", primary + others)
+            put("glossaryWithoutFirst", others)
+            put("deduplicatedDictionary", "LDOCE5++")
+        }
+        assertTrue(repository.mineEntry(multiPayload.toString(), AnkiMiningContext("One and two."), emptyList(), emptyList(), "word"))
+        assertEquals(primary, backend.lastFields["MainDefinition"])
+        assertEquals(others, backend.lastFields["Glossary"])
+
+        // 2. Mismatched deduplicatedDictionary is refused and falls back to dropping Glossary.
+        val mismatchedPayload = buildJsonObject {
+            put("expression", "and")
+            put("selectedSenseHtml", "s".repeat(5_000))
+            put("singleGlossaries", """{"LDOCE5++":"$primary","OALD10":"$others"}""")
+            put("glossaryFirst", primary)
+            put("glossary", primary + others)
+            put("glossaryWithoutFirst", others)
+            put("deduplicatedDictionary", "WrongDict")
+        }
+        assertTrue(repository.mineEntry(mismatchedPayload.toString(), AnkiMiningContext("One and two."), emptyList(), emptyList(), "word"))
+        assertEquals(primary, backend.lastFields["MainDefinition"])
+        assertFalse("Glossary" in backend.lastFields)
+
+        // 3. Post-normalization gaiji style expansion that crosses the preview budget triggers a final refit
+        //    and uploads dictionary #2 media if pass 2 introduces glossaryWithoutFirst.
+        reads.clear()
+        val mediaPrimary = DictionaryMedia("LDOCE5++", "p.png", "hoshi_dict_0.png")
+        val mediaOthers = DictionaryMedia("OALD10", "o.png", "hoshi_dict_1.png")
+        val nearLimitPrimary = """<img src="${mediaPrimary.filename}"><span data-sc-img="1" class="gloss-image">""" +
+            "m".repeat(LapisPreviewCharacterBudget - 120) + "</span>"
+        val compactOthers = """<img src="${mediaOthers.filename}">""" + "o".repeat(1_000)
+        val expansionPayload = buildJsonObject {
+            put("expression", "gaiji")
+            put("selectedSenseHtml", "focus")
+            put("singleGlossaries", """{"LDOCE5++":${JsonPrimitive(nearLimitPrimary)},"OALD10":${JsonPrimitive(compactOthers)}}""")
+            put("glossaryFirst", nearLimitPrimary)
+            put("glossary", nearLimitPrimary + compactOthers)
+            put("glossaryWithoutFirst", compactOthers)
+            put("deduplicatedDictionary", "LDOCE5++")
+            put("dictionaryMedia", Json.encodeToString(listOf(mediaPrimary, mediaOthers)))
+        }
+        assertTrue(repository.mineEntry(expansionPayload.toString(), AnkiMiningContext(""), emptyList(), emptyList(), "word"))
+        val finalSize = backend.lastFields.values.sumOf { it.length } + model.fields.size
+        assertTrue("Final note size $finalSize must fit within preview budget", finalSize <= LapisPreviewCharacterBudget)
+        assertFalse("MainDefinition" in backend.lastFields)
+        assertEquals(compactOthers, backend.lastFields["Glossary"])
+        assertEquals(listOf(mediaPrimary, mediaOthers), reads)
+
+        // 4. When pass 1 drops Glossary and pass 2 still fits without falling back, dict #2 media is not uploaded.
+        reads.clear()
+        val safePrimary = """<img src="${mediaPrimary.filename}">""" + "m".repeat(LapisPreviewCharacterBudget - 2_000)
+        val bigOthers = """<img src="${mediaOthers.filename}">""" + "o".repeat(5_000)
+        val noPass2FallbackPayload = buildJsonObject {
+            put("expression", "safe")
+            put("selectedSenseHtml", "focus")
+            put("singleGlossaries", """{"LDOCE5++":${JsonPrimitive(safePrimary)},"OALD10":${JsonPrimitive(bigOthers)}}""")
+            put("glossaryFirst", safePrimary)
+            put("glossary", safePrimary + bigOthers)
+            put("glossaryWithoutFirst", bigOthers)
+            put("deduplicatedDictionary", "LDOCE5++")
+            put("dictionaryMedia", Json.encodeToString(listOf(mediaPrimary, mediaOthers)))
+        }
+        assertTrue(repository.mineEntry(noPass2FallbackPayload.toString(), AnkiMiningContext(""), emptyList(), emptyList(), "word"))
+        assertEquals(safePrimary, backend.lastFields["MainDefinition"])
+        assertFalse("Glossary" in backend.lastFields)
+        assertEquals(listOf(mediaPrimary), reads)
+    }
+
+    @Test
+    fun tooLargeCauseChainDetectsWrappedErrorsAndSurvivesCycles() {
+        val wrapped = RuntimeException("binder", IllegalStateException("inner", AnkiNoteTooLargeException()))
+        assertTrue(wrapped.isTooLargeFailure())
+        val unrelated = RuntimeException("other", IllegalArgumentException("nope"))
+        assertFalse(unrelated.isTooLargeFailure())
+        val a = RuntimeException("a")
+        val b = RuntimeException("b", a)
+        a.initCause(b)
+        assertFalse(a.isTooLargeFailure())
     }
 
     @Test

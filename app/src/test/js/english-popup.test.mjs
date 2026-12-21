@@ -2421,3 +2421,253 @@ test('Japanese popup history clears dictionary selection and omits English minin
     assert.equal(vm.runInContext('selectedDictionaries[0]', context), undefined);
     assert.equal('selectedSenseHtml' in context.ankiGlossaries(0), false);
 });
+
+test('English CSS scoping preserves @supports/@media/@container/:root/:is and prunes only provably unused data-sc-class rules', () => {
+    const { context } = popupContext();
+    const css = [
+        '/* Long comment with { braces } and :root */',
+        ':root { --accent: #123; }',
+        '@media (prefers-color-scheme: dark) { :root { --accent: #456; } }',
+        '@container (max-width: 460px) { [data-sc-class="used"] { display: block; } }',
+        '@supports (color: color-mix(in srgb, red 50%, blue 50%)) {',
+        '  [data-sc-class="ld"] { --c: color-mix(in srgb, #3b8ee0 68%, var(--text-color, currentColor) 32%); }',
+        '}',
+        '[data-sc-class="used"] { color: var(--accent); margin: calc(10px + 2px); }',
+        '[data-sc-class="unused"] { color: green; }',
+        '[data-sc-class="a b"] { font-weight: 700; }',
+        '[data-sc-class~="b"] { font-style: italic; }',
+        ':not([data-sc-class="unused"]) { opacity: 1; }',
+        'div:is(:lang(ja), :lang(zh)) { line-height: 1.5; }',
+    ].join('\n');
+
+    const scoped = context.constructDictCss(css, 'OALD "10"');
+    assert.doesNotMatch(scoped, /Long comment/);
+    assert.match(scoped, /^\.yomitan-glossary \[data-dictionary="OALD \\"10\\""\]\{--accent:#123\}/);
+    assert.match(scoped, /@media \(prefers-color-scheme: dark\)\{\.yomitan-glossary \[data-dictionary="OALD \\"10\\""\]\{--accent:#456\}\}/);
+    assert.match(scoped, /@container \(max-width: 460px\)\{\.yomitan-glossary \[data-dictionary="OALD \\"10\\""\] \[data-sc-class="used"\]\{display:block\}\}/);
+    assert.match(scoped, /@supports \(color: color-mix\(in srgb, red 50%, blue 50%\)\)\{\.yomitan-glossary \[data-dictionary="OALD \\"10\\""\] \[data-sc-class="ld"\]\{--c:color-mix\(in srgb, #3b8ee0 68%, var\(--text-color, currentColor\) 32%\)\}\}/);
+    assert.match(scoped, /calc\(10px \+ 2px\)/);
+    assert.match(scoped, /div:is\(:lang\(ja\), :lang\(zh\)\)/);
+
+    const parsed = context.parseScopedCssNodes(scoped, null, false);
+    const pruned = context.serializeScopedCssNodes(parsed, context.collectScClassesFromHtml('<div data-sc-class="ld"><span data-sc-class="used"></span><span data-sc-class="a b"></span></div>'));
+    assert.match(pruned, /\[data-sc-class="used"\]/);
+    assert.match(pruned, /\[data-sc-class="a b"\]/);
+    assert.match(pruned, /\[data-sc-class~="b"\]/);
+    assert.match(pruned, /:not\(\[data-sc-class="unused"\]\)/);
+    assert.doesNotMatch(pruned, /\[data-sc-class="unused"\]\{color:green\}/);
+
+    // Nested CSS rules, nested conditional @media with bare declaration, top-level & and compound :root,
+    // comment token boundaries, quoted whitespace in @supports, HTML-encoded data-sc-class, and </style escaping.
+    const nestedCss = [
+        '.entry/**/.definition { color: red; .child { font-weight: bold } color: blue; }',
+        '.entry { @media (max-width: 500px) { color: orange } }',
+        '& { --scope: 1; &:hover { color: green } }',
+        ':root[data-theme="dark"] { --bg: black; }',
+        ':root[data-theme="dark"] .leaf { color: white; }',
+        '@supports (content: "a   b") { [data-sc-class="A&B"] { content: "</style>"; } }',
+        '[data-sc-class=foo\\ bar] { opacity: 0.5; }',
+        '[data-sc-class=R\\&D] { color: teal; }',
+    ].join('\n');
+    const nestedScoped = context.constructDictCss(nestedCss, 'A&B');
+    const prefix = '.yomitan-glossary [data-dictionary="A&B"]';
+    assert.ok(nestedScoped.includes(`${prefix} .entry.definition{color:red;.child{font-weight:bold}color:blue}`));
+    assert.ok(nestedScoped.includes(`${prefix} .entry{@media (max-width: 500px){color:orange}}`));
+    assert.ok(nestedScoped.includes(`${prefix}{--scope:1;&:hover{color:green}}`));
+    assert.ok(nestedScoped.includes(`:root[data-theme="dark"] ${prefix}{--bg:black}`));
+    assert.ok(nestedScoped.includes(`:root[data-theme="dark"] ${prefix} .leaf{color:white}`));
+    assert.ok(nestedScoped.includes(`@supports (content: "a   b"){${prefix} [data-sc-class="A&B"]{content:"</style>"}}`));
+    assert.ok(nestedScoped.includes(`${prefix} [data-sc-class=R\\&D]{color:teal}`));
+    assert.equal(context.escapeStyleContent('<style>x</STYLE>'), '<style>x<\\/style>');
+
+    const nestedPruned = context.serializeScopedCssNodes(
+        context.parseScopedCssNodes(nestedScoped, null, false),
+        context.collectScClassesFromHtml('<span data-sc-class="A&amp;B"></span>'),
+    );
+    assert.ok(nestedPruned.includes('[data-sc-class="A&B"]'));
+    assert.ok(nestedPruned.includes('[data-sc-class=foo\\ bar]'));
+    assert.ok(nestedPruned.includes('[data-sc-class=R\\&D]'));
+});
+
+test('English compact direct export strips only unreferenced gloss-sc-* and ?query= links while reconstructing nested sense ancestors', () => {
+    const { context, document } = popupContext();
+    const { window } = context;
+    const create = document.createElement;
+    document.createElement = tag => {
+        const element = create(tag);
+        Object.defineProperty(element, 'innerHTML', {
+            get() {
+                const serialize = node => {
+                    if (node.nodeType === 3) return node.textContent;
+                    const t = node.tagName.toLowerCase();
+                    const attrs = [];
+                    if (node.className) attrs.push(`class="${node.className}"`);
+                    for (const [k, v] of node.attributes.entries()) attrs.push(`${k}="${v}"`);
+                    const st = [...node.style.properties.entries()].map(([k, v]) => `${k}:${v}`).join(';');
+                    if (st) attrs.push(`style="${st}"`);
+                    const head = attrs.length ? `<${t} ${attrs.join(' ')}>` : `<${t}>`;
+                    return `${head}${node.children.map(serialize).join('')}</${t}>`;
+                };
+                return this.children.map(serialize).join('');
+            },
+        });
+        return element;
+    };
+
+    const structured = {
+        type: 'structured-content',
+        content: {
+            tag: 'div',
+            lang: 'en-GB',
+            dir: 'ltr',
+            data: { class: 'ld' },
+            content: {
+                tag: 'ol',
+                data: { class: 'ld-senselist' },
+                style: { listStyleType: 'none' },
+                content: [
+                    {
+                        tag: 'li',
+                        data: { class: 'ld-sense ld-sense-n' },
+                        content: [
+                            { tag: 'span', data: { class: 'ld-def' }, content: 'primary meaning' },
+                            { tag: 'a', href: '?query=other', content: 'internal' },
+                            { tag: 'a', href: 'https://example.com', content: 'external' },
+                            { tag: 'a', href: '09328-D002', content: 'ref' },
+                            { tag: 'details', content: 'extra' },
+                            {
+                                tag: 'ol',
+                                data: { class: 'ld-sublist' },
+                                content: [
+                                    {
+                                        tag: 'li',
+                                        data: { class: 'ld-subsense' },
+                                        content: [{ tag: 'span', content: 'nested meaning' }],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        },
+    };
+    window.dictionaryStyles = {
+        'LD&Co': '.gloss-sc-details { display: block; } [data-sc-class="ld"] { --c: red; content: "</style>"; } [data-sc-class="unused"] { color: pink; }',
+    };
+    window.lookupEntries = [{
+        expression: 'test',
+        glossaries: [{
+            dictionary: 'LD&Co',
+            glossaryIndex: 0,
+            definitionTags: 'n',
+            content: JSON.stringify(structured),
+            senses: [
+                { sessionSenseId: 's1', nodePath: [-1, -1, -1, 0] },
+                { sessionSenseId: 's2', nodePath: [-1, -1, -1, 0, -1, 5, -1, 0] },
+            ],
+        }],
+    }];
+    vm.runInContext("selectedSenses[0] = { dictName: 'LD&Co', glossaryIndex: 0, senseId: 's1' };", context);
+
+    const standard = context.ankiGlossaries(0, null, false, { aggregate: true, singles: true, sense: true });
+    assert.match(standard.glossaryFirst, /class="gloss-sc-span"/);
+    assert.match(standard.glossaryFirst, /href="\?query=other"/);
+    assert.match(standard.glossaryFirst, /data-dictionary="LD&amp;Co"><i>\(n, LD&amp;Co\)<\/i>/);
+    assert.match(standard.glossary, /data-dictionary="LD&amp;Co"><i>\(1, n, LD&amp;Co\)<\/i>/);
+    assert.doesNotMatch(standard.glossaryFirst, /<\/style>"/);
+    assert.match(standard.glossaryFirst, /<\\\/style>"/);
+
+    const compact = context.ankiGlossaries(0, null, false, {
+        aggregate: true, singles: true, sense: true, directBudget: 98304, firstDictionary: 'LD&Co', dictionaryOrder: ['LD&Co'],
+    });
+    assert.doesNotMatch(compact.glossaryFirst, /class="gloss-sc-span"/);
+    assert.match(compact.glossaryFirst, /class="gloss-sc-details"/);
+    assert.doesNotMatch(compact.glossaryFirst, /href="\?query=other"/);
+    assert.match(compact.glossaryFirst, /href="https:\/\/example\.com"/);
+    assert.match(compact.glossaryFirst, /href="09328-D002"/);
+    assert.match(compact.selectedSenseHtml, /data-sc-class="ld"/);
+    assert.match(compact.selectedSenseHtml, /dir="ltr"/);
+    assert.match(compact.selectedSenseHtml, /lang="en-GB"/);
+    assert.match(compact.selectedSenseHtml, /data-sc-class="ld-senselist"/);
+    assert.match(compact.selectedSenseHtml, /<ol[^>]*data-sc-class="ld-senselist"[^>]*><li[^>]*data-sc-class="ld-sense ld-sense-n"/);
+    assert.equal((compact.selectedSenseHtml.match(/<ol\b/g) || []).length, 3);
+    assert.doesNotMatch(compact.selectedSenseHtml, /\[data-sc-class="unused"\]/);
+    assert.doesNotMatch(compact.selectedSenseHtml, /<\/style>"/);
+
+    // Nested subsense preserves parent li.ld-sense between outer and inner <ol> (valid ol -> li -> ol -> li).
+    vm.runInContext("selectedSenses[0] = { dictName: 'LD&Co', glossaryIndex: 0, senseId: 's2' };", context);
+    const nestedSense = context.ankiGlossaries(0, null, false, {
+        aggregate: false, singles: false, sense: true, directBudget: 98304, firstDictionary: 'LD&Co', dictionaryOrder: ['LD&Co'],
+    });
+    assert.match(nestedSense.selectedSenseHtml, /<ol[^>]*data-sc-class="ld-senselist"[^>]*><li[^>]*data-sc-class="ld-sense ld-sense-n"[^>]*><ol[^>]*data-sc-class="ld-sublist"[^>]*><li[^>]*data-sc-class="ld-subsense"/);
+});
+
+test('English multi-dictionary deduplication preserves media numbering, refuses non-contiguous and alias-ambiguous orders, and provides candidate under budget', () => {
+    const { context, document } = popupContext();
+    const { window } = context;
+    const create = document.createElement;
+    document.createElement = tag => {
+        const element = create(tag);
+        Object.defineProperty(element, 'innerHTML', {
+            get() { return this.children.map(c => c.src || c.textContent || c.innerHTML).join(''); },
+        });
+        return element;
+    };
+
+    window.dictionaryStyles = { A: '.a { color: red; }', B: '.b { color: blue; }' };
+    const bigText = 'x'.repeat(400);
+    window.lookupEntries = [{
+        expression: 'have',
+        glossaries: [
+            { dictionary: 'A', content: JSON.stringify([{ tag: 'img', path: 'a.png' }, bigText]), definitionTags: 'v' },
+            { dictionary: 'B', content: JSON.stringify([{ tag: 'img', path: 'b.png' }, 'second dict']), definitionTags: 'v' },
+        ],
+    }];
+
+    const dedup = context.ankiGlossaries(0, null, false, {
+        aggregate: true, singles: true, sense: true, directBudget: 450, firstDictionary: 'A', dictionaryOrder: ['A', 'B'],
+    });
+    assert.equal(dedup.aggregateOmitted, true);
+    assert.equal(dedup.deduplicatedDictionary, 'A');
+    assert.match(dedup.glossaryWithoutFirst, /second dict/);
+    assert.doesNotMatch(dedup.glossaryWithoutFirst, /xxxx/);
+    assert.match(dedup.glossaryWithoutFirst, /hoshi_dict_1\.png/);
+    assert.equal(JSON.parse(dedup.dictionaryMedia).length, 2);
+
+    // Even when under budget on JS side, candidate is still prepared in case sentence/tags/media push Kotlin over budget.
+    const underBudget = context.ankiGlossaries(0, null, false, {
+        aggregate: true, singles: true, sense: true, directBudget: 5000, firstDictionary: 'A', dictionaryOrder: ['A', 'B'],
+    });
+    assert.equal(underBudget.aggregateOmitted, undefined);
+    assert.equal(underBudget.deduplicatedDictionary, 'A');
+    assert.match(underBudget.glossaryWithoutFirst, /second dict/);
+
+    // Alias ambiguity: A [2026] precedes B and A in dictionaryOrder -> must NOT narrow singleGlossaries to B or deduplicate B.
+    const aliasAmbiguous = context.ankiGlossaries(0, null, false, {
+        aggregate: true, singles: true, sense: true, directBudget: 450, firstDictionary: 'A [2026]', dictionaryOrder: ['A [2026]', 'B', 'A'],
+    });
+    assert.equal(aliasAmbiguous.deduplicatedDictionary, undefined);
+    assert.equal(aliasAmbiguous.glossaryWithoutFirst, undefined);
+    const aliasSingles = JSON.parse(aliasAmbiguous.singleGlossaries);
+    assert.ok('A' in aliasSingles && 'B' in aliasSingles);
+
+    // Non-contiguous A, B, A must NOT deduplicate A, yet narrowing on omit still retains BOTH A blocks.
+    window.lookupEntries = [{
+        expression: 'have',
+        glossaries: [
+            { dictionary: 'A', content: JSON.stringify('first A block ' + 'x'.repeat(120)), definitionTags: 'v' },
+            { dictionary: 'B', content: JSON.stringify('second dict ' + 'y'.repeat(300)), definitionTags: 'v' },
+            { dictionary: 'A', content: JSON.stringify('extra A block'), definitionTags: 'n' },
+        ],
+    }];
+    const nonContiguous = context.ankiGlossaries(0, null, false, {
+        aggregate: true, singles: true, sense: true, directBudget: 650, firstDictionary: 'A', dictionaryOrder: ['A', 'B'],
+    });
+    assert.equal(nonContiguous.aggregateOmitted, true);
+    assert.equal(nonContiguous.glossaryWithoutFirst, undefined);
+    assert.equal(nonContiguous.deduplicatedDictionary, undefined);
+    const mergedA = JSON.parse(nonContiguous.singleGlossaries).A;
+    assert.match(mergedA, /first A block/);
+    assert.match(mergedA, /extra A block/);
+});

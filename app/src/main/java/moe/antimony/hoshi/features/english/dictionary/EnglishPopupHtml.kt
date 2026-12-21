@@ -570,6 +570,11 @@ private fun ankiFormatsJson(settings: EnglishAnkiPopupSettings) = buildJsonArray
                     put("sense", inputs.sense)
                     inputs.directBudget?.let { put("directBudget", it) }
                     inputs.firstDictionary?.let { put("firstDictionary", it) }
+                    if (inputs.dictionaryOrder.isNotEmpty()) {
+                        putJsonArray("dictionaryOrder") {
+                            inputs.dictionaryOrder.forEach { add(JsonPrimitive(it)) }
+                        }
+                    }
                 })
             }
             if (format.needsAudio) put("needsAudio", true)

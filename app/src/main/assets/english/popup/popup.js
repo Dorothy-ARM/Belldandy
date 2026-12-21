@@ -481,85 +481,493 @@ function ankiFurigana(expression, reading) {
     return { furigana, furiganaPlain };
 }
 
-// !AI SLOP! function to preprocess css
+function escapeCssString(value) {
+    return String(value ?? '')
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\r?\n/g, '\\a ');
+}
+
+function escapeStyleContent(css) {
+    return String(css ?? '').replace(/<\/style/gi, '<\\/style');
+}
+
+function decodeHtmlEntities(str) {
+    if (!str || !str.includes('&')) return str;
+    return str.replace(/&(?:#x([0-9a-fA-F]+)|#([0-9]+)|(amp|lt|gt|quot|apos|nbsp));/g, (_, hex, dec, named) => {
+        if (hex) return String.fromCodePoint(parseInt(hex, 16));
+        if (dec) return String.fromCodePoint(parseInt(dec, 10));
+        if (named === 'amp') return '&';
+        if (named === 'lt') return '<';
+        if (named === 'gt') return '>';
+        if (named === 'quot') return '"';
+        if (named === 'nbsp') return '\u00A0';
+        return "'";
+    });
+}
+
+function isCssWordChar(ch) {
+    return Boolean(ch) && /[A-Za-z0-9_$-]|[^\x00-\x7F]/.test(ch);
+}
+
+function stripCssComments(css) {
+    let out = '';
+    let i = 0;
+    let quote = null;
+    while (i < css.length) {
+        const ch = css[i];
+        if (quote) {
+            out += ch;
+            if (ch === '\\' && i + 1 < css.length) {
+                out += css[++i];
+            } else if (ch === quote) {
+                quote = null;
+            }
+            i++;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+            out += ch;
+            i++;
+            continue;
+        }
+        if (ch === '/' && css[i + 1] === '*') {
+            const end = css.indexOf('*/', i + 2);
+            const nextIndex = end === -1 ? css.length : end + 2;
+            const prev = out[out.length - 1] || '';
+            const next = css[nextIndex] || '';
+            const needsSpace =
+                (isCssWordChar(prev) && isCssWordChar(next)) ||
+                (prev === '%' && /[A-Za-z0-9_.+-]/.test(next)) ||
+                (prev === '/' && next === '*') ||
+                prev === '\\';
+            if (needsSpace) {
+                out += ' ';
+            }
+            i = nextIndex;
+            continue;
+        }
+        out += ch;
+        i++;
+    }
+    return out;
+}
+
+function collapseCssWhitespace(text) {
+    let out = '';
+    let quote = null;
+    let pendingSpace = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (quote) {
+            out += ch;
+            if (ch === '\\' && i + 1 < text.length) out += text[++i];
+            else if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            if (pendingSpace && out) out += ' ';
+            pendingSpace = false;
+            quote = ch;
+            out += ch;
+            continue;
+        }
+        if (/\s/.test(ch)) {
+            pendingSpace = true;
+            continue;
+        }
+        if (pendingSpace && out) out += ' ';
+        pendingSpace = false;
+        out += ch;
+    }
+    return out.trim();
+}
+
+function findMatchingBrace(css, openIndex) {
+    let i = openIndex + 1;
+    let depth = 1;
+    let quote = null;
+    while (i < css.length && depth > 0) {
+        const ch = css[i];
+        if (quote) {
+            if (ch === '\\' && i + 1 < css.length) {
+                i += 2;
+                continue;
+            }
+            if (ch === quote) quote = null;
+            i++;
+            continue;
+        }
+        if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+        i++;
+    }
+    return depth === 0 ? i - 1 : -1;
+}
+
+function splitCssSelectors(selectorText) {
+    const selectors = [];
+    let current = '';
+    let quote = null;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    for (let i = 0; i < selectorText.length; i++) {
+        const ch = selectorText[i];
+        if (quote) {
+            current += ch;
+            if (ch === '\\' && i + 1 < selectorText.length) current += selectorText[++i];
+            else if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+            current += ch;
+        } else if (ch === '(') {
+            parenDepth++;
+            current += ch;
+        } else if (ch === ')') {
+            parenDepth = Math.max(0, parenDepth - 1);
+            current += ch;
+        } else if (ch === '[') {
+            bracketDepth++;
+            current += ch;
+        } else if (ch === ']') {
+            bracketDepth = Math.max(0, bracketDepth - 1);
+            current += ch;
+        } else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+            if (current.trim()) selectors.push(current.trim());
+            current = '';
+        } else {
+            current += ch;
+        }
+    }
+    if (current.trim()) selectors.push(current.trim());
+    return selectors;
+}
+
+function minifyCssFragment(text, isSelector = false) {
+    let out = '';
+    let quote = null;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let pendingSpace = false;
+    const flushSpace = (nextChar) => {
+        if (!pendingSpace) return;
+        pendingSpace = false;
+        if (!out) return;
+        const prev = out[out.length - 1];
+        if (isSelector) {
+            if (/[>+~,]/.test(prev) || /[>+~,]/.test(nextChar)) return;
+        } else if (parenDepth === 0 && bracketDepth === 0) {
+            if (/[;:,{}]/.test(prev) || /[;:,{}]/.test(nextChar)) return;
+        }
+        out += ' ';
+    };
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (quote) {
+            out += ch;
+            if (ch === '\\' && i + 1 < text.length) out += text[++i];
+            else if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            flushSpace(ch);
+            quote = ch;
+            out += ch;
+            continue;
+        }
+        if (/\s/.test(ch)) {
+            if (parenDepth > 0 || bracketDepth > 0) {
+                if (out && !/\s/.test(out[out.length - 1])) out += ' ';
+            } else {
+                pendingSpace = true;
+            }
+            continue;
+        }
+        flushSpace(ch);
+        if (ch === '(') parenDepth++;
+        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+        else if (ch === '[') bracketDepth++;
+        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+        out += ch;
+    }
+    out = out.trim();
+    if (!isSelector && out.endsWith(';')) out = out.slice(0, -1).trim();
+    return out;
+}
+
+function extractTopLevelScClassRequirements(selector) {
+    const reqs = [];
+    let quote = null;
+    let parenDepth = 0;
+    for (let i = 0; i < selector.length; i++) {
+        const ch = selector[i];
+        if (quote) {
+            if (ch === '\\' && i + 1 < selector.length) i++;
+            else if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+        } else if (ch === '(') {
+            parenDepth++;
+        } else if (ch === ')') {
+            parenDepth = Math.max(0, parenDepth - 1);
+        } else if (ch === '[' && parenDepth === 0) {
+            let j = i + 1;
+            let attrQuote = null;
+            while (j < selector.length) {
+                const c = selector[j];
+                if (attrQuote) {
+                    if (c === '\\' && j + 1 < selector.length) j += 2;
+                    else {
+                        if (c === attrQuote) attrQuote = null;
+                        j++;
+                    }
+                } else {
+                    if (c === '\\' && j + 1 < selector.length) {
+                        j += 2;
+                        continue;
+                    }
+                    if (c === '"' || c === "'") attrQuote = c;
+                    else if (c === ']') break;
+                    j++;
+                }
+            }
+            if (j < selector.length && selector[j] === ']') {
+                const expr = selector.slice(i, j + 1);
+                const match = /^\[data-sc-class(~?)=\s*(?:"([^"\\]+)"|'([^'\\]+)'|([^\s\]"'=<>`\\]+))\s*\]$/.exec(expr);
+                if (match) {
+                    const value = match[2] ?? match[3] ?? match[4] ?? '';
+                    if (value) reqs.push(match[1] === '~' ? { token: value } : { exact: value });
+                }
+                i = j;
+            }
+        }
+    }
+    return reqs;
+}
+
+function replaceAmpersandOutsideQuotes(selector, replacement) {
+    let out = '';
+    let quote = null;
+    let replaced = false;
+    for (let i = 0; i < selector.length; i++) {
+        const ch = selector[i];
+        if (quote) {
+            out += ch;
+            if (ch === '\\' && i + 1 < selector.length) out += selector[++i];
+            else if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === '\\' && i + 1 < selector.length) {
+            out += ch + selector[++i];
+        } else if (ch === '"' || ch === "'") {
+            quote = ch;
+            out += ch;
+        } else if (ch === '&') {
+            out += replacement;
+            replaced = true;
+        } else {
+            out += ch;
+        }
+    }
+    return { text: out, replaced };
+}
+
+function scopeLeadingRootSelector(selector, prefix) {
+    if (!selector.startsWith(':root')) return null;
+    const afterRoot = selector[5] || '';
+    if (afterRoot && /[A-Za-z0-9_-]/.test(afterRoot)) return null;
+    if (!afterRoot) return prefix;
+    if (/[\s>+~]/.test(afterRoot)) return prefix + selector.slice(5);
+    let i = 5;
+    let quote = null;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    while (i < selector.length) {
+        const ch = selector[i];
+        if (quote) {
+            if (ch === '\\' && i + 1 < selector.length) i += 2;
+            else {
+                if (ch === quote) quote = null;
+                i++;
+            }
+            continue;
+        }
+        if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === '(') parenDepth++;
+        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+        else if (ch === '[') bracketDepth++;
+        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+        else if (parenDepth === 0 && bracketDepth === 0 && /[\s>+~]/.test(ch)) break;
+        i++;
+    }
+    return `${selector.slice(0, i)} ${prefix}${selector.slice(i)}`;
+}
+
+function scopeSingleSelector(selector, prefix, inRule = false) {
+    const trimmed = minifyCssFragment(selector, true);
+    if (!trimmed) return '';
+    if (!prefix || inRule) return trimmed;
+    const amp = replaceAmpersandOutsideQuotes(trimmed, prefix);
+    if (amp.replaced) return amp.text;
+    const rooted = scopeLeadingRootSelector(trimmed, prefix);
+    if (rooted !== null) return rooted;
+    return `${prefix} ${trimmed}`;
+}
+
+function parseScopedCssNodes(css, prefix = null, inRule = false) {
+    const nodes = [];
+    let i = 0;
+    while (i < css.length) {
+        while (i < css.length && /\s/.test(css[i])) i++;
+        if (i >= css.length) break;
+        let scan = i;
+        let quote = null;
+        let parenDepth = 0;
+        let bracketDepth = 0;
+        let bracePos = -1;
+        let semiPos = -1;
+        while (scan < css.length) {
+            const ch = css[scan];
+            if (quote) {
+                if (ch === '\\' && scan + 1 < css.length) scan += 2;
+                else {
+                    if (ch === quote) quote = null;
+                    scan++;
+                }
+                continue;
+            }
+            if (ch === '"' || ch === "'") quote = ch;
+            else if (ch === '(') parenDepth++;
+            else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+            else if (ch === '[') bracketDepth++;
+            else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+            else if (parenDepth === 0 && bracketDepth === 0) {
+                if (ch === '{') {
+                    bracePos = scan;
+                    break;
+                }
+                if (ch === ';') {
+                    semiPos = scan;
+                    break;
+                }
+            }
+            scan++;
+        }
+        if (semiPos !== -1) {
+            const statement = minifyCssFragment(css.slice(i, semiPos), false);
+            if (statement) {
+                nodes.push(inRule ? { kind: 'decl', text: statement } : { kind: 'raw', text: `${statement};` });
+            }
+            i = semiPos + 1;
+            continue;
+        }
+        if (bracePos === -1) {
+            if (inRule) {
+                const trailing = minifyCssFragment(css.slice(i), false);
+                if (trailing) nodes.push({ kind: 'decl', text: trailing });
+            }
+            break;
+        }
+        const header = css.slice(i, bracePos).trim();
+        const closePos = findMatchingBrace(css, bracePos);
+        if (closePos === -1) break;
+        const blockContent = css.slice(bracePos + 1, closePos);
+        i = closePos + 1;
+        if (!header) continue;
+        if (header.startsWith('@')) {
+            const cleanHeader = collapseCssWhitespace(header);
+            if (/^@(?:media|supports|container|document|layer)\b/i.test(cleanHeader)) {
+                nodes.push({ kind: 'at-group', header: cleanHeader, children: parseScopedCssNodes(blockContent, prefix, inRule) });
+            } else {
+                const body = minifyCssFragment(blockContent, false);
+                nodes.push({ kind: 'raw', text: `${cleanHeader}{${body}}` });
+            }
+            continue;
+        }
+        const selectors = splitCssSelectors(header)
+            .map(sel => scopeSingleSelector(sel, prefix, inRule))
+            .filter(Boolean)
+            .map(text => ({ text, reqs: extractTopLevelScClassRequirements(text) }));
+        if (!selectors.length) continue;
+        const children = parseScopedCssNodes(blockContent, prefix, true);
+        if (children.length) {
+            nodes.push({ kind: 'rule', selectors, children });
+        }
+    }
+    return nodes;
+}
+
+function selectorMatchesClasses(selector, usedClasses) {
+    if (!usedClasses || !selector.reqs.length) return true;
+    for (const req of selector.reqs) {
+        if (req.exact !== undefined && !usedClasses.exact.has(req.exact)) return false;
+        if (req.token !== undefined && !usedClasses.tokens.has(req.token)) return false;
+    }
+    return true;
+}
+
+function serializeScopedCssNodes(nodes, usedClasses = null) {
+    const parts = [];
+    for (const node of nodes) {
+        if (node.kind === 'decl') {
+            parts.push({ kind: 'decl', text: node.text });
+        } else if (node.kind === 'raw') {
+            parts.push({ kind: 'block', text: node.text });
+        } else if (node.kind === 'at-group') {
+            const inner = serializeScopedCssNodes(node.children, usedClasses);
+            if (inner) parts.push({ kind: 'block', text: `${node.header}{${inner}}` });
+        } else if (node.kind === 'rule') {
+            const kept = usedClasses
+                ? node.selectors.filter(sel => selectorMatchesClasses(sel, usedClasses))
+                : node.selectors;
+            if (!kept.length) continue;
+            const inner = serializeScopedCssNodes(node.children, usedClasses);
+            if (!inner) continue;
+            parts.push({ kind: 'block', text: `${kept.map(sel => sel.text).join(',')}{${inner}}` });
+        }
+    }
+    let out = '';
+    for (let idx = 0; idx < parts.length; idx++) {
+        out += parts[idx].text;
+        if (parts[idx].kind === 'decl' && idx + 1 < parts.length) {
+            out += ';';
+        }
+    }
+    return out;
+}
+
+function collectScClassesFromHtml(html) {
+    const exact = new Set();
+    const tokens = new Set();
+    const pattern = /\bdata-sc-class=(?:"([^"]*)"|'([^']*)')/g;
+    let match;
+    while ((match = pattern.exec(html)) !== null) {
+        const raw = decodeHtmlEntities(match[1] ?? match[2] ?? '');
+        exact.add(raw);
+        for (const token of raw.split(/\s+/)) {
+            if (token) tokens.add(token);
+        }
+    }
+    return { exact, tokens };
+}
+
+function parseDictCss(css, dictName) {
+    if (!css) return [];
+    const prefix = `.yomitan-glossary [data-dictionary="${escapeCssString(dictName)}"]`;
+    return parseScopedCssNodes(stripCssComments(css), prefix, false);
+}
+
 function constructDictCss(css, dictName) {
     if (!css) {
         return '';
     }
-    const prefix = `.yomitan-glossary [data-dictionary="${dictName}"]`;
-    const parts = [];
-    let i = 0;
-    while (i < css.length) {
-        while (i < css.length && /\s/.test(css[i])) {
-            parts.push(css[i++]);
-        }
-        if (css.slice(i, i + 2) === '/*') {
-            const end = css.indexOf('*/', i + 2);
-            if (end === -1) break;
-            parts.push(css.slice(i, end + 2));
-            i = end + 2;
-            continue;
-        }
-        const bracePos = css.indexOf('{', i);
-        if (bracePos === -1) break;
-        const selectorPart = css.slice(i, bracePos);
-        const selectors = selectorPart.split(',').map(s => {
-            const trimmed = s.trim();
-            if (!trimmed) return '';
-            if (trimmed.startsWith('&')) {
-                return s;
-            }
-            return `${prefix} ${trimmed}`;
-        });
-        parts.push(selectors.join(', '), ' {');
-        i = bracePos + 1;
-        let depth = 1;
-        let blockStart = i;
-        while (i < css.length && depth > 0) {
-            if (css[i] === '{') depth++;
-            else if (css[i] === '}') depth--;
-            i++;
-        }
-        const blockContent = css.slice(blockStart, i - 1);
-        if (blockContent.includes('{')) {
-            let pos = 0;
-            let properties = '';
-            let nestedRules = '';
-            while (pos < blockContent.length) {
-                while (pos < blockContent.length && /\s/.test(blockContent[pos])) {
-                    pos++;
-                }
-                if (pos >= blockContent.length) break;
-                let nextSemi = blockContent.indexOf(';', pos);
-                let nextBrace = blockContent.indexOf('{', pos);
-                if (nextBrace !== -1 && (nextSemi === -1 || nextBrace < nextSemi)) {
-                    let nestedDepth = 1;
-                    let nestedEnd = nextBrace + 1;
-                    while (nestedEnd < blockContent.length && nestedDepth > 0) {
-                        if (blockContent[nestedEnd] === '{') nestedDepth++;
-                        else if (blockContent[nestedEnd] === '}') nestedDepth--;
-                        nestedEnd++;
-                    }
-                    nestedRules += blockContent.slice(pos, nestedEnd);
-                    pos = nestedEnd;
-                } else if (nextSemi !== -1) {
-                    properties += blockContent.slice(pos, nextSemi + 1);
-                    pos = nextSemi + 1;
-                } else {
-                    properties += blockContent.slice(pos);
-                    break;
-                }
-            }
-            parts.push(properties);
-            if (nestedRules) {
-                parts.push(constructDictCss(nestedRules, dictName));
-            }
-        } else {
-            parts.push(blockContent);
-        }
-        parts.push('}');
-    }
-    return parts.join('');
+    return serializeScopedCssNodes(parseDictCss(css, dictName));
 }
 
 function applyTableStyles(html) {
@@ -679,13 +1087,31 @@ const COMPACT_GLOSSARIES_ANKI = `.yomitan-glossary ul[data-sc-content="glossary"
 // 19.02.2026: fixed jmdict legacy
 // 24.03.2026: fixed compact glossaries for jmdict legacy
 // Media filenames are assigned during rendering. Cache only for this export.
-function ankiDefinitionBody(g, cache) {
+const COMPACT_EXPORT_KEEP_GLOSS_SC_TAGS = new Set(['table', 'thead', 'tfoot', 'th', 'td']);
+
+function dictionaryReferencedGlossScClasses(dictName, cache) {
+    if (cache?.glossScClasses?.has(dictName)) return cache.glossScClasses.get(dictName);
+    const css = window.dictionaryStyles?.[dictName] ?? '';
+    const classes = new Set();
+    const pattern = /\.gloss-sc-([a-z0-9-]+)/gi;
+    let match;
+    while ((match = pattern.exec(css)) !== null) {
+        classes.add(match[1].toLowerCase());
+    }
+    cache?.glossScClasses?.set(dictName, classes);
+    return classes;
+}
+
+function ankiDefinitionBody(g, cache, exportOptions = null) {
     if (cache?.bodies.has(g)) return cache.bodies.get(g);
     const temp = document.createElement('div');
+    const options = exportOptions?.compact
+        ? { compact: true, referencedGlossSc: dictionaryReferencedGlossScClasses(g.dictionary, cache) }
+        : null;
     try {
-        renderStructuredContent(temp, JSON.parse(g.content), null, g.dictionary, true);
+        renderStructuredContent(temp, JSON.parse(g.content), null, g.dictionary, true, null, options);
     } catch {
-        renderStructuredContent(temp, g.content, null, g.dictionary, true);
+        renderStructuredContent(temp, g.content, null, g.dictionary, true, null, options);
     }
     const html = applyTableStyles(temp.innerHTML);
     cache?.bodies.set(g, html);
@@ -699,19 +1125,27 @@ function ankiScopedCss(css, dictionary, cache) {
     return scoped;
 }
 
-function ankiDefinitionCss(css, dictionary, cache) {
+function ankiParsedScopedCss(css, dictionary, cache) {
+    if (cache?.parsedStyles?.has(dictionary)) return cache.parsedStyles.get(dictionary);
+    const scoped = ankiScopedCss(css, dictionary, cache);
+    const parsed = scoped ? parseScopedCssNodes(scoped, null, false) : [];
+    cache?.parsedStyles?.set(dictionary, parsed);
+    return parsed;
+}
+
+function ankiDefinitionCss(css, dictionary, cache, fragmentHtml = null) {
+    if (!css) return '';
+    if (fragmentHtml != null) {
+        const parsed = ankiParsedScopedCss(css, dictionary, cache);
+        return serializeScopedCssNodes(parsed, collectScClassesFromHtml(fragmentHtml));
+    }
     if (cache?.formatted.has(dictionary)) return cache.formatted.get(dictionary);
-    const formatted = ankiScopedCss(css, dictionary, cache)
-        .replace(/\s+/g, ' ')
-        .replace(/\s*\{\s*/g, ' { ')
-        .replace(/\s*\}\s*/g, ' }\n')
-        .replace(/;\s*/g, '; ')
-        .trim();
+    const formatted = ankiScopedCss(css, dictionary, cache);
     cache?.formatted.set(dictionary, formatted);
     return formatted;
 }
 
-function constructSingleGlossaryHtml(entryIndex, onlyDictionary = null, cache = null) {
+function constructSingleGlossaryHtml(entryIndex, onlyDictionary = null, cache = null, exportOptions = null) {
     if (!window.lookupEntries || entryIndex >= window.lookupEntries.length) {
         return {};
     }
@@ -730,8 +1164,8 @@ function constructSingleGlossaryHtml(entryIndex, onlyDictionary = null, cache = 
         let html = `<div style="text-align: left;" class="yomitan-glossary"><ol>${currentGlossary}</ol>`;
         const css = window.dictionaryStyles?.[lastDict] ?? '';
         if (css) {
-            const formatted = ankiDefinitionCss(css, lastDict, cache);
-            html += `<style>${formatted}</style>`;
+            const formatted = ankiDefinitionCss(css, lastDict, cache, currentGlossary);
+            if (formatted) html += `<style>${escapeStyleContent(formatted)}</style>`;
         }
         if (window.compactGlossariesAnki) {
             html += `<style>${COMPACT_GLOSSARIES_ANKI}</style>`;
@@ -752,7 +1186,7 @@ function constructSingleGlossaryHtml(entryIndex, onlyDictionary = null, cache = 
             prevTags = null;
         }
 
-        const content = ankiDefinitionBody(g, cache);
+        const content = ankiDefinitionBody(g, cache, exportOptions);
         const parsedTags = parseTags(g.definitionTags).filter(tag => !NUMERIC_TAG.test(tag));
         const posTags = [...new Set(parsedTags.filter(isPartOfSpeech))].sort();
         const currentTags = JSON.stringify(posTags);
@@ -764,7 +1198,7 @@ function constructSingleGlossaryHtml(entryIndex, onlyDictionary = null, cache = 
         } else {
             label = tags ? `(${tags})` : '';
         }
-        currentGlossary += `<li data-dictionary="${dictName}"><i>${label}</i> <span>${content}</span></li>`
+        currentGlossary += `<li data-dictionary="${escapeHtml(dictName)}"><i>${escapeHtml(label)}</i> <span>${content}</span></li>`
         prevTags = currentTags;
     });
 
@@ -772,7 +1206,7 @@ function constructSingleGlossaryHtml(entryIndex, onlyDictionary = null, cache = 
     return glossaries;
 }
 
-function constructGlossaryHtml(entryIndex, cache = null) {
+function constructGlossaryHtml(entryIndex, cache = null, exportOptions = null, excludeDictionary = null) {
     if (!window.lookupEntries || entryIndex >= window.lookupEntries.length) {
         return null;
     }
@@ -780,17 +1214,18 @@ function constructGlossaryHtml(entryIndex, cache = null) {
     const entry = window.lookupEntries[entryIndex];
     let glossaryItems = '';
     const styles = {};
+    const htmlByDict = {};
     let lastDict = '';
     let prevTags = null;
     let index = 0;
 
     entry.glossaries.forEach(g => {
         const dictName = g.dictionary;
-        if (window.excludedDictionaries?.includes(dictName)) {
+        if (window.excludedDictionaries?.includes(dictName) || (excludeDictionary && dictName === excludeDictionary)) {
             return;
         }
 
-        const content = ankiDefinitionBody(g, cache);
+        const content = ankiDefinitionBody(g, cache, exportOptions);
         index++;
         let label = '';
         const parsedTags = parseTags(g.definitionTags).filter(tag => !NUMERIC_TAG.test(tag));
@@ -807,7 +1242,9 @@ function constructGlossaryHtml(entryIndex, cache = null) {
             label = tags ? `(${index}, ${tags})` : `(${index})`
         }
 
-        glossaryItems += `<li data-dictionary="${dictName}"><i>${label}</i> <span>${content}</span></li>`;
+        const itemHtml = `<li data-dictionary="${escapeHtml(dictName)}"><i>${escapeHtml(label)}</i> <span>${content}</span></li>`;
+        glossaryItems += itemHtml;
+        htmlByDict[dictName] = (htmlByDict[dictName] || '') + itemHtml;
         prevTags = currentTags;
 
         const css = window.dictionaryStyles?.[dictName];
@@ -816,13 +1253,17 @@ function constructGlossaryHtml(entryIndex, cache = null) {
         }
     });
 
+    if (excludeDictionary && !glossaryItems) {
+        return '';
+    }
+
     let result = '<div style="text-align: left;" class="yomitan-glossary"><ol>';
     result += glossaryItems;
     result += '</ol>';
 
     for (const [dictName, css] of Object.entries(styles)) {
-        const formatted = ankiDefinitionCss(css, dictName, cache);
-        result += `<style>${formatted}</style>`;
+        const formatted = ankiDefinitionCss(css, dictName, cache, htmlByDict[dictName]);
+        if (formatted) result += `<style>${escapeStyleContent(formatted)}</style>`;
     }
     if (window.compactGlossariesAnki) {
         result += `<style>${COMPACT_GLOSSARIES_ANKI}</style>`;
@@ -1234,28 +1675,164 @@ function attachSenseButton(container, sense, context) {
     container.appendChild(button);
 }
 
-function constructSelectedSenseHtml(idx, selected, cache = null) {
+const SENSE_ANCESTOR_WRAPPER_TAGS = new Set(['div', 'span', 'ol', 'ul', 'li', 'section', 'article']);
+
+function senseAncestorsAndNode(root, path) {
+    const ancestors = [];
+    let node = root;
+    for (const index of path) {
+        if (index === -1) {
+            if (node && typeof node === 'object' && !Array.isArray(node) && node.type !== 'structured-content') {
+                ancestors.push(node);
+            }
+            node = node?.content;
+        } else {
+            node = Array.isArray(node) ? node[index] : undefined;
+        }
+        if (node == null) break;
+    }
+    return { ancestors, node };
+}
+
+function selectKeptSenseAncestors(ancestors, subtreeTag, options) {
+    const kept = ancestors.map(ancestor => {
+        const tagName = (ancestor.tag || 'span').toLowerCase();
+        if (!SENSE_ANCESTOR_WRAPPER_TAGS.has(tagName)) return false;
+        return Boolean(
+            ancestor.data ||
+            ancestor.style ||
+            ancestor.lang ||
+            ancestor.dir ||
+            options?.referencedGlossSc?.has(tagName)
+        );
+    });
+    let nextKeptTag = (subtreeTag || '').toLowerCase();
+    for (let i = ancestors.length - 1; i >= 0; i--) {
+        const tagName = (ancestors[i].tag || 'span').toLowerCase();
+        if ((tagName === 'ol' || tagName === 'ul') && nextKeptTag === 'li') {
+            kept[i] = true;
+        }
+        if (kept[i]) nextKeptTag = tagName;
+    }
+    let prevKeptTag = '';
+    for (let i = 0; i < ancestors.length; i++) {
+        const tagName = (ancestors[i].tag || 'span').toLowerCase();
+        if (tagName === 'li' && (prevKeptTag === 'ol' || prevKeptTag === 'ul')) {
+            kept[i] = true;
+        }
+        if (kept[i]) prevKeptTag = tagName;
+    }
+    return kept;
+}
+
+function createSenseAncestorWrapper(ancestor, options) {
+    const tagName = (ancestor.tag || 'span').toLowerCase();
+    const element = document.createElement(tagName);
+    if (!options?.compact || COMPACT_EXPORT_KEEP_GLOSS_SC_TAGS.has(tagName) || options.referencedGlossSc?.has(tagName)) {
+        element.classList.add(`gloss-sc-${tagName}`);
+    }
+    if (ancestor.lang) element.setAttribute('lang', ancestor.lang);
+    if (ancestor.dir) element.setAttribute('dir', ancestor.dir);
+    if (ancestor.data) {
+        for (const [k, v] of Object.entries(ancestor.data)) {
+            const isCJK = /^[\u3000-\u9FFF\uF900-\uFAFF]/.test(k);
+            element.setAttribute(`data-sc${isCJK ? '' : '-'}${toKebabCase(k)}`, v);
+        }
+    }
+    if (ancestor.style) {
+        setStructuredContentElementStyle(element, ancestor.style);
+    }
+    return element;
+}
+
+function constructSelectedSenseHtml(idx, selected, cache = null, exportOptions = null) {
     if (!selected) return '';
     const item = window.lookupEntries?.[idx]?.glossaries?.[selected.glossaryIndex];
     if (item?.dictionary !== selected.dictName) return '';
     const sense = item.senses?.find(s => s.sessionSenseId === selected.senseId);
     if (!sense) return '';
-    const subtree = senseNode(parseGlossaryContent(item.content), sense.nodePath);
+    const { ancestors, node: subtree } = senseAncestorsAndNode(parseGlossaryContent(item.content), sense.nodePath);
     if (subtree == null) return '';
+    const options = exportOptions?.compact
+        ? { compact: true, referencedGlossSc: dictionaryReferencedGlossScClasses(item.dictionary, cache) }
+        : { compact: false, referencedGlossSc: dictionaryReferencedGlossScClasses(item.dictionary, cache) };
+    const keptAncestors = selectKeptSenseAncestors(ancestors, subtree?.tag, options);
     const temp = document.createElement('div');
-    renderStructuredContent(temp, subtree, null, item.dictionary, true);
+    let targetParent = temp;
+    let innermostTag = '';
+    let inheritedLang = null;
+    for (let i = 0; i < ancestors.length; i++) {
+        const ancestor = ancestors[i];
+        if (ancestor.lang) inheritedLang = ancestor.lang;
+        if (!keptAncestors[i]) continue;
+        const wrapper = createSenseAncestorWrapper(ancestor, options);
+        targetParent.appendChild(wrapper);
+        targetParent = wrapper;
+        innermostTag = wrapper.tagName;
+    }
+    const needsFallbackList = (subtree?.tag || '').toLowerCase() === 'li' && innermostTag !== 'OL' && innermostTag !== 'UL';
+    if (needsFallbackList) {
+        const list = document.createElement('ol');
+        targetParent.appendChild(list);
+        targetParent = list;
+    }
+    renderStructuredContent(targetParent, subtree, inheritedLang, item.dictionary, true, null, exportOptions?.compact ? options : null);
     const tags = parseTags(item.definitionTags).filter(tag => !NUMERIC_TAG.test(tag));
     const name = escapeHtml(item.dictionary);
     const label = escapeHtml([...tags, item.dictionary].join(', '));
     const body = applyTableStyles(temp.innerHTML);
-    const content = subtree.tag === 'li' ? `<ol>${body}</ol>` : body;
-    const css = ankiScopedCss(window.dictionaryStyles?.[item.dictionary], item.dictionary, cache);
+    const content = body;
+    const itemHtml = `<li data-dictionary="${name}"><i>(${label})</i> <span>${content}</span></li>`;
+    const css = ankiDefinitionCss(window.dictionaryStyles?.[item.dictionary], item.dictionary, cache, itemHtml);
     return `<div style="text-align: left;" class="yomitan-glossary" data-hoshi-single-sense="true"><ol>` +
-        `<li data-dictionary="${name}"><i>(${label})</i> <span>${content}</span></li></ol>` +
-        (css ? `<style>${css}</style>` : '') +
+        `${itemHtml}</ol>` +
+        (css ? `<style>${escapeStyleContent(css)}</style>` : '') +
         (window.compactGlossariesAnki ? `<style>${COMPACT_GLOSSARIES_ANKI}</style>` : '') + '</div>';
 }
 
+function normalizeDictionaryName(name) {
+    return String(name ?? '').trim().replace(/\s*\[[^\]]+\]\s*$/, '');
+}
+
+function resolveFirstDictionary(entry, inputs) {
+    const glossaries = entry?.glossaries || [];
+    const excluded = new Set(window.excludedDictionaries || []);
+    const activeDicts = glossaries.map(g => g.dictionary).filter(name => !excluded.has(name));
+    if (!activeDicts.length) return { dictionary: null, contiguous: false };
+    const candidates = inputs?.dictionaryOrder?.length
+        ? inputs.dictionaryOrder
+        : (inputs?.firstDictionary ? [inputs.firstDictionary] : []);
+    let match = null;
+    for (const name of candidates) {
+        if (excluded.has(name)) continue;
+        if (activeDicts.includes(name)) {
+            match = name;
+            break;
+        }
+        const normalized = normalizeDictionaryName(name);
+        if (activeDicts.some(active => normalizeDictionaryName(active) === normalized)) {
+            // A higher-priority entry resolves via a normalized alias; keep full candidate set for Kotlin.
+            return { dictionary: null, contiguous: false };
+        }
+    }
+    if (!match) return { dictionary: null, contiguous: false };
+    // Track whether the dictionary forms one contiguous run in entry.glossaries
+    // so deduplication only runs when unfiltered singleGlossaries[match] includes every item for it.
+    let state = 0;
+    let contiguous = true;
+    for (const g of glossaries) {
+        if (g.dictionary === match) {
+            if (state === 2) {
+                contiguous = false;
+                break;
+            }
+            state = 1;
+        } else if (state === 1) {
+            state = 2;
+        }
+    }
+    return { dictionary: match, contiguous };
+}
 
 function ankiGlossaries(idx, onlyDictionary = null, senseOnly = false, inputs = null) {
     currentDictionaryMedia = new Map();
@@ -1266,16 +1843,20 @@ function ankiGlossaries(idx, onlyDictionary = null, senseOnly = false, inputs = 
             if (!currentDictionaryMedia.size) return { selectedSenseHtml };
             currentDictionaryMedia.clear();
         }
-        const cache = inputs ? { bodies: new Map(), styles: new Map(), formatted: new Map() } : null;
-        const glossary = onlyDictionary || inputs?.aggregate === false ? '' : constructGlossaryHtml(idx, cache);
         const budget = inputs?.directBudget;
+        const exportOptions = budget > 0 ? { compact: true } : null;
+        const cache = inputs ? { bodies: new Map(), styles: new Map(), parsedStyles: new Map(), formatted: new Map(), glossScClasses: new Map() } : null;
+        const glossary = onlyDictionary || inputs?.aggregate === false ? '' : constructGlossaryHtml(idx, cache, exportOptions);
         const omit = budget > 0 && glossary.length > budget;
-        // Only narrow the list on an exact hit for the first configured dictionary.
+        const entry = window.lookupEntries?.[idx];
+        const firstInfo = budget > 0 && !onlyDictionary ? resolveFirstDictionary(entry, inputs) : { dictionary: null, contiguous: false };
+        const dedupDict = firstInfo.contiguous ? firstInfo.dictionary : null;
+        // Only narrow the list on an exact, unambiguous hit for the highest-priority dictionary.
         // Otherwise Kotlin still resolves exclusions, missing entries and aliases.
-        const first = omit && inputs.firstDictionary;
-        const filter = first && window.lookupEntries[idx].glossaries.some(g => g.dictionary === first)
+        const first = omit && firstInfo.dictionary;
+        const filter = first && entry?.glossaries?.some(g => g.dictionary === first)
             ? first : onlyDictionary;
-        const singleGlossaries = inputs?.singles === false ? {} : constructSingleGlossaryHtml(idx, filter, cache);
+        const singleGlossaries = inputs?.singles === false ? {} : constructSingleGlossaryHtml(idx, filter, cache, exportOptions);
         if (omit) {
             // Empty values preserve dictionary precedence. Never promote dictionary #2
             // if the repository's first choice is itself too large to transfer.
@@ -1283,13 +1864,28 @@ function ankiGlossaries(idx, onlyDictionary = null, senseOnly = false, inputs = 
                 if (singleGlossaries[name].length > budget) singleGlossaries[name] = '';
             }
         }
+        const includeSense = Boolean(inputs || window.usesSelectedSense || selectedSenses[idx]);
+        const selectedSenseHtml = includeSense
+            ? (inputs?.sense === false ? '' : constructSelectedSenseHtml(idx, selectedSenses[idx], cache, exportOptions))
+            : undefined;
+        let glossaryWithoutFirst = '';
+        let deduplicatedDictionary = '';
+        const hasOtherDictionaries = Boolean(dedupDict && entry?.glossaries?.some(g =>
+            g.dictionary !== dedupDict && !window.excludedDictionaries?.includes(g.dictionary)
+        ));
+        if (budget > 0 && dedupDict && hasOtherDictionaries && inputs?.aggregate !== false) {
+            const candidate = constructGlossaryHtml(idx, cache, exportOptions, dedupDict);
+            if (candidate && candidate.length <= budget) {
+                glossaryWithoutFirst = candidate;
+                deduplicatedDictionary = dedupDict;
+            }
+        }
         return {
             ...(omit ? { aggregateOmitted: true, glossary: '' } : { glossary }),
+            ...(glossaryWithoutFirst ? { glossaryWithoutFirst, deduplicatedDictionary } : {}),
             glossaryFirst: Object.values(singleGlossaries)[0] || '',
             singleGlossaries: JSON.stringify(singleGlossaries),
-            ...(inputs || window.usesSelectedSense || selectedSenses[idx] ? {
-                selectedSenseHtml: inputs?.sense === false ? '' : constructSelectedSenseHtml(idx, selectedSenses[idx], cache),
-            } : {}),
+            ...(includeSense ? { selectedSenseHtml } : {}),
             dictionaryMedia: JSON.stringify([...currentDictionaryMedia.values()]),
         };
     } finally {
@@ -1340,7 +1936,7 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
     return await webkit.messageHandlers.mineEntry.postMessage({ formatId, payload });
 }
 
-function renderStructuredContent(parent, node, language = null, dictName = null, exporting = false, senses = null) {
+function renderStructuredContent(parent, node, language = null, dictName = null, exporting = false, senses = null, exportOptions = null) {
     if (typeof node === 'string') {
         node.split(/\r?\n/).forEach((line, i) => {
             if (i > 0) {
@@ -1383,14 +1979,14 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
             ul.classList.add('glossary-list');
             node.forEach(child => {
                 const li = document.createElement('li');
-                renderStructuredContent(li, child, language, dictName, exporting, senses);
+                renderStructuredContent(li, child, language, dictName, exporting, senses, exportOptions);
                 ul.appendChild(li);
             });
             parent.appendChild(ul);
             return;
         }
 
-        node.forEach(child => renderStructuredContent(parent, child, language, dictName, exporting, senses));
+        node.forEach(child => renderStructuredContent(parent, child, language, dictName, exporting, senses, exportOptions));
         return;
     }
 
@@ -1402,7 +1998,7 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
         const container = document.createElement('span');
         container.classList.add('structured-content');
         parent.appendChild(container);
-        renderStructuredContent(container, node.content, language, dictName, exporting, senses);
+        renderStructuredContent(container, node.content, language, dictName, exporting, senses, exportOptions);
         return;
     }
 
@@ -1413,23 +2009,34 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
 
     const tagName = node.tag || 'span';
     const element = document.createElement(tagName);
-    element.classList.add(`gloss-sc-${tagName}`);
+    const keepGlossScClass = !exporting || !exportOptions?.compact ||
+        COMPACT_EXPORT_KEEP_GLOSS_SC_TAGS.has(tagName.toLowerCase()) ||
+        exportOptions.referencedGlossSc?.has(tagName.toLowerCase());
+    if (keepGlossScClass) {
+        element.classList.add(`gloss-sc-${tagName}`);
+    }
     let nextLanguage = language;
 
     if (node.href) {
-        element.setAttribute('href', node.href);
-        const isExternal = /^https?:\/\//i.test(node.href);
-        element.onclick = async (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (isExternal) {
-                openExternalLink(node.href);
-            } else {
-                const i = node.href.indexOf('?');
-                const query = i < 0 ? null : new URLSearchParams(node.href.slice(i + 1)).get('query');
-                if (query) await lookupRedirect(query, result => redirect(result.count, 0, query, result.firstEntry, result.resultKey));
-            }
-        };
+        const dropInternalLookupHref = exporting && exportOptions?.compact &&
+            typeof node.href === 'string' && node.href.startsWith('?query=');
+        if (!dropInternalLookupHref) {
+            element.setAttribute('href', node.href);
+        }
+        if (!exporting) {
+            const isExternal = /^https?:\/\//i.test(node.href);
+            element.onclick = async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (isExternal) {
+                    openExternalLink(node.href);
+                } else {
+                    const i = node.href.indexOf('?');
+                    const query = i < 0 ? null : new URLSearchParams(node.href.slice(i + 1)).get('query');
+                    if (query) await lookupRedirect(query, result => redirect(result.count, 0, query, result.firstEntry, result.resultKey));
+                }
+            };
+        }
     }
 
     if (node.title) {
@@ -1456,7 +2063,7 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
     const sense = senses?.nodes.get(node);
     if (sense) attachSenseButton(element, sense, senses);
     if (node.content) {
-        renderStructuredContent(element, node.content, nextLanguage, dictName, exporting, senses);
+        renderStructuredContent(element, node.content, nextLanguage, dictName, exporting, senses, exportOptions);
     }
 
     if (node.colSpan) {

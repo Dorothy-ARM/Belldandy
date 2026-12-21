@@ -30,6 +30,7 @@ data class AnkiDefinitionInputs(
     val sense: Boolean,
     val directBudget: Int? = null,
     val firstDictionary: String? = null,
+    val dictionaryOrder: List<String> = emptyList(),
 )
 
 internal fun Collection<String>.definitionInputs(settings: AnkiSettings): AnkiDefinitionInputs {
@@ -93,6 +94,8 @@ data class EnglishAnkiMiningPayload(
     val selectedDictionary: String = "",
     val dictionaryMedia: List<DictionaryMedia> = emptyList(),
     val aggregateOmitted: Boolean = false,
+    val glossaryWithoutFirst: String = "",
+    val deduplicatedDictionary: String = "",
 ) {
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
@@ -128,6 +131,8 @@ data class EnglishAnkiMiningPayload(
                 selectedDictionary = root.string("selectedDictionary"),
                 dictionaryMedia = dictionaryMedia,
                 aggregateOmitted = root.string("aggregateOmitted") == "true",
+                glossaryWithoutFirst = root.string("glossaryWithoutFirst"),
+                deduplicatedDictionary = root.string("deduplicatedDictionary"),
             )
         }
 
@@ -391,6 +396,25 @@ internal object EnglishAnkiHandlebarRenderer {
 
     private fun EnglishAnkiMiningPayload.selectedGlossaryOrFallback(): String =
         singleGlossaryForDictionary(selectedDictionary).ifBlank { glossaryFirst }
+
+    fun exactFirstGlossaryDictionary(
+        payload: EnglishAnkiMiningPayload,
+        termDictionaries: List<AnkiTermDictionary>,
+    ): String? {
+        if (termDictionaries.isEmpty()) {
+            return payload.singleGlossaries.keys.firstOrNull()
+        }
+        for (dictionary in termDictionaries) {
+            if (dictionary.category == DictionaryCategory.Exclude) continue
+            if (dictionary.name in payload.singleGlossaries) return dictionary.name
+            val normalizedDictionary = dictionary.name.normalizedDictionaryName()
+            if (payload.singleGlossaries.keys.any { it.normalizedDictionaryName() == normalizedDictionary }) {
+                // Resolved via normalized alias; refuse to match by name for deduplication.
+                return null
+            }
+        }
+        return null
+    }
 
     private fun EnglishAnkiMiningPayload.firstGlossary(
         termDictionaries: List<AnkiTermDictionary>,
