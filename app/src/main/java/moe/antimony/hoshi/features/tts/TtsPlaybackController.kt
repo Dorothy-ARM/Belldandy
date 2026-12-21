@@ -106,7 +106,8 @@ class TtsPlaybackController internal constructor(
             repository.preferencesReloads.flatMapLatest {
                 repository.preferences.catch { preferences = TtsPreferences(); stop(); fail(it.toTtsError(TtsFailure.Storage)) }
             }.collect { next ->
-                val segmentationChanged = next.settings.splitAtClausePunctuation != preferences.settings.splitAtClausePunctuation
+                val segmentationChanged = next.settings.splitAtClausePunctuation != preferences.settings.splitAtClausePunctuation ||
+                    (next.settings.languageId == "en") != (preferences.settings.languageId == "en")
                 val prefetchChanged = next.settings.prefetchSentences != preferences.settings.prefetchSentences
                 val settingsChanged = next.settings.synthesisSettings() != preferences.settings.synthesisSettings()
                 val wordsChanged = next.words != preferences.words
@@ -127,7 +128,7 @@ class TtsPlaybackController internal constructor(
                     if (anchor != null && source != null) {
                         position = null
                         mutableState.value = state.value.copy(sentences = emptyList(), index = 0, previousChapter = null, nextChapter = null)
-                        requestPosition({ resolveAnchor(source, anchor, next.settings.splitAtClausePunctuation) },
+                        requestPosition({ resolveAnchor(source, anchor, next.settings.splitAtClausePunctuation, next.settings.languageId == "en") },
                             startPlayback = false, anchor = anchor)
                     }
                     return@collect
@@ -176,9 +177,9 @@ class TtsPlaybackController internal constructor(
             else SourceAnchor(current.sentence.chapter, current.sentence.start)
     }
 
-    private suspend fun resolveAnchor(source: EpubBook, anchor: SourceAnchor, split: Boolean): TtsBookPosition? {
-        val offset = if (anchor.chapterEnd) books.chapter(source, anchor.chapter, split).lastOrNull()?.start ?: 0 else anchor.offset
-        return books.at(source, anchor.chapter, offset, split)
+    private suspend fun resolveAnchor(source: EpubBook, anchor: SourceAnchor, split: Boolean, english: Boolean): TtsBookPosition? {
+        val offset = if (anchor.chapterEnd) books.chapter(source, anchor.chapter, split, english).lastOrNull()?.start ?: 0 else anchor.offset
+        return books.at(source, anchor.chapter, offset, split, english)
     }
 
     private fun requestPosition(
@@ -217,7 +218,8 @@ class TtsPlaybackController internal constructor(
         if (state.value.started) return
         val source = book ?: return
         val split = preferences.settings.splitAtClausePunctuation
-        requestPosition({ books.at(source, chapter, offset, split) }, startPlayback = false, anchor = SourceAnchor(chapter, offset))
+        val english = preferences.settings.languageId == "en"
+        requestPosition({ books.at(source, chapter, offset, split, english) }, startPlayback = false, anchor = SourceAnchor(chapter, offset))
     }
 
     fun attachPlayer(next: ExoPlayer) { (output as? AndroidTtsPlaybackOutput)?.attach(next) }
@@ -229,7 +231,8 @@ class TtsPlaybackController internal constructor(
     fun startAt(chapter: Int, offset: Int, singleSentence: Boolean = false) {
         val source = book ?: return
         val split = preferences.settings.splitAtClausePunctuation
-        requestPosition({ books.at(source, chapter, offset, split) }, startPlayback = true, singleSentence = singleSentence, anchor = SourceAnchor(chapter, offset))
+        val english = preferences.settings.languageId == "en"
+        requestPosition({ books.at(source, chapter, offset, split, english) }, startPlayback = true, singleSentence = singleSentence, anchor = SourceAnchor(chapter, offset))
     }
     fun toggle() { if (state.value.playing) pause() else play() }
     fun previous() = move(-1)
@@ -297,8 +300,9 @@ class TtsPlaybackController internal constructor(
         if (position == null && pendingPosition == null) {
             val source = requireNotNull(book)
             val split = preferences.settings.splitAtClausePunctuation
+            val english = preferences.settings.languageId == "en"
             pendingAnchor = SourceAnchor(0)
-            pendingPosition = { books.at(source, 0, 0, split) }
+            pendingPosition = { books.at(source, 0, 0, split, english) }
         }
         if (sentenceFinished) {
             sentenceFinished = false

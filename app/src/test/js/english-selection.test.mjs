@@ -1407,3 +1407,64 @@ test('English sentence boundary preserves coordinate honorific titles without we
     const crossNode = selection.getSentenceContext(n5, n5.textContent.indexOf('dull'));
     assert.equal(crossNode.sentence, 'When Mr. and Mrs. Smith woke up on a dull day.');
 });
+
+test('English sentence extraction handles quotes, ellipses, meridiem/country abbreviations, and initials', () => {
+    for (const [text, target, expected] of [
+        ['They arrived at 5 p.m. He left.', 'arrived', 'They arrived at 5 p.m.'],
+        ['They arrived at 5 p.m. He left.', 'left', 'He left.'],
+        ['They arrived at 5 p.m. on Friday.', 'Friday', 'They arrived at 5 p.m. on Friday.'],
+        ['The meeting starts at 5 p.m. Monday.', 'Monday', 'The meeting starts at 5 p.m. Monday.'],
+        ['The office closes at 5 p.m. Eastern time.', 'Eastern', 'The office closes at 5 p.m. Eastern time.'],
+        ['He lives in the U.S. She left.', 'lives', 'He lives in the U.S.'],
+        ['He lives in the U.S. She left.', 'left', 'She left.'],
+        ['He lives in the U.S. Alice lives in Canada.', 'Alice', 'Alice lives in Canada.'],
+        ['She returned to the U.S. Birds were singing.', 'Birds', 'Birds were singing.'],
+        ['The U.S. Army marched north.', 'marched', 'The U.S. Army marched north.'],
+        ['Try e.g. Alice or Bob.', 'Alice', 'Try e.g. Alice or Bob.'],
+        ['I chose plan A. He agreed.', 'chose', 'I chose plan A.'],
+        ['I chose plan A. He agreed.', 'agreed', 'He agreed.'],
+        ['I met J. Smith yesterday.', 'yesterday', 'I met J. Smith yesterday.'],
+        ['She thanked A. Brown.', 'Brown', 'She thanked A. Brown.'],
+        ['The author was J. Tolkien.', 'Tolkien', 'The author was J. Tolkien.'],
+        ['J. K. Rowling wrote this book.', 'wrote', 'J. K. Rowling wrote this book.'],
+        ['Harry S. Truman signed the bill.', 'signed', 'Harry S. Truman signed the bill.'],
+        ['“Go.” He left.', 'Go', '“Go.”'],
+        ['“Go.” He left.', 'left', 'He left.'],
+        ['"Go." He left.', 'Go', '"Go."'],
+        ['"Go." He left.', 'left', 'He left.'],
+        ['"Go.""Stop!"', 'Go', '"Go."'],
+        ['"Go.""Stop!"', 'Stop', '"Stop!"'],
+        ['‘Go.’ He left.', 'Go', '‘Go.’'],
+        ['‘Go.’ He left.', 'left', 'He left.'],
+        ['“Go!” “Stop!”', 'Go', '“Go!”'],
+        ['“Go!” “Stop!”', 'Stop', '“Stop!”'],
+        ['He said, “Go.”', 'Go', 'He said, “Go.”'],
+        ['Wait... He left.', 'Wait', 'Wait...'],
+        ['Wait... He left.', 'left', 'He left.'],
+        ['“Wait...” He left.', 'Wait', '“Wait...”'],
+        ['“Wait...” He left.', 'left', 'He left.'],
+        ['Wait... what happened?', 'Wait', 'Wait... what happened?'],
+        ['Wait... what happened?', 'happened', 'Wait... what happened?'],
+    ]) {
+        const { selection, textNode } = loadSelection(text);
+        selection.configure({ language: 'en' });
+        const result = selection.getSentenceContext(textNode, text.indexOf(target));
+        assert.equal(result.sentence, expected, `${text} [${target}]`);
+        assert.equal(result.sentence.slice(result.sentenceOffset, result.sentenceOffset + target.length), target, `offset for ${text} [${target}]`);
+    }
+
+    // Cross inline element closing quote: <i>“Go.</i>” He left.
+    const { document, selection, textNode } = loadSelection('“Go.');
+    const paragraph = textNode.parentElement;
+    const inlineEl = { nodeType: 1, tagName: 'I', parentElement: paragraph, closest: (selector) => paragraph.closest(selector) };
+    const n1 = { nodeType: 3, textContent: '“Go.', parentElement: inlineEl };
+    const n2 = { nodeType: 3, textContent: '” He left.', parentElement: paragraph };
+    document.createTreeWalker = () => treeWalker([n1, n2]);
+    selection.configure({ language: 'en' });
+    const quoted = selection.getSentenceContext(n1, 1);
+    assert.equal(quoted.sentence, '“Go.”');
+    assert.equal(quoted.sentenceOffset, 1);
+    const afterQuoted = selection.getSentenceContext(n2, n2.textContent.indexOf('left'));
+    assert.equal(afterQuoted.sentence, 'He left.');
+    assert.equal(afterQuoted.sentenceOffset, 3);
+});

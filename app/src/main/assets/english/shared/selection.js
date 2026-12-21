@@ -563,12 +563,22 @@ window.hoshiSelection = {
         return true;
     },
 
+    isTrailingSentenceCharAt(text, offset, node, container) {
+        const char = text[offset];
+        if (this.languagePolicy?.isTrailingSentenceCharAt) {
+            return this.languagePolicy.isTrailingSentenceCharAt(text, offset, this, char, { node, container });
+        }
+        return this.trailingSentenceChars.includes(char);
+    },
+
     getSentenceContext(startNode, startOffset) {
         const container = this.findParagraph(startNode) || document.body;
         const walker = this.createWalker(container);
+        const policyTrailing = typeof this.languagePolicy?.isTrailingSentenceCharAt === 'function';
 
         walker.currentNode = startNode;
         const partsBefore = [];
+        const beforeNodes = [];
         let node = startNode;
         let limit = startOffset;
 
@@ -577,7 +587,27 @@ window.hoshiSelection = {
             let foundStart = false;
             for (let i = limit - 1; i >= 0; i--) {
                 if (this.isSentenceDelimiterAt(text, i, node, container)) {
-                    partsBefore.push(text.slice(i + 1, limit));
+                    let sliceStart = i + 1;
+                    const delim = text[i];
+                    if (policyTrailing && delim !== '\n' && delim !== '\r') {
+                        while (sliceStart < limit && this.isTrailingSentenceCharAt(text, sliceStart, node, container)) {
+                            sliceStart += 1;
+                        }
+                        if (sliceStart === limit && limit === text.length) {
+                            for (let k = partsBefore.length - 1; k >= 0; k--) {
+                                const segText = partsBefore[k];
+                                const segNode = beforeNodes[k];
+                                let skip = 0;
+                                while (skip < segText.length && this.isTrailingSentenceCharAt(segText, skip, segNode, container)) {
+                                    skip += 1;
+                                }
+                                if (skip > 0) partsBefore[k] = segText.slice(skip);
+                                if (skip < segText.length) break;
+                            }
+                        }
+                    }
+                    partsBefore.push(text.slice(sliceStart, limit));
+                    beforeNodes.push(node);
                     foundStart = true;
                     break;
                 }
@@ -588,6 +618,7 @@ window.hoshiSelection = {
             }
 
             partsBefore.push(text.slice(0, limit));
+            beforeNodes.push(node);
             const previous = walker.previousNode();
             if (this.languagePolicy?.respectSentenceBlocks && this.hasNonInlineBreakBetween(previous, node, container)) break;
             node = previous;
@@ -605,13 +636,32 @@ window.hoshiSelection = {
 
             for (let i = start; i < text.length; i++) {
                 if (this.isSentenceDelimiterAt(text, i, node, container)) {
+                    const delim = text[i];
                     let end = i + 1;
 
-                    while (end < text.length) {
-                        if (!this.trailingSentenceChars.includes(text[end])) break;
-                        end += 1;
+                    if (delim !== '\n' && delim !== '\r') {
+                        while (end < text.length) {
+                            if (!this.isTrailingSentenceCharAt(text, end, node, container)) break;
+                            end += 1;
+                        }
                     }
                     partsAfter.push(text.slice(start, end));
+                    if (policyTrailing && delim !== '\n' && delim !== '\r' && end === text.length) {
+                        let tailPrev = node;
+                        let tailNext = walker.nextNode();
+                        while (tailNext) {
+                            if (this.languagePolicy?.respectSentenceBlocks && this.hasNonInlineBreakBetween(tailPrev, tailNext, container)) break;
+                            const tailText = tailNext.textContent;
+                            let tailEnd = 0;
+                            while (tailEnd < tailText.length && this.isTrailingSentenceCharAt(tailText, tailEnd, tailNext, container)) {
+                                tailEnd += 1;
+                            }
+                            if (tailEnd > 0) partsAfter.push(tailText.slice(0, tailEnd));
+                            if (tailEnd < tailText.length) break;
+                            tailPrev = tailNext;
+                            tailNext = walker.nextNode();
+                        }
+                    }
                     foundEnd = true;
                     break;
                 }

@@ -13,6 +13,14 @@
     const EnglishWordCharPattern = /[A-Za-z0-9\u00AA\u00B5\u00BA\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02AF\u1E00-\u1EFF]/;
     const HonorificTitlePattern = /\b(?:Mr|Mrs|Ms|Mx|Dr|Prof|Rev|Capt|Lt|Gen|Col|Sgt|Hon|St)$/;
     const HonorificFollowPattern = /^(?:\s+(?:(?:and|or|&)\s+)?[A-Z]|,\s+(?:(?:and|or|&)\s+)?[A-Z])/;
+    const NeverSentenceEndAbbrevPattern = /\b(?:e\.g|i\.e)$/i;
+    const TimeMeridiemAbbrevPattern = /\b(?:a\.m|p\.m)$/i;
+    const TimeContinuationWordPattern = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun|January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|Eastern|Central|Mountain|Pacific|Atlantic|Alaska|Hawaii|Greenwich|British|London|Tokyo|Beijing|Local|Standard|Daylight|EST|EDT|CST|CDT|MST|MDT|PST|PDT|GMT|UTC|BST|CET|CEST|JST|ET|CT|MT|PT)\b/;
+    const DottedAbbrevContinuationPattern = /^(?:Army|Navy|Marines?|Air|Coast|Space|Forces?|Military|President|Vice|Senate|Senator|Congress|House|Supreme|Court|Department|Dept|Government|Federal|State|Treasury|Postal|Embassy|Consulate|Customs|Border|Marshals?|Attorney|Ambassador|Secretary|Cabinet|Parliament|Security|General|Council|Dollar|Dollars|Bank|Mint|Census|Bureau|Agency|Office|Commission|Committee|National|History|Constitution|Law|Code|Open|Cup|Team|Chamber|Trade|Market|Citizenship|District|Circuit|Steel|Airways|News|Route|Highway|Interstate)\b/;
+    const LabelNounBeforeInitialPattern = /\b(?:plan|option|grade|part|type|section|class|group|phase|step|tier|level|item|choice|case|exhibit|appendix|annex|figure|table|vitamin|category|schedule|model|version|form|route|gate|track|platform|terminal|building|block|wing|zone|sector|room|ward|suite|deck|floor|team|squad|unit|plot|lot)\s+[A-Z]$/i;
+    const SentenceStarterWordPattern = /^(?:The|This|That|These|Those|There|Here|He|She|It|They|We|You|I|But|And|Or|So|Yet|Then|Now|Still|Soon|Later|Finally|However|Meanwhile|Suddenly|After|Before|When|While|If|Although|Though|Because|Since|Once|Until|Unless|Every|All|Some|Most|Many|Few|No|Not|None|Neither|Both|Each|One|Two|Three|Yes|Well|Perhaps|Maybe|My|His|Her|Our|Their|Your|Its|In|On|At|For|From|With|Without|By|As|To|Of)\b/;
+    const TrailingSentencePunctuation = '。、！？」』）)】〉》〕｝}］].!?…‥”’»›)]}';
+    const LeadingSentenceQuoteOpeners = /^[“"‘'\(\[]*/;
 
     function isEnglishLetter(char) {
         return !!char && EnglishLetterPattern.test(char);
@@ -153,15 +161,46 @@
                 const prev = prevContext(text, offset, selection, context);
                 const next = nextContext(text, offset, selection, context);
                 if (/\d/.test(prev?.char || '') && /\d/.test(next?.char || '')) return false;
-                const before = readBeforeText(text, offset, selection, context, 16);
-                const after = readAfterText(text, offset, selection, context, 24);
+                // Keep consecutive ellipsis dots atomic; decide sentence end on the final dot.
+                if (next?.char === '.') return false;
+                const before = readBeforeText(text, offset, selection, context, 24);
+                const after = readAfterText(text, offset, selection, context, 32);
+                if (prev?.char === '.') {
+                    const afterTrailing = after.replace(/^[”’"'»›)\]}]+/, '');
+                    if (/^\s+[a-z]/.test(afterTrailing)) return false;
+                    return true;
+                }
                 if (HonorificTitlePattern.test(before) && HonorificFollowPattern.test(after)) return false;
-                if (/\b[A-Z]$/.test(before) && /^\s+[A-Z]/.test(after)) return false;
-            }
-            if (char === '.' && isAbbreviationPeriod(text, offset, char, selection, context)) {
-                return false;
+                if (isAbbreviationPeriod(text, offset, char, selection, context)) {
+                    if (isEnglishLetter(next?.char)) return false;
+                    if (NeverSentenceEndAbbrevPattern.test(before)) return false;
+                    const afterQuoteOrSpace = after.replace(/^[”’"'»›)\]}]+/, '');
+                    const followingStart = afterQuoteOrSpace.replace(/^\s+/, '');
+                    if (!followingStart) return true;
+                    if (!/^\s+/.test(afterQuoteOrSpace)) return false;
+                    const starterCandidate = followingStart.replace(LeadingSentenceQuoteOpeners, '');
+                    if (!/^[A-Z]/.test(starterCandidate)) return false;
+                    if (TimeMeridiemAbbrevPattern.test(before)) {
+                        return !TimeContinuationWordPattern.test(starterCandidate);
+                    }
+                    return !DottedAbbrevContinuationPattern.test(starterCandidate);
+                }
+                if (/\b[A-Z]$/.test(before) && /^\s+[A-Z]/.test(after)) {
+                    if (/^\s+[A-Z]\./.test(after)) return false;
+                    const followingWord = after.trimStart();
+                    if (!LabelNounBeforeInitialPattern.test(before) && !SentenceStarterWordPattern.test(followingWord)) return false;
+                }
             }
             return true;
+        },
+
+        isTrailingSentenceCharAt(text, offset, selection, char, context) {
+            if (TrailingSentencePunctuation.includes(char)) return true;
+            if (char === '"' || char === '\'') {
+                const next = nextContext(text, offset, selection, context);
+                return !isEnglishWordChar(next?.char);
+            }
+            return false;
         },
 
         trimTruncatedSelection(text, nextChar) {

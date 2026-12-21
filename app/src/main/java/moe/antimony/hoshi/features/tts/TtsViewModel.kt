@@ -298,11 +298,13 @@ class TtsViewModel @Inject constructor(
         previewPlayer?.release(); previewPlayer = null
         previewFile?.delete(); previewFile = null
     }
-    suspend fun sourceSentence(book: moe.antimony.hoshi.epub.EpubBook, chapter: Int, selection: moe.antimony.hoshi.features.reader.ReaderSelectionData): TtsSentence =
-        books.selection(book, chapter, selection.sentence, selection.normalizedOffset, selection.sentenceOffset, repository.preferences.first().settings.splitAtClausePunctuation)
+    suspend fun sourceSentence(book: moe.antimony.hoshi.epub.EpubBook, chapter: Int, selection: moe.antimony.hoshi.features.reader.ReaderSelectionData): TtsSentence {
+        val settings = repository.preferences.first().settings
+        return books.selection(book, chapter, selection.sentence, selection.normalizedOffset, selection.sentenceOffset, settings.splitAtClausePunctuation, english = settings.languageId == "en")
+    }
 
-    suspend fun chapterSentences(book: moe.antimony.hoshi.epub.EpubBook, chapter: Int, splitAtClausePunctuation: Boolean = false): List<TtsSentence> =
-        books.chapter(book, chapter, splitAtClausePunctuation)
+    suspend fun chapterSentences(book: moe.antimony.hoshi.epub.EpubBook, chapter: Int, splitAtClausePunctuation: Boolean = false, english: Boolean = false): List<TtsSentence> =
+        books.chapter(book, chapter, splitAtClausePunctuation, english)
 
     suspend fun sentenceAudio(bookId: String?, sentence: suspend () -> TtsSentence): java.io.File? =
         exportWhileEnabled(bookId, sentence = sentence)

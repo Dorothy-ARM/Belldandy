@@ -149,7 +149,9 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
 ### Fixed
 
-- English sentence extraction no longer splits sentences after coordinate honorific titles such as `Mr. and Mrs.` or `Dr. & Mrs.`.
+- English sentence extraction no longer splits sentences after coordinate honorific titles such as `Mr. and Mrs.` or `Dr. & Mrs.`, and handles closing quotes, ellipses, meridiem/country abbreviations (`p.m.`, `U.S.`), and single-letter labels (`plan A.`) accurately.
+- English TTS splits declarative sentences at periods, collapses soft EPUB source line wraps inside paragraphs, and re-segments chapters when switching between English and non-English profiles without changing Japanese TTS behavior.
+- English audiobook matching no longer skips normal chapters whose paths merely contain `toc` or `caution` substrings (such as `stock.xhtml` or `Stockholm/chapter01.xhtml`), and the Audiobook panel defaults to Subtitles on English profiles instead of running Japanese Nakuru transcription over English books.
 - Japanese lookups scan across line break tags again and clear the selected dictionary when returning through popup history.
 - Japanese profiles use the original subtitle matching and sentence audio rules even when a chapter contains English dialogue.
 - You can retry a failed EPUB import without the app reporting success while the book file is still missing.

@@ -1453,4 +1453,7 @@
     <string name="anki_handle_sense_hint">Tap a numbered button in an English definition to select one sense. Leave it unselected for an empty field.</string>
     <string name="anki_handle_selection_sense">Selected text or sense</string>
     <string name="anki_handle_selection_sense_hint">Use text selected in the popup, then the numbered sense. Leave blank if neither is selected.</string>
+    <string name="sasayaki_english_transcription_unavailable_title">On-device transcription currently supports Japanese only</string>
+    <string name="sasayaki_english_transcription_unavailable_message">To avoid overwriting existing English subtitle matches with Japanese recognition, use Subtitles to import an SRT file for English audiobooks.</string>
+    <string name="sasayaki_english_transcription_use_subtitles">Use Subtitles</string>
 </resources>

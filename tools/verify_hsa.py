@@ -18,6 +18,7 @@ ADAPTERS = {JAVA + path + ".kt" for path in (
     "reader/ReaderBehaviorView", "reader/ReaderChapterWebView", "reader/ReaderLookupPopupBridge",
     "reader/ReaderPageCounter", "reader/ReaderWebView", "sasayaki/SasayakiPlaybackController",
     "sasayaki/SasayakiPlayer", "sasayaki/SasayakiSheet", "sasayaki/SasayakiSheetState",
+    "tts/TtsBookRepository", "tts/TtsPlaybackController", "tts/TtsViewModel",
     "update/AboutView", "update/UpdateDownloadManager", "update/UpdateScheduler",
 )}
 # Shared storage must keep the same DataStore instance and archive the language

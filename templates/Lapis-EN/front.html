@@ -58,7 +58,15 @@
     <!-------- Click card ----------->
     {{#IsClickCard}}
     <template id="click-sentence">
-        {{#ShortSentence}}<div lang="en" class="front-sentence">{{ShortSentence}}</div>{{/ShortSentence}}
+        {{#ShortSentence}}
+        <div lang="en" class="front-sentence">{{ShortSentence}}</div>
+        {{#Sentence}}
+        <details class="full-sentence-toggle tappable">
+            <summary class="tappable">Full sentence</summary>
+            <div lang="en" class="full-sentence-body">{{Sentence}}</div>
+        </details>
+        {{/Sentence}}
+        {{/ShortSentence}}
         {{^ShortSentence}}<div lang="en" class="front-sentence">{{Sentence}}</div>{{/ShortSentence}}
     </template>
     <div id="click" class="tappable">
@@ -102,7 +110,10 @@
       }
     }
     // Implement the clicking mechanism
-    clickElement.addEventListener("click", (e) => toggleContent());
+    clickElement.addEventListener("click", (e) => {
+      if (e.target.closest(".full-sentence-toggle")) return;
+      toggleContent();
+    });
     document.addEventListener("keydown", (e) => {
       if (e.key === "c" || e.key === "C") toggleContent();
     });

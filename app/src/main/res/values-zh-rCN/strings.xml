@@ -1380,4 +1380,7 @@
     <string name="anki_handle_sense_hint">点按英语释义旁的编号选择一个义项。未选择时留空。</string>
     <string name="anki_handle_selection_sense">划选文本或已选义项</string>
     <string name="anki_handle_selection_sense_hint">优先使用弹窗中划选的文本，其次使用点选的义项。两者都未选时留空。</string>
+    <string name="sasayaki_english_transcription_unavailable_title">端侧语音转录目前仅支持日语</string>
+    <string name="sasayaki_english_transcription_unavailable_message">为避免用日语模型误覆盖已有的英语字幕匹配，英语有声书请使用“字幕”导入 SRT 文件。</string>
+    <string name="sasayaki_english_transcription_use_subtitles">使用字幕导入</string>
 </resources>

@@ -319,7 +319,8 @@ fun ReaderWebView(
     val cueChapterIndex = if (continuousBook) playbackChapter ?: readerPosition.loadPosition.index else readerPosition.loadPosition.index
     val currentCueChapterIndex by rememberUpdatedState(cueChapterIndex)
     val splitTtsClauses = ttsPreferences?.settings?.splitAtClausePunctuation == true
-    val ttsCueVersion = remember(book, cueChapterIndex, hasStartedTtsSession, splitTtsClauses) { Any() }
+    val englishTts = ttsPreferences?.settings?.languageId == "en"
+    val ttsCueVersion = remember(book, cueChapterIndex, hasStartedTtsSession, splitTtsClauses, englishTts) { Any() }
     val currentTtsCueVersion by rememberUpdatedState(ttsCueVersion)
     var ttsChapterCuesJson by remember(ttsCueVersion) {
         mutableStateOf<String?>(null)
@@ -331,7 +332,7 @@ fun ReaderWebView(
     LaunchedEffect(ttsCueVersion, prepareTtsChapterCues) {
         if (!prepareTtsChapterCues || ttsChapterCuesJson != null) return@LaunchedEffect
         val prepared = try {
-            val sentences = ttsViewModel.chapterSentences(book, cueChapterIndex, splitTtsClauses)
+            val sentences = ttsViewModel.chapterSentences(book, cueChapterIndex, splitTtsClauses, englishTts)
             withContext(Dispatchers.Default) { ReaderSasayakiCues.ttsChapterCuesJson(sentences) }
         } catch (error: CancellationException) {
             throw error

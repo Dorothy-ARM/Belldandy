@@ -534,41 +534,56 @@ private fun SasayakiResourcesTab(
                 SasayakiSubtitleExportControl(bookTitle, subtitleMatchData, subtitleExportViewModel)
             }
         }
-        SasayakiMatchModeControl(
-            selected = transcriptionState.mode,
-            enabled = !isImporting && !subtitleMatching && !transcriptionState.controlsLocked,
-            onSelected = onMatchModeChange,
-            modifier = Modifier.padding(horizontal = SettingsPageMargin, vertical = 8.dp),
-        )
-        when (transcriptionState.mode) {
-            SasayakiMatchMode.Subtitles -> if (matchDependencies?.english == true) {
-                EnglishSasayakiSubtitleMatchSection(
+        if (matchDependencies?.english == true) {
+            var englishMode by remember(matchDependencies.bookEntry.metadata.id) {
+                mutableStateOf(SasayakiMatchMode.Subtitles)
+            }
+            SasayakiMatchModeControl(
+                selected = englishMode,
+                enabled = !isImporting && !subtitleMatching,
+                onSelected = { englishMode = it },
+                modifier = Modifier.padding(horizontal = SettingsPageMargin, vertical = 8.dp),
+            )
+            when (englishMode) {
+                SasayakiMatchMode.Subtitles -> EnglishSasayakiSubtitleMatchSection(
                     dependencies = matchDependencies,
                     onMatchUpdated = onSubtitleMatchUpdated,
                     enabled = !isImporting && !transcriptionState.controlsLocked,
                     onMatchingChange = onSubtitleMatchingChange,
                 )
-            } else {
-                SasayakiSubtitleMatchSection(
-                    dependencies = matchDependencies,
-                    onMatchUpdated = onSubtitleMatchUpdated,
-                    enabled = !isImporting && !transcriptionState.controlsLocked,
-                    onMatchingChange = onSubtitleMatchingChange,
+                SasayakiMatchMode.Transcription -> EnglishSasayakiTranscriptionSection(
+                    onOpenSubtitles = { englishMode = SasayakiMatchMode.Subtitles },
+                    enabled = !isImporting && !subtitleMatching,
                 )
             }
-            SasayakiMatchMode.Transcription -> SasayakiTranscriptionSection(
-                showDialogs = active,
-                state = transcriptionState,
-                preset = settings.transcriptionPreset,
-                onPresetChange = { onSettingsChange { current -> current.copy(transcriptionPreset = it) } },
-                enabled = !isImporting && !subtitleMatching,
-                onStart = onStartTranscription,
-                onPause = onPauseTranscription,
-                onConfirmDownload = onConfirmDownload,
-                onRequestClear = onRequestClearTranscription,
-                onDismissClear = onDismissClearTranscription,
-                onConfirmClear = onConfirmClearTranscription,
+        } else {
+            SasayakiMatchModeControl(
+                selected = transcriptionState.mode,
+                enabled = !isImporting && !subtitleMatching && !transcriptionState.controlsLocked,
+                onSelected = onMatchModeChange,
+                modifier = Modifier.padding(horizontal = SettingsPageMargin, vertical = 8.dp),
             )
+            when (transcriptionState.mode) {
+                SasayakiMatchMode.Subtitles -> SasayakiSubtitleMatchSection(
+                    dependencies = matchDependencies,
+                    onMatchUpdated = onSubtitleMatchUpdated,
+                    enabled = !isImporting && !transcriptionState.controlsLocked,
+                    onMatchingChange = onSubtitleMatchingChange,
+                )
+                SasayakiMatchMode.Transcription -> SasayakiTranscriptionSection(
+                    showDialogs = active,
+                    state = transcriptionState,
+                    preset = settings.transcriptionPreset,
+                    onPresetChange = { onSettingsChange { current -> current.copy(transcriptionPreset = it) } },
+                    enabled = !isImporting && !subtitleMatching,
+                    onStart = onStartTranscription,
+                    onPause = onPauseTranscription,
+                    onConfirmDownload = onConfirmDownload,
+                    onRequestClear = onRequestClearTranscription,
+                    onDismissClear = onDismissClearTranscription,
+                    onConfirmClear = onConfirmClearTranscription,
+                )
+            }
         }
     }
 }
