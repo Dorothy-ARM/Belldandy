@@ -27,10 +27,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -83,26 +85,35 @@ internal fun StatisticsBookView(
         backEnabled = !state.isSaving,
         modifier = modifier,
     ) { padding, book ->
+        val locale = LocalConfiguration.current.locales[0]
+        val timeFormat = remember(locale, state.zone) {
+            DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale).withZone(state.zone)
+        }
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = SettingsPagePadding,
         ) {
-            val sessions = book?.sessions.orEmpty().entries.filter { it.value.value != null }.sortedBy { it.value.value!!.startedAt }
-            if (book == null) {
-                item { Text(stringResource(R.string.statistics_book_unavailable)) }
-            } else {
-                if (sessions.isEmpty()) item { Text(stringResource(R.string.statistics_no_reading_records)) }
-                if (sessions.isNotEmpty()) {
+            when {
+                book == null -> item { Text(stringResource(R.string.statistics_book_unavailable)) }
+                state.sessionDays.isEmpty() -> item { Text(stringResource(R.string.statistics_no_reading_records)) }
+                else -> {
                     val usesWords = isWordMetricLanguage(book.languageId)
-                    item { SectionTitle(stringResource(R.string.statistics_sessions_heading)) }
-                    settingsItems(sessions, key = { it.key }) { statistic, shapes ->
-                        StatisticsSessionRow(
-                            statistic = statistic.value.value!!,
-                            shapes = shapes,
-                            enabled = !state.isSaving,
-                            usesWords = usesWords,
-                        ) {
-                            viewModel.edit(statistic.key)
+                    state.sessionDays.entries.forEachIndexed { index, (date, entries) ->
+                        item(key = date.toEpochDay(), contentType = "day") {
+                            SectionTitle(
+                                formatStatisticsDate(date),
+                                Modifier.padding(top = if (index == 0) 0.dp else SettingsGroupSpacing),
+                            )
+                        }
+                        settingsItems(entries, key = { it.id }) { entry, shapes ->
+                            StatisticsSessionRow(
+                                statistic = entry.session,
+                                time = timeFormat.format(Instant.ofEpochMilli(entry.session.startedAt)),
+                                shapes = shapes,
+                                enabled = !state.isSaving,
+                                usesWords = usesWords,
+                                onClick = { viewModel.edit(entry.id) },
+                            )
                         }
                     }
                     item {
@@ -225,6 +236,7 @@ private fun StatisticsSessionEditorDialog(
 @Composable
 private fun StatisticsSessionRow(
     statistic: ReadingSession,
+    time: String,
     shapes: ListItemShapes,
     enabled: Boolean,
     usesWords: Boolean = false,
@@ -234,7 +246,7 @@ private fun StatisticsSessionRow(
         shapes = shapes,
         enabled = enabled,
         onClick = onClick,
-        headlineContent = { Text(statisticsEditorDate(statistic.startedAt)) },
+        headlineContent = { Text(time) },
         supportingContent = {
             Text(
                 if (usesWords) {

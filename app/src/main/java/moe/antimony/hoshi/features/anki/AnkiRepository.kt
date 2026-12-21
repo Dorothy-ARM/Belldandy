@@ -497,10 +497,11 @@ internal class AnkiRepository(
                     termDictionaries = termDictionaries,
                 )
             }
+            val readMedia = context.loadDictionaryMedia ?: loadDictionaryMedia
             val dictionaryMediaNames = payload.dictionaryMedia
                 .filter { media -> media.filename.isNotEmpty() && renderedFields.values.any { media.filename in it } }
                 .associate { media ->
-                    media.filename to addDictionaryMedia(media, activeBackend, settings.backendKind).orEmpty()
+                    media.filename to addDictionaryMedia(media, activeBackend, settings.backendKind, readMedia).orEmpty()
                 }.filterValues { it.isNotBlank() }
             val fields = renderedFields.mapValues { (_, rendered) ->
                 dictionaryMediaNames.entries.fold(rendered) { value, (filename, name) -> value.replace(filename, name) }
@@ -661,12 +662,13 @@ internal class AnkiRepository(
                     verifiedGlossaryWithoutFirst,
                 )
             } else allFields
+            val readMedia = context.loadDictionaryMedia ?: loadDictionaryMedia
             val dictionaryMediaNames = mutableMapOf<String, String>()
             suspend fun ensureMediaUploaded(values: Collection<String>) {
                 for (media in payload.dictionaryMedia) {
                     if (media.filename.isEmpty() || media.filename in dictionaryMediaNames) continue
                     if (values.any { media.filename in it }) {
-                        val stored = addDictionaryMedia(media, activeBackend, settings.backendKind).orEmpty()
+                        val stored = addDictionaryMedia(media, activeBackend, settings.backendKind, readMedia).orEmpty()
                         if (stored.isNotBlank()) dictionaryMediaNames[media.filename] = stored
                     }
                 }
@@ -878,9 +880,14 @@ internal class AnkiRepository(
             }
         }
 
-    private suspend fun addDictionaryMedia(media: DictionaryMedia, activeBackend: AnkiNoteMedia, backendKind: AnkiBackendKind): String? =
+    private suspend fun addDictionaryMedia(
+        media: DictionaryMedia,
+        activeBackend: AnkiNoteMedia,
+        backendKind: AnkiBackendKind,
+        readMedia: (DictionaryMedia) -> ByteArray?,
+    ): String? =
         optionalMedia {
-            val data = loadDictionaryMedia(media) ?: return@optionalMedia null
+            val data = readMedia(media) ?: return@optionalMedia null
             coroutineContext.ensureActive()
             val name = "hoshi_dict_${sha1Hex(data)}.${media.path.substringAfterLast('.', "bin")}"
             val mimeType = mimeTypeForPath(media.path)

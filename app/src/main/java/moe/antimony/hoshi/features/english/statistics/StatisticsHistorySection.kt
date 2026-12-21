@@ -2,22 +2,38 @@ package moe.antimony.hoshi.features.english.statistics
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.ui.theme.hoshiContainerBorder
+import moe.antimony.hoshi.ui.theme.hoshiSurfaces
 
 @Composable
 internal fun StatisticsHistoryGrid(
@@ -28,9 +44,10 @@ internal fun StatisticsHistoryGrid(
     usesWords: Boolean = false,
 ) {
     val shortDatePattern = stringResource(R.string.statistics_history_short_date_pattern)
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HistoryMetricRow(
             HistoryMetricValue(
+                icon = Icons.Rounded.LocalFireDepartment,
                 title = stringResource(R.string.statistics_current_streak),
                 value = formatStatisticsDays(history.currentStreak.count),
                 detail = history.currentStreak.range?.let {
@@ -41,6 +58,7 @@ internal fun StatisticsHistoryGrid(
                 },
             ),
             HistoryMetricValue(
+                icon = Icons.Rounded.EmojiEvents,
                 title = stringResource(R.string.statistics_longest_streak),
                 value = formatStatisticsDays(history.longestStreak.count),
                 detail = history.longestStreak.range?.let { range ->
@@ -59,6 +77,7 @@ internal fun StatisticsHistoryGrid(
         )
         HistoryMetricRow(
             HistoryMetricValue(
+                icon = Icons.Rounded.EventAvailable,
                 title = stringResource(R.string.statistics_target_days),
                 value = formatStatisticsDays(history.metDays),
                 detail = androidx.compose.ui.res.pluralStringResource(
@@ -66,6 +85,7 @@ internal fun StatisticsHistoryGrid(
                 ),
             ),
             HistoryMetricValue(
+                icon = Icons.Rounded.Star,
                 title = stringResource(R.string.statistics_best_day),
                 value = when (settings.effectiveDailyTargetType(usesWords)) {
                     DailyTargetType.Characters -> formatStatisticsGroupedCount(
@@ -79,44 +99,31 @@ internal fun StatisticsHistoryGrid(
     }
 }
 
-private data class HistoryMetricValue(val title: String, val value: String, val detail: String?)
+private data class HistoryMetricValue(val icon: ImageVector, val title: String, val value: String, val detail: String?)
 
 @Composable
 private fun HistoryMetricRow(first: HistoryMetricValue, second: HistoryMetricValue) {
-    val metrics = listOf(first, second)
-    Column {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            metrics.forEach { metric ->
-                Text(
-                    text = metric.title,
-                    modifier = Modifier.weight(1f).alignByBaseline(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            metrics.forEach { metric ->
-                Text(
-                    text = metric.value,
-                    modifier = Modifier.weight(1f).alignByBaseline(),
-                    style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
-        if (metrics.any { it.detail != null }) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                metrics.forEach { metric ->
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (metric in listOf(first, second)) {
+            Surface(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                shape = MaterialTheme.shapes.large,
+                color = hoshiSurfaces.group,
+                border = hoshiContainerBorder(),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(metric.icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text(metric.title, style = MaterialTheme.typography.labelLarge, color = hoshiSurfaces.muted)
+                    }
                     Text(
-                        text = metric.detail.orEmpty(),
-                        modifier = Modifier.weight(1f).alignByBaseline(),
-                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
+                        metric.value,
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 22.sp),
+                        maxLines = 1,
                     )
+                    metric.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = hoshiSurfaces.muted) }
                 }
             }
         }

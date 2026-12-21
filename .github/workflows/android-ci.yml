@@ -125,12 +125,12 @@ jobs:
           python3 -m unittest discover -s tools/tests -p 'test_*.py'
           python3 tools/build-transcription-audio.py --check
           ./gradlew --no-daemon --stacktrace \
-            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             test lint assembleDebug
 
       - name: Build device tests for profile isolation
         if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Hoshi-Reader-Android'
-        run: ./gradlew --no-daemon "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" :app:assembleDebugAndroidTest
+        run: ./gradlew --no-daemon "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" :app:assembleDebugAndroidTest
       - name: Stage instrumentation APKs
         if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Hoshi-Reader-Android'
         uses: actions/upload-artifact@v4

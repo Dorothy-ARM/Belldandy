@@ -218,7 +218,7 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --no-daemon --stacktrace \
-            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             :app:testDebugUnitTest \
             :app:lintDebug
           if [[ "${INPUT_BUILD_TYPE}" == "release" ]]; then
@@ -243,7 +243,7 @@ jobs:
               release_lint_args+=("-PreleaseVersionName=${INPUT_VERSION_NAME}")
             fi
             ./gradlew --no-daemon --stacktrace \
-              "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+              "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
               "${release_lint_args[@]}"
           fi
 
@@ -402,7 +402,7 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --no-daemon --stacktrace \
-            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             assembleDebug \
             "-PbuildCommitSha=${COMMIT_SHA}" \
             "-PforkRepositoryUrl=${REPO_URL}" \
@@ -451,7 +451,7 @@ jobs:
           fi
 
           ./gradlew --no-daemon --stacktrace \
-            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             "${gradle_args[@]}"
 
           mkdir -p fork-apk-assets

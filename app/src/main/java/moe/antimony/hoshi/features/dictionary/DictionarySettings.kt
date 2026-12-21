@@ -146,10 +146,12 @@ class DictionarySettingsRepository(
     private val version = MutableStateFlow(0)
     private val lock = Mutex()
 
-    val settings: Flow<DictionarySettings> =
+    val settings: Flow<DictionarySettings> = settingsFor(null)
+
+    internal fun settingsFor(profile: HoshiProfile?): Flow<DictionarySettings> =
         combine(dataStore.data, profileRepository.state, version) { preferences, state, _ ->
             lock.withLock {
-                readProfile(state.effectiveProfile).withGlobalPreferences(preferences)
+                readProfile(profile ?: state.effectiveProfile).withGlobalPreferences(preferences)
             }
         }
 
