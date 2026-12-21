@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.R
 import java.io.File
 import java.io.FileNotFoundException
@@ -65,7 +66,6 @@ internal class AndroidUpdateDownloadManager internal constructor(
             DownloadManager.STATUS_SUCCESSFUL -> {
                 try {
                     validateDownloadedUpdate(file, record.sha256)
-                    if (BelldandyUpdates.enabled) appContext.verifyBelldandyArchive(file, record.versionName)
                     store.markDownloaded(downloadId)
                     UpdateDownloadStatus.Downloaded(file)
                 } catch (cancelled: CancellationException) {
@@ -108,7 +108,7 @@ internal class AndroidUpdateDownloadManager internal constructor(
         val request = DownloadManager.Request(downloadUrl.toUri())
             .setTitle(update.previewCommitSha?.let {
                 languageContext.getString(R.string.preview_download_title, it.take(7))
-            } ?: if (BelldandyUpdates.enabled) "Belldandy ${update.versionName}" else "Hoshi Reader ${update.versionName}")
+            } ?: "Hoshi Reader ${update.versionName}")
             .setDescription(languageContext.getString(R.string.update_downloading_notification))
             .setMimeType(ApkMimeType)
             .setAllowedOverMetered(true)
@@ -180,6 +180,7 @@ internal class UpdateDownloadCompleteReceiver : BroadcastReceiver() {
     @Inject lateinit var updateDownloadManager: AndroidUpdateDownloadManager
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (!BuildConfig.UPSTREAM_APP_UPDATES_ENABLED) return
         if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
         val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
         if (downloadId < 0) return

@@ -149,9 +149,7 @@ internal fun AvailableUpdatePromptDialog(
         onDismissRequest = onLater,
         title = { Text(stringResource(R.string.update_available_title)) },
         text = {
-            val template = if (BelldandyUpdates.enabled) R.string.about_update_available_format
-                else R.string.update_available_message_format
-            Text(message ?: stringResource(template, versionName))
+            Text(message ?: stringResource(R.string.update_available_message_format, versionName))
         },
         confirmButton = {
             Row(
@@ -191,7 +189,7 @@ internal fun UpdateDownloadRecord.shouldPromptForInstall(currentVersionName: Str
 internal fun UpdateDownloadRecord.shouldSurfaceInAbout(currentVersionName: String): Boolean {
     val downloadedVersion = AppVersion.parse(versionName) ?: return false
     val currentVersion = AppVersion.parse(currentVersionName) ?: return false
-    return downloadedVersion.sameChannel(currentVersion) && downloadedVersion > currentVersion
+    return downloadedVersion > currentVersion
 }
 
 internal fun UpdateDownloadRecord.promptKey(): String =

@@ -1,6 +1,5 @@
 package moe.antimony.hoshi
 
-import moe.antimony.hoshi.features.update.BelldandyUpdates
 import moe.antimony.hoshi.features.display.DisplayAccentSource
 import moe.antimony.hoshi.features.reader.LocalReaderHardwareKeyHandler
 import moe.antimony.hoshi.features.reader.ReaderSettingsHostError
@@ -108,7 +107,7 @@ class MainActivity : AppCompatActivity() {
                             readerKeyEventHandler = handler
                         }
                     )
-                    if (BelldandyUpdates.stableEnabled) {
+                    if (BuildConfig.UPSTREAM_APP_UPDATES_ENABLED) {
                         DownloadedUpdatePrompt()
                     }
                     SyncAttachPrompt()

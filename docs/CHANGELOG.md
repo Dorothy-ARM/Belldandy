@@ -7,12 +7,11 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
 ### Added
 
-- Belldandy can check for stable updates automatically or from **About** and prompt you to install the signed APK.
 - In English lookups, tap a sense number to select just that definition for Anki, or select text to override it with `{selection-or-sense}`.
 - English profiles can use [Lapis-EN](../templates/Lapis-EN/README.md) or Lapis with IPA readings and a focused definition.
 - Selecting Lapis-EN in an English profile applies its recommended fields over an unchanged built-in preset and keeps custom mappings.
 - Lapis-EN shows the source sentence above the definition and keeps audio controls beside the reading on mobile.
-- Direct Lapis-EN exports reserve space for editor previews and skip the confirmation dialog when a large entry requires omitting a reference page.
+- Direct Lapis-EN exports slim dictionary CSS and redundant markup without dropping definition text, preserve conditional/adaptive dictionary styles and focused-sense wrappers, deduplicate repeated first-dictionary pages before omitting reference tabs, and skip the confirmation dialog when a very large entry still needs reduction.
 - English lookups keep the complete sentence across wrapped lines in EPUB paragraphs and highlight the tapped occurrence.
 
 - In **Diagnostics**, tap **Copy all** to copy one record and its full saved stack trace, even when the preview is shortened.
@@ -36,6 +35,7 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
 - Japanese profiles use the original Hoshi statistics dashboard and subtitle import behavior. Switch to an English profile to use language filters and English subtitle alignment.
 - English phrase lookup recognizes dictionary abbreviations such as sb and sth, and avoids joining verbs to particles across relative clauses.
+- Belldandy hides in-app update controls and sponsor links in Settings; updates are installed directly from GitHub Releases.
 
 - In **Appearance → Layout**, the **Disable Swipe Page Turns** switch replaces the distance slider and keeps swipes off if you previously set the distance to zero.
 - Books now uses the EPUB and cover paths saved with each book and no longer repacks unpacked EPUBs or generates missing book IDs during upgrades.

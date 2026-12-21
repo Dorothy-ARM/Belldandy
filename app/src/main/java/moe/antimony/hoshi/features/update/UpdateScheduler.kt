@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.ui.ErrorDiagnosticEvents
 import moe.antimony.hoshi.ui.UiText
@@ -30,14 +31,14 @@ import java.util.concurrent.TimeUnit
 internal class UpdateScheduler @Inject constructor(
     private val updateSettingsRepository: UpdateSettingsRepository,
     private val workManager: Lazy<WorkManager>,
-    private val promptEvents: UpdatePromptEvents,
+    private val promptEvents: Lazy<UpdatePromptEvents>,
 ) {
     suspend fun sync() {
-        promptEvents.awaitStartup()
-        if (!BelldandyUpdates.stableEnabled) {
+        if (!BuildConfig.UPSTREAM_APP_UPDATES_ENABLED) {
             cancel()
             return
         }
+        promptEvents.get().awaitStartup()
         try {
             if (updateSettingsRepository.settings.first().autoCheckUpdates) {
                 schedule()
@@ -100,7 +101,7 @@ internal class UpdateCheckWorker @AssistedInject constructor(
     private val updateCheckService: UpdateCheckService,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        if (!BelldandyUpdates.stableEnabled) return Result.success()
+        if (!BuildConfig.UPSTREAM_APP_UPDATES_ENABLED) return Result.success()
         val enabled = try {
             updateSettingsRepository.settings.first().autoCheckUpdates
         } catch (error: Exception) {

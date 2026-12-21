@@ -37,6 +37,7 @@ import moe.antimony.hoshi.R
 import androidx.compose.foundation.text.selection.SelectionContainer
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
 import moe.antimony.hoshi.features.settings.SettingsGroupSpacing
+import moe.antimony.hoshi.features.settings.SettingsLoadState
 import moe.antimony.hoshi.features.settings.SettingsLoader
 import moe.antimony.hoshi.features.storage.StorageCleanupCategoryId
 import moe.antimony.hoshi.features.storage.StorageCleanupReport
@@ -60,7 +61,6 @@ internal fun AboutScreen(
     val actionsModel: AboutActionsViewModel = hiltViewModel()
     val openLink = rememberAboutLinkOpener(actionsModel)
     AboutActionErrors(actionsModel)
-    AboutSupportEffects(actionsModel)
     val upstreamUpdatesEnabled = BuildConfig.UPSTREAM_APP_UPDATES_ENABLED
     val previewModel: PreviewUpdateViewModel? = if (upstreamUpdatesEnabled) hiltViewModel() else null
     previewModel?.let { PreviewUpdateEffects(it) }
@@ -144,11 +144,11 @@ internal fun AboutScreen(
     }
 
     SettingsDetailScaffold(
-        state = recordLoader.state,
+        state = if (upstreamUpdatesEnabled) recordLoader.state else SettingsLoadState.Loaded(null),
         title = stringResource(R.string.settings_about),
         onClose = onClose,
         modifier = modifier,
-        onRetry = recordLoader.retry,
+        onRetry = if (upstreamUpdatesEnabled) recordLoader.retry else ({}),
     ) { innerPadding, record ->
         val actionableRecord = record?.takeIf { it.shouldSurfaceInAbout(BuildConfig.VERSION_NAME) }
         LazyColumn(
@@ -165,7 +165,7 @@ internal fun AboutScreen(
                         ?: stringResource(R.string.diagnostics_unavailable))
                 }
             }
-            if (BelldandyUpdates.stableEnabled) {
+            if (upstreamUpdatesEnabled) {
                 item {
                     SettingsSection(title = stringResource(R.string.about_updates)) {
                         AboutRow(
@@ -257,7 +257,6 @@ internal fun AboutScreen(
                     AboutLinkRow(stringResource(R.string.about_desktop_project), "https://github.com/Manhhao/Hoshi-Reader-Desktop", openLink)
                 }
             }
-            item { AboutSupportSection(actionsModel, openLink) }
             item {
                 SettingsSection(title = stringResource(R.string.about_storage_cleanup)) {
                     AboutRow(stringResource(R.string.about_scan_storage),

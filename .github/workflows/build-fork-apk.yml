@@ -754,7 +754,7 @@ jobs:
           - **Signing Cert SHA-256**: \`${CERT_SHA256}\`
           - **Commit**: \`${COMMIT_SHA}\`
 
-          Belldandy 会在启动和定期检查时提示正式版更新，也可以在「设置 → 关于」手动检查。仅支持同一签名的 Belldandy 覆盖升级。请勿卸载原有应用。
+          Belldandy 通过 GitHub Releases 手动发版，已关闭应用内自主更新检查。仅支持同一签名的 Belldandy 覆盖升级，请勿卸载原有应用。
           See bundled \`LICENSE\` and \`THIRD_PARTY_NOTICES.md\` for GPLv3 and attribution notices.
           EOF
 

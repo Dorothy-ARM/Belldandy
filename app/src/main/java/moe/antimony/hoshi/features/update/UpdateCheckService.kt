@@ -42,7 +42,6 @@ internal class UpdateCheckService @Inject constructor(
         val release = releaseRepository.latestRelease()
         val releaseVersion = AppVersion.parse(release.tagName) ?: return UpdateCheckOutcome.NoInstallableAsset
         val currentVersion = AppVersion.parse(currentVersionName) ?: return UpdateCheckOutcome.UpToDate
-        if (!releaseVersion.sameChannel(currentVersion)) return UpdateCheckOutcome.NoInstallableAsset
         if (releaseVersion <= currentVersion) return UpdateCheckOutcome.UpToDate
         val update = release.availableUpdateOrNull(currentVersionName, releaseRepository.supportedAbis)
             ?: return UpdateCheckOutcome.NoInstallableAsset

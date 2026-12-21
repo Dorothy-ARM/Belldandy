@@ -1,6 +1,6 @@
 package moe.antimony.hoshi
 
-import moe.antimony.hoshi.features.update.BelldandyUpdates
+import moe.antimony.hoshi.features.english.update.cleanDisabledUpdateState
 import android.app.Application
 import android.content.Context
 import androidx.hilt.work.HiltWorkerFactory
@@ -64,10 +64,11 @@ class HoshiApplication : Application(), Configuration.Provider, SingletonImageLo
             bookRepository.get().migrateCacheGroups(cacheDir, noBackupFilesDir.resolve("book-cache-group-v1"))
         }
         applicationScope.launch(ioDispatcher) {
-            if (BelldandyUpdates.stableEnabled) {
+            if (BuildConfig.UPSTREAM_APP_UPDATES_ENABLED) {
                 updateScheduler.get().sync()
             } else {
                 updateScheduler.get().cancel()
+                cleanDisabledUpdateState(this@HoshiApplication)
             }
         }
         dictionaryAutoUpdateScheduler.get().registerProcessForegroundChecks()

@@ -1,7 +1,6 @@
 package moe.antimony.hoshi.features.update
 
 import android.os.Build
-import moe.antimony.hoshi.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -12,37 +11,26 @@ import java.net.HttpURLConnection
 import java.net.URL
 import javax.inject.Inject
 
-internal object BelldandyUpdates {
-    const val Repository = "Dorothy-ARM/Hoshi-Reader-Android"
-    const val Website = "https://github.com/$Repository"
-    const val Latest = "https://api.github.com/repos/$Repository/releases/latest"
-    val enabled = BuildConfig.APPLICATION_ID == "moe.antimony.hoshi.en" && BuildConfig.BUILD_REPOSITORY_URL == Website
-    val stableEnabled = enabled || BuildConfig.UPSTREAM_APP_UPDATES_ENABLED
-}
-
 internal data class AppVersion(
     private val major: Int,
     private val minor: Int,
     private val patch: Int,
-    val revision: Int? = null,
 ) : Comparable<AppVersion> {
     override fun compareTo(other: AppVersion): Int =
-        compareValuesBy(this, other, AppVersion::major, AppVersion::minor, AppVersion::patch, AppVersion::revision)
+        compareValuesBy(this, other, AppVersion::major, AppVersion::minor, AppVersion::patch)
 
-    override fun toString(): String = "$major.$minor.$patch" + (revision?.let { "-en.$it" } ?: "")
-
-    fun sameChannel(other: AppVersion): Boolean = (revision == null) == (other.revision == null)
+    override fun toString(): String = "$major.$minor.$patch"
 
     companion object {
-        private val upstream = Regex("""v?(\d+)\.(\d+)\.(\d+)""")
-        private val forkTag = Regex("""en-v(\d+)\.(\d+)\.(\d+)-([1-9]\d*)""")
-        private val forkName = Regex("""(\d+)\.(\d+)\.(\d+)-en\.([1-9]\d*)""")
+        private val VersionRegex = Regex("""^v?(\d+)\.(\d+)\.(\d+)$""")
 
         fun parse(raw: String): AppVersion? {
-            val text = raw.trim()
-            val match = upstream.matchEntire(text) ?: forkTag.matchEntire(text) ?: forkName.matchEntire(text) ?: return null
-            val numbers = match.groupValues.drop(1).map { it.toIntOrNull() ?: return null }
-            return AppVersion(numbers[0], numbers[1], numbers[2], numbers.getOrNull(3))
+            val match = VersionRegex.matchEntire(raw.trim()) ?: return null
+            return AppVersion(
+                major = match.groupValues[1].toInt(),
+                minor = match.groupValues[2].toInt(),
+                patch = match.groupValues[3].toInt(),
+            )
         }
     }
 }
@@ -89,24 +77,7 @@ internal fun GitHubRelease.availableUpdateOrNull(
 ): AvailableUpdate? {
     val releaseVersion = AppVersion.parse(tagName) ?: return null
     val currentVersion = AppVersion.parse(currentVersionName) ?: return null
-    if (!releaseVersion.sameChannel(currentVersion) || releaseVersion <= currentVersion) return null
-    if (releaseVersion.revision != null) {
-        val base = BelldandyUpdates.Website
-        if (!tagName.startsWith("en-v") || htmlUrl != "$base/releases/tag/$tagName") return null
-        val asset = supportedAbis.firstNotNullOfOrNull { abi ->
-            assets.singleOrNull { it.name == "Belldandy-release-$abi.apk" }
-        } ?: return null
-        val direct = "$base/releases/download/$tagName/${asset.name}"
-        if (asset.browserDownloadUrl != direct) return null
-        return AvailableUpdate(
-            versionName = releaseVersion.toString(),
-            releaseUrl = htmlUrl,
-            assetName = asset.name,
-            downloadUrl = direct,
-            fallbackDownloadUrls = DefaultDownloadMirrorPrefixes.map { it + direct },
-            sha256 = asset.normalizedSha256() ?: return null,
-        )
-    }
+    if (releaseVersion <= currentVersion) return null
 
     val normalizedVersion = releaseVersion.toString()
     val selectedAsset = supportedAbis.firstNotNullOfOrNull { abi ->
@@ -143,19 +114,13 @@ internal class GitHubReleaseUpdateRepository(
     private val httpClient: GitHubHttpClient,
 ) : ReleaseUpdateRepository {
     @Inject
-    constructor() : this(
-        latestReleaseUrl = if (BelldandyUpdates.enabled) BelldandyUpdates.Latest else LatestReleaseUrl,
-        httpClient = UrlConnectionGitHubHttpClient,
-    )
+    constructor() : this(httpClient = UrlConnectionGitHubHttpClient)
 
     override val supportedAbis: List<String> get() = Build.SUPPORTED_ABIS.toList()
 
     override suspend fun latestRelease(): GitHubRelease {
         return readGitHubApi(latestReleaseUrl, apiMirrorPrefixes, httpClient) { body, preferMirrors ->
-            val release = GitHubReleaseJson.parse(body)
-            // Keep the canonical fork asset URL until repository, tag and asset validation.
-            if (latestReleaseUrl == BelldandyUpdates.Latest) release
-            else release.withDownloadMirrors(downloadMirrorPrefixes, preferMirrors)
+            GitHubReleaseJson.parse(body).withDownloadMirrors(downloadMirrorPrefixes, preferMirrors)
         }
     }
 
@@ -252,9 +217,8 @@ internal class GitHubReleaseException(
 internal object GitHubReleaseJson {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun parse(rawJson: String, allowPreview: Boolean = false): GitHubRelease {
+    fun parse(rawJson: String): GitHubRelease {
         val release = json.decodeFromString<GitHubReleaseResponse>(rawJson)
-        require(!release.draft && (allowPreview || !release.prerelease)) { "Expected a stable release" }
         return GitHubRelease(
             tagName = release.tagName,
             htmlUrl = release.htmlUrl,
@@ -274,8 +238,6 @@ private data class GitHubReleaseResponse(
     @SerialName("tag_name") val tagName: String,
     @SerialName("html_url") val htmlUrl: String,
     val assets: List<GitHubReleaseAssetResponse> = emptyList(),
-    val draft: Boolean = false,
-    val prerelease: Boolean = false,
 )
 
 @Serializable

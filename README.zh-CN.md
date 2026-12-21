@@ -95,7 +95,7 @@ Hoshi Reader Android 是一款面向日语、英语、汉语与韩语沉浸学�
 
 ## 下载 Belldandy 英语版
 
-[下载 Belldandy ARM64 安装包](https://github.com/Dorothy-ARM/Hoshi-Reader-Android/releases/latest/download/Belldandy-release-arm64-v8a.apk)，可直接覆盖安装同签名的 Belldandy。自 1.5.0-en.9 起，保持「自动检查更新」开启即可收到更新提示，也可以在「设置 → 关于 → 检查正式版更新」手动检查。安装时需在手机上确认。
+[下载 Belldandy ARM64 安装包](https://github.com/Dorothy-ARM/Hoshi-Reader-Android/releases/latest/download/Belldandy-release-arm64-v8a.apk)，可直接覆盖安装同签名的 Belldandy。Belldandy 由维护者通过 GitHub Releases 手动发版，应用内不启用自主更新检查，设置页也不包含赞助链接。
 
 日语档案使用 HSA 原版取词、弹窗、制卡模板、字幕匹配和统计。英语档案启用选义、Lapis-EN、英语字幕对齐和分语言统计。两者共用书库。升级无需重新获取 Anki 配置。日语档案手动获取牌组和笔记类型会重置字段映射。
 

@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
@@ -33,6 +34,7 @@ class ReaderBehaviorTest {
                         onSettingsChange = { updated = it(initial) },
                         onAutoCheckUpdatesChange = { error("Unexpected update setting change") },
                         modifier = Modifier.requiredSize(360.dp, 1000.dp),
+                        showAutoCheckUpdates = true,
                     )
                 }
             }
@@ -55,5 +57,23 @@ class ReaderBehaviorTest {
         compose.onNodeWithText(context.getString(R.string.reader_behavior_volume_keys_seek_sasayaki))
             .performClick()
         compose.runOnIdle { assertEquals(initial.copy(volumeKeysSeekSasayaki = true), updated) }
+    }
+
+    @Test fun hidesAutoCheckUpdatesWhenDisabled() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        compose.setContent {
+            HoshiReaderTheme(darkTheme = false, dynamicColor = false) {
+                ReaderBehaviorContent(
+                    settings = ReaderSettings(),
+                    autoCheckUpdates = true,
+                    onSettingsChange = {},
+                    onAutoCheckUpdatesChange = {},
+                    modifier = Modifier.requiredSize(360.dp, 1000.dp),
+                    showAutoCheckUpdates = false,
+                )
+            }
+        }
+        compose.onNodeWithText(context.getString(R.string.reader_behavior_open_last_read_book_on_launch)).fetchSemanticsNode()
+        assertEquals(0, compose.onAllNodesWithText(context.getString(R.string.reader_behavior_auto_check_updates)).fetchSemanticsNodes().size)
     }
 }

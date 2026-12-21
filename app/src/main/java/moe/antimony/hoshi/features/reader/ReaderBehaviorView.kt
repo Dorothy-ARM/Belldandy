@@ -1,6 +1,6 @@
 package moe.antimony.hoshi.features.reader
 
-import moe.antimony.hoshi.features.update.BelldandyUpdates
+import moe.antimony.hoshi.BuildConfig
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -33,11 +33,17 @@ internal fun ReaderBehaviorScreen(
 ) {
     val appContainer = LocalHoshiUiDependencies.current
     val scope = rememberCoroutineScope()
+    val upstreamUpdatesEnabled = BuildConfig.UPSTREAM_APP_UPDATES_ENABLED
+    val effectiveUpdateState = if (upstreamUpdatesEnabled) {
+        updateSettingsLoader.state
+    } else {
+        SettingsLoadState.Loaded(UpdateSettings(autoCheckUpdates = false))
+    }
     SettingsDetailScaffold(
-        state = combineSettingsLoadStates(settings, updateSettingsLoader.state) { reader, update -> reader to update },
+        state = combineSettingsLoadStates(settings, effectiveUpdateState) { reader, update -> reader to update },
         onRetry = {
             if (settings is SettingsLoadState.Failed) onRetrySettings()
-            if (updateSettingsLoader.state is SettingsLoadState.Failed) updateSettingsLoader.retry()
+            if (upstreamUpdatesEnabled && updateSettingsLoader.state is SettingsLoadState.Failed) updateSettingsLoader.retry()
         },
         title = stringResource(R.string.settings_behavior),
         onClose = onClose,
@@ -72,7 +78,7 @@ internal fun ReaderBehaviorContent(
     onSettingsChange: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onAutoCheckUpdatesChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    showAutoCheckUpdates: Boolean = BelldandyUpdates.stableEnabled,
+    showAutoCheckUpdates: Boolean = BuildConfig.UPSTREAM_APP_UPDATES_ENABLED,
 ) {
     LazyColumn(
         modifier = modifier,

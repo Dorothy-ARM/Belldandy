@@ -18,9 +18,7 @@ ADAPTERS = {JAVA + path + ".kt" for path in (
     "reader/ReaderBehaviorView", "reader/ReaderChapterWebView", "reader/ReaderLookupPopupBridge",
     "reader/ReaderPageCounter", "reader/ReaderWebView", "sasayaki/SasayakiPlaybackController",
     "sasayaki/SasayakiPlayer", "sasayaki/SasayakiSheet", "sasayaki/SasayakiSheetState",
-    "update/AboutView", "update/DownloadedUpdatePrompt", "update/GitHubPreviewRepository",
-    "update/GitHubReleaseUpdateRepository", "update/UpdateApkCleanup", "update/UpdateCheckService",
-    "update/UpdateDownloadManager", "update/UpdateScheduler",
+    "update/AboutView", "update/UpdateDownloadManager", "update/UpdateScheduler",
 )}
 # Shared storage must keep the same DataStore instance and archive the language
 # needed to classify deleted English books. Do not allow other changes here.

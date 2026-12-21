@@ -95,7 +95,7 @@ This project brings [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) to A
 
 ## Belldandy for Android
 
-[Download Belldandy for ARM64](https://github.com/Dorothy-ARM/Hoshi-Reader-Android/releases/latest/download/Belldandy-release-arm64-v8a.apk). Install over your existing signed Belldandy app. From 1.5.0-en.9 onward, leave automatic checks enabled or check manually under **Settings → About**. Android asks you to confirm installation.
+[Download Belldandy for ARM64](https://github.com/Dorothy-ARM/Hoshi-Reader-Android/releases/latest/download/Belldandy-release-arm64-v8a.apk). Install over your existing signed Belldandy app. Belldandy builds are distributed manually from GitHub Releases without in-app update checks or sponsor links.
 
 Choose the Japanese profile for the original HSA selection, popup, card templates, subtitle matching and statistics. Choose English for sense selection, Lapis-EN, English subtitle alignment and language filters. Both profiles use the same library. In Japanese, fetching decks and note types manually resets mappings. Updating the app does not require that step.
 
