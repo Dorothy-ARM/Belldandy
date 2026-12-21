@@ -10,7 +10,7 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 - In English lookups, tap a sense number to select just that definition for Anki, or select text to override it with `{selection-or-sense}`.
 - English profiles can use [Lapis-EN](../templates/Lapis-EN/README.md) or Lapis with IPA readings and a focused definition.
 - Selecting Lapis-EN in an English profile applies its recommended fields over an unchanged built-in preset and keeps custom mappings.
-- Lapis-EN shows the source sentence above the definition and keeps audio controls beside the reading on mobile.
+- Lapis-EN shows the source sentence above the definition (with optional `ShortSentence` front-card toggle that expands the full sentence) and keeps audio controls beside the reading on mobile.
 - Direct Lapis-EN exports slim dictionary CSS and redundant markup without dropping definition text, preserve conditional/adaptive dictionary styles and focused-sense wrappers, deduplicate repeated first-dictionary pages before omitting reference tabs, and skip the confirmation dialog when a very large entry still needs reduction.
 - English lookups keep the complete sentence across wrapped lines in EPUB paragraphs and highlight the tapped occurrence.
 
@@ -149,6 +149,7 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
 ### Fixed
 
+- English sentence extraction no longer splits sentences after coordinate honorific titles such as `Mr. and Mrs.` or `Dr. & Mrs.`.
 - Japanese lookups scan across line break tags again and clear the selected dictionary when returning through popup history.
 - Japanese profiles use the original subtitle matching and sentence audio rules even when a chapter contains English dialogue.
 - You can retry a failed EPUB import without the app reporting success while the book file is still missing.

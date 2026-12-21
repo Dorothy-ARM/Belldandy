@@ -7,24 +7,60 @@
     {{^IsSentenceCard}} {{^IsWordAndSentenceCard}} {{^IsClickCard}}
     {{^IsAudioCard}}
     <div lang="en" class="front-vocab">{{Expression}}</div>
+    {{#ShortSentence}}
+    <div lang="en" class="front-sentence">{{ShortSentence}}</div>
+    {{#Sentence}}
+    <details class="full-sentence-toggle tappable">
+        <summary class="tappable">Full sentence</summary>
+        <div lang="en" class="full-sentence-body">{{Sentence}}</div>
+    </details>
+    {{/Sentence}}
+    {{/ShortSentence}}
+    {{^ShortSentence}}
     {{#Sentence}}<div lang="en" class="front-sentence">{{Sentence}}</div>{{/Sentence}}
+    {{/ShortSentence}}
     {{/IsAudioCard}} {{/IsClickCard}} {{/IsWordAndSentenceCard}}
     {{/IsSentenceCard}}
 
     <!------- Sentence card --------->
     {{#IsSentenceCard}}
+    {{#ShortSentence}}
+    <div lang="en" class="front-sentence">{{ShortSentence}}</div>
+    {{#Sentence}}
+    <details class="full-sentence-toggle tappable">
+        <summary class="tappable">Full sentence</summary>
+        <div lang="en" class="full-sentence-body">{{Sentence}}</div>
+    </details>
+    {{/Sentence}}
+    {{/ShortSentence}}
+    {{^ShortSentence}}
     <div lang="en" class="front-sentence">{{Sentence}}</div>
+    {{/ShortSentence}}
     {{/IsSentenceCard}}
 
     <!--------- Word And Sentence card ----------->
     {{#IsWordAndSentenceCard}}
     <div lang="en" class="front-vocab">{{Expression}}</div>
+    {{#ShortSentence}}
+    <div lang="en" id="hint">{{ShortSentence}}</div>
+    {{#Sentence}}
+    <details class="full-sentence-toggle tappable">
+        <summary class="tappable">Full sentence</summary>
+        <div lang="en" class="full-sentence-body">{{Sentence}}</div>
+    </details>
+    {{/Sentence}}
+    {{/ShortSentence}}
+    {{^ShortSentence}}
     <div lang="en" id="hint">{{Sentence}}</div>
+    {{/ShortSentence}}
     {{/IsWordAndSentenceCard}}
 
     <!-------- Click card ----------->
     {{#IsClickCard}}
-    <template id="click-sentence"><div lang="en" class="front-sentence">{{Sentence}}</div></template>
+    <template id="click-sentence">
+        {{#ShortSentence}}<div lang="en" class="front-sentence">{{ShortSentence}}</div>{{/ShortSentence}}
+        {{^ShortSentence}}<div lang="en" class="front-sentence">{{Sentence}}</div>{{/ShortSentence}}
+    </template>
     <div id="click" class="tappable">
         <div lang="en" class="front-vocab">{{Expression}}</div>
     </div>

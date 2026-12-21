@@ -11,6 +11,8 @@
     const EnglishWordInternalDelimiters = '\'’‘ʼ`-‐‑';
     const EnglishLetterPattern = /[A-Za-z\u00AA\u00B5\u00BA\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02AF\u1E00-\u1EFF]/;
     const EnglishWordCharPattern = /[A-Za-z0-9\u00AA\u00B5\u00BA\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02AF\u1E00-\u1EFF]/;
+    const HonorificTitlePattern = /\b(?:Mr|Mrs|Ms|Mx|Dr|Prof|Rev|Capt|Lt|Gen|Col|Sgt|Hon|St)$/;
+    const HonorificFollowPattern = /^(?:\s+(?:(?:and|or|&)\s+)?[A-Z]|,\s+(?:(?:and|or|&)\s+)?[A-Z])/;
 
     function isEnglishLetter(char) {
         return !!char && EnglishLetterPattern.test(char);
@@ -36,6 +38,38 @@
         const nextOffset = selection?.nextCodePointOffset?.(text, offset) ?? (offset + 1);
         if (nextOffset >= text.length) return null;
         return { node: null, offset: nextOffset, char: selection?.codePointAt?.(text, nextOffset) ?? text[nextOffset] };
+    }
+
+    function readBeforeText(text, offset, selection, context, maxChars) {
+        let out = '';
+        let curText = text;
+        let curOffset = offset;
+        let curNode = context?.node ?? null;
+        while (out.length < maxChars) {
+            const prev = prevContext(curText, curOffset, selection, curNode ? { node: curNode, container: context?.container } : null);
+            if (!prev) break;
+            out = prev.char + out;
+            curNode = prev.node;
+            curText = prev.node?.textContent ?? curText;
+            curOffset = prev.offset;
+        }
+        return out;
+    }
+
+    function readAfterText(text, offset, selection, context, maxChars) {
+        let out = '';
+        let curText = text;
+        let curOffset = offset;
+        let curNode = context?.node ?? null;
+        while (out.length < maxChars) {
+            const next = nextContext(curText, curOffset, selection, curNode ? { node: curNode, container: context?.container } : null);
+            if (!next) break;
+            out += next.char;
+            curNode = next.node;
+            curText = next.node?.textContent ?? curText;
+            curOffset = next.offset;
+        }
+        return out;
     }
 
     function isWordInternalDelimiter(text, offset, char, selection, context) {
@@ -116,9 +150,13 @@
                 return text[left] === '\n' || text[left] === '\r' || text[right] === '\n' || text[right] === '\r';
             }
             if (char === '.') {
-                if (/\d/.test(text[offset - 1]) && /\d/.test(text[offset + 1])) return false;
-                if (/\b(?:Mr|Mrs|Ms|Dr|Prof|Rev|Capt|Lt|Gen|St|[A-Z])$/.test(text.slice(0, offset)) &&
-                    /^\s+[A-Z]/.test(text.slice(offset + 1))) return false;
+                const prev = prevContext(text, offset, selection, context);
+                const next = nextContext(text, offset, selection, context);
+                if (/\d/.test(prev?.char || '') && /\d/.test(next?.char || '')) return false;
+                const before = readBeforeText(text, offset, selection, context, 16);
+                const after = readAfterText(text, offset, selection, context, 24);
+                if (HonorificTitlePattern.test(before) && HonorificFollowPattern.test(after)) return false;
+                if (/\b[A-Z]$/.test(before) && /^\s+[A-Z]/.test(after)) return false;
             }
             if (char === '.' && isAbbreviationPeriod(text, offset, char, selection, context)) {
                 return false;

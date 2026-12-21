@@ -1192,3 +1192,28 @@ li[data-dictionary="旺文社 全訳古語辞典"] div[data-sc小倉囲み-g] {
   overflow-wrap: anywhere;
 }
 #lapis .context-note:empty { display: none; }
+#lapis .full-sentence-toggle {
+  margin: .2em auto .6em;
+  max-width: min(100%, 42rem);
+}
+#lapis .full-sentence-toggle summary {
+  display: inline-block;
+  padding: .25em .75em;
+  border-radius: 999px;
+  background-color: var(--bg-elevated);
+  color: var(--fg-subtle);
+  font: .85em/1.4 var(--font-sans);
+  cursor: pointer;
+  user-select: none;
+}
+#lapis .full-sentence-body {
+  margin-top: .6em;
+  padding: .65em .85em;
+  border-radius: 10px;
+  background-color: var(--bg-elevated);
+  color: var(--fg-color);
+  font-size: calc(var(--sentence-font-size) * 0.78);
+  line-height: 1.5;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}

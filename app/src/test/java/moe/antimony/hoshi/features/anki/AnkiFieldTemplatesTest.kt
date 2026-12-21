@@ -151,9 +151,10 @@ class AnkiFieldTemplatesTest {
         val fields = ("Expression ExpressionFurigana ExpressionReading ExpressionAudio SelectionText " +
             "MainDefinition Sentence SentenceAudio Picture Glossary PitchPosition PitchCategories Frequency FreqSort MiscInfo").split(" ")
         val lapis = AnkiNoteType(1, "Lapis", fields)
-        val target = AnkiNoteType(2, "Lapis-EN", fields + "ContextNote")
+        val target = AnkiNoteType(2, "Lapis-EN", fields + listOf("ContextNote", "ShortSentence"))
         val old = AnkiFieldTemplates.defaultMappings(lapis)
         val english = EnglishAnkiFieldTemplates.defaultMappings(target, "en")
+        assertTrue(target.hasStandardEnglishPages(english))
         fun switched(current: Map<String, String>) = EnglishAnkiFieldTemplates.applyDefaultsIfUnmapped(target, current, "en")
         assertEquals(english, switched(old))
         assertEquals(english, switched(emptyMap()))

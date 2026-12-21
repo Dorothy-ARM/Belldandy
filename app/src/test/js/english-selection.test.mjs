@@ -1373,3 +1373,37 @@ test('Japanese scans across markup as in HSA after switching from English', () =
         assert.equal(selection.selectText(1, 1, 16), '図書館', tagName);
     }
 });
+
+test('English sentence boundary preserves coordinate honorific titles without weakening single-letter initials', () => {
+    for (const [text, target, expected] of [
+        ['When Mr. and Mrs. Smith woke up on a dull morning, it rained.', 'dull', 'When Mr. and Mrs. Smith woke up on a dull morning, it rained.'],
+        ['Dr. & Mrs. Brown visited Boston.', 'visited', 'Dr. & Mrs. Brown visited Boston.'],
+        ['Ask Prof. or Dr. Lee tomorrow.', 'tomorrow', 'Ask Prof. or Dr. Lee tomorrow.'],
+        ['Mr., Mrs., and Miss Bennet arrived early.', 'arrived', 'Mr., Mrs., and Miss Bennet arrived early.'],
+        ['When Mr.\nand Mrs. Smith woke up early.', 'early', 'When Mr. and Mrs. Smith woke up early.'],
+        ['We visited St. Andrew last week.', 'week', 'We visited St. Andrew last week.'],
+        ['It was dull. Then we left.', 'Then', 'Then we left.'],
+        ['Check plan A. and report back.', 'report', 'and report back.'],
+        ['Check plan A. and Mrs. Lee agrees.', 'agrees', 'and Mrs. Lee agrees.'],
+        ['He lives on Main St. and left early.', 'early', 'and left early.'],
+    ]) {
+        const { selection, textNode } = loadSelection(text);
+        selection.configure({ language: 'en' });
+        const result = selection.getSentenceContext(textNode, text.indexOf(target));
+        assert.equal(result.sentence, expected, text);
+    }
+
+    // Cross inline element nodes (e.g. <i>Mr.</i> and <i>Mrs.</i> Smith).
+    const { document, selection, textNode } = loadSelection('When ');
+    const paragraph = textNode.parentElement;
+    const inlineEl = { nodeType: 1, tagName: 'I', parentElement: paragraph, closest: (selector) => paragraph.closest(selector) };
+    const n1 = { nodeType: 3, textContent: 'When ', parentElement: paragraph };
+    const n2 = { nodeType: 3, textContent: 'Mr.', parentElement: inlineEl };
+    const n3 = { nodeType: 3, textContent: ' and ', parentElement: paragraph };
+    const n4 = { nodeType: 3, textContent: 'Mrs.', parentElement: inlineEl };
+    const n5 = { nodeType: 3, textContent: ' Smith woke up on a dull day.', parentElement: paragraph };
+    document.createTreeWalker = () => treeWalker([n1, n2, n3, n4, n5]);
+    selection.configure({ language: 'en' });
+    const crossNode = selection.getSentenceContext(n5, n5.textContent.indexOf('dull'));
+    assert.equal(crossNode.sentence, 'When Mr. and Mrs. Smith woke up on a dull day.');
+});

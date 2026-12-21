@@ -16,7 +16,7 @@
 
 ## 来源及改动
 
-基于 [donkuri/lapis f4eb29b](https://github.com/donkuri/lapis/tree/f4eb29bd4129ae1dde068c64cf6557b7603462dc)，沿用 GPL v3，见 LICENSE。保留上游 22 个字段的名称与顺序，末尾追加可选 ContextNote。英文语言标记与英中日字体栈、响应式字号和图文换行、直出例句、IPA 分隔、聚焦义项与按内容去重、可选语境栏为本分支改动。无 PitchPosition 时跳过声调处理。
+基于 [donkuri/lapis f4eb29b](https://github.com/donkuri/lapis/tree/f4eb29bd4129ae1dde068c64cf6557b7603462dc)，沿用 GPL v3，见 LICENSE。保留上游 22 个字段的名称与顺序，末尾追加可选 ContextNote 与 ShortSentence（正面优先展示短句并可点按展开完整原句，背面与音频卡始终展示完整原句）。英文语言标记与英中日字体栈、响应式字号和图文换行、直出例句、IPA 分隔、聚焦义项与按内容去重、可选语境栏为本分支改动。无 PitchPosition 时跳过声调处理。
 
 ## 从源码生成
 

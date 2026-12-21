@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent
 NAMES = """Expression ExpressionFurigana ExpressionReading ExpressionAudio SelectionText
 MainDefinition DefinitionPicture Sentence SentenceFurigana SentenceAudio Picture Glossary
 Hint IsWordAndSentenceCard IsClickCard IsSentenceCard IsAudioCard PitchPosition
-PitchCategories Frequency FreqSort MiscInfo ContextNote""".split()
+PitchCategories Frequency FreqSort MiscInfo ContextNote ShortSentence""".split()
 
 
 def source(name):
