@@ -82,7 +82,7 @@ internal object SasayakiEnglishAligner {
 
     private enum class EdgeKind { None, Leading, Trailing }
 
-    private data class ChapterRange(
+    internal data class ChapterRange(
         val chapterIndex: Int,
         val listIndex: Int,
         val start: Int,
@@ -255,7 +255,20 @@ internal object SasayakiEnglishAligner {
         }
     }
 
-    private class BookIndex(
+    internal class PreparedBook internal constructor(
+        internal val index: BookIndex?,
+    ) {
+        val isEmpty: Boolean get() = index == null || index.source.isEmpty()
+    }
+
+    internal class AlignmentRunResult(
+        val data: SasayakiMatchData,
+        val matchedCueIndices: IntArray,
+        val matchedAbsEnds: IntArray,
+        val anchored: Boolean,
+    )
+
+    internal class BookIndex(
         val source: IntArray,
         val wordStart: BooleanArray,
         val wordEnd: BooleanArray,
@@ -300,20 +313,14 @@ internal object SasayakiEnglishAligner {
                 wordStart[start] && wordEnd[endExclusive - 1]
     }
 
-    fun match(
+    fun prepareBook(
         book: EpubBook,
-        cues: List<SasayakiCue>,
         checkCancellation: () -> Unit = {},
-    ): SasayakiMatchData {
+    ): PreparedBook {
         checkCancellation()
-        if (cues.isEmpty()) {
-            return SasayakiMatchData(matches = emptyList(), unmatched = 0, source = SasayakiMatchSource.Subtitles)
-        }
         val projectedChapters = SasayakiEnglishProjection.projectChapters(book, checkCancellation)
         val totalSourceLength = projectedChapters.sumOf { it.text.size }
-        if (totalSourceLength == 0) {
-            return SasayakiMatchData(matches = emptyList(), unmatched = cues.size, source = SasayakiMatchSource.Subtitles)
-        }
+        if (totalSourceLength == 0) return PreparedBook(null)
 
         val source = IntArray(totalSourceLength)
         val wordStart = BooleanArray(totalSourceLength)
@@ -335,13 +342,79 @@ internal object SasayakiEnglishAligner {
             projected.blockStart.copyInto(blockStart, destinationOffset = offset)
             offset += len
         }
-        val index = BookIndex(
-            source = source,
-            wordStart = wordStart,
-            wordEnd = wordEnd,
-            blockStart = blockStart,
-            chapters = chapters,
+        return PreparedBook(
+            BookIndex(
+                source = source,
+                wordStart = wordStart,
+                wordEnd = wordEnd,
+                blockStart = blockStart,
+                chapters = chapters,
+            ),
         )
+    }
+
+    fun match(
+        book: EpubBook,
+        cues: List<SasayakiCue>,
+        checkCancellation: () -> Unit = {},
+    ): SasayakiMatchData {
+        checkCancellation()
+        if (cues.isEmpty()) {
+            return SasayakiMatchData(matches = emptyList(), unmatched = 0, source = SasayakiMatchSource.Subtitles)
+        }
+        return matchPrepared(
+            prepared = prepareBook(book, checkCancellation),
+            cues = cues,
+            source = SasayakiMatchSource.Subtitles,
+            useChapterOffsetIds = false,
+            checkCancellation = checkCancellation,
+        )
+    }
+
+    fun matchPrepared(
+        prepared: PreparedBook,
+        cues: List<SasayakiCue>,
+        source: SasayakiMatchSource = SasayakiMatchSource.Subtitles,
+        useChapterOffsetIds: Boolean = false,
+        checkCancellation: () -> Unit = {},
+    ): SasayakiMatchData = alignPrepared(
+        prepared = prepared,
+        cues = cues,
+        initialBookCursor = 0,
+        skipStartCluster = false,
+        source = source,
+        useChapterOffsetIds = useChapterOffsetIds,
+        checkCancellation = checkCancellation,
+    ).data
+
+    fun alignPrepared(
+        prepared: PreparedBook,
+        cues: List<SasayakiCue>,
+        initialBookCursor: Int = 0,
+        skipStartCluster: Boolean = false,
+        source: SasayakiMatchSource = SasayakiMatchSource.Subtitles,
+        useChapterOffsetIds: Boolean = false,
+        checkCancellation: () -> Unit = {},
+    ): AlignmentRunResult {
+        checkCancellation()
+        if (cues.isEmpty()) {
+            return AlignmentRunResult(
+                data = SasayakiMatchData(matches = emptyList(), unmatched = 0, source = source),
+                matchedCueIndices = IntArray(0),
+                matchedAbsEnds = IntArray(0),
+                anchored = skipStartCluster,
+            )
+        }
+        val index = prepared.index
+        if (index == null || index.source.isEmpty()) {
+            return AlignmentRunResult(
+                data = SasayakiMatchData(matches = emptyList(), unmatched = cues.size, source = source),
+                matchedCueIndices = IntArray(0),
+                matchedAbsEnds = IntArray(0),
+                anchored = false,
+            )
+        }
+        val bookSource = index.source
         val projectedCues = ArrayList<SasayakiEnglishProjection.ProjectedCue>(cues.size)
         for (i in cues.indices) {
             if ((i and 63) == 0) checkCancellation()
@@ -351,29 +424,33 @@ internal object SasayakiEnglishAligner {
         val placements = arrayOfNulls<SpanMatch>(projectedCues.size)
 
         // Stage 0: Cluster-anchored start alignment.
-        val startExactBudget = intArrayOf(startExactProbeAttempts)
-        val startFuzzyBudget = intArrayOf(startMaxFuzzyProbes)
-        val startCluster = findClusterAnchor(
-            index = index,
-            cues = projectedCues,
-            scratch = scratch,
-            fromCue = 0,
-            cueScanLimit = startCueScanLimit,
-            maxExactAttempts = startExactProbeAttempts,
-            exactBudget = startExactBudget,
-            sourceStart = 0,
-            sourceEnd = source.size,
-            clusterSpan = startClusterSpan,
-            minRemainingRatio = startMinRemainingRatio,
-            maxFuzzyProbes = startMaxFuzzyProbes,
-            fuzzyBudget = startFuzzyBudget,
-            checkCancellation = checkCancellation,
-        )
+        val startCluster = if (skipStartCluster) {
+            null
+        } else {
+            val startExactBudget = intArrayOf(startExactProbeAttempts)
+            val startFuzzyBudget = intArrayOf(startMaxFuzzyProbes)
+            findClusterAnchor(
+                index = index,
+                cues = projectedCues,
+                scratch = scratch,
+                fromCue = 0,
+                cueScanLimit = startCueScanLimit,
+                maxExactAttempts = startExactProbeAttempts,
+                exactBudget = startExactBudget,
+                sourceStart = initialBookCursor.coerceIn(0, bookSource.size),
+                sourceEnd = bookSource.size,
+                clusterSpan = startClusterSpan,
+                minRemainingRatio = startMinRemainingRatio,
+                maxFuzzyProbes = startMaxFuzzyProbes,
+                fuzzyBudget = startFuzzyBudget,
+                checkCancellation = checkCancellation,
+            )
+        }
 
         var cueIndex = 0
-        var cursor = 0
+        var cursor = initialBookCursor.coerceIn(0, bookSource.size)
         var lastMatchedCue = -1
-        var lastMatchedStart = -1
+        var lastMatchedStart = cursor - 1
 
         if (startCluster != null && startCluster.chain.isNotEmpty()) {
             val firstAnchor = startCluster.chain.first()
@@ -440,7 +517,7 @@ internal object SasayakiEnglishAligner {
                 cursor
             }
             val localWindow = (chars.size * 2 + 128).coerceIn(minLocalSearchWindow, maxLocalSearchWindow)
-            val windowEnd = minOf(source.size, cursor + chars.size + localWindow)
+            val windowEnd = minOf(bookSource.size, cursor + chars.size + localWindow)
             val nextSearchableChars = nextSearchableCueText(projectedCues, cueIndex + 1)
 
             var matched: SpanMatch? = findLocalExactMatch(
@@ -451,7 +528,7 @@ internal object SasayakiEnglishAligner {
                 windowEnd = windowEnd,
                 missedCharsSinceHit = missedCharsSinceHit,
                 isLowConfidence = projected.isLowConfidence,
-                hasPreviousMatch = lastMatchedCue >= 0,
+                hasPreviousMatch = lastMatchedCue >= 0 || skipStartCluster,
                 nextCueText = nextSearchableChars,
             )
 
@@ -471,7 +548,7 @@ internal object SasayakiEnglishAligner {
             if (matched == null && !projected.isLowConfidence &&
                 chars.size in localFuzzyMinLen..maxFuzzyCueLen
             ) {
-                val fuzzyEnd = minOf(source.size, cursor + chars.size + localFuzzyWindow)
+                val fuzzyEnd = minOf(bookSource.size, cursor + chars.size + localFuzzyWindow)
                 matched = findLocalFuzzyMatch(
                     index = index,
                     chars = chars,
@@ -485,7 +562,7 @@ internal object SasayakiEnglishAligner {
             if (matched == null && !projected.isLowConfidence && !projected.hasHeadingKeyword) {
                 val canonical = projected.canonicalText
                 if (canonical != null && canonical.size in localFuzzyMinLen..maxFuzzyCueLen) {
-                    val fuzzyEnd = minOf(source.size, cursor + canonical.size + localFuzzyWindow)
+                    val fuzzyEnd = minOf(bookSource.size, cursor + canonical.size + localFuzzyWindow)
                     val candidate = findLocalFuzzyMatch(
                         index = index,
                         chars = canonical,
@@ -534,7 +611,7 @@ internal object SasayakiEnglishAligner {
                     windowEndExclusive = cueIndex,
                     maxEligible = resyncExactProbeAttempts,
                 )
-                val resyncEnd = minOf(source.size, cursor + resyncSourceWindow)
+                val resyncEnd = minOf(bookSource.size, cursor + resyncSourceWindow)
                 val cluster = if (recoveryExactBudget[0] > 0) {
                     findClusterAnchor(
                         index = index,
@@ -620,7 +697,8 @@ internal object SasayakiEnglishAligner {
         // Final invariant enforcement: strictly ordered, non-overlapping, in-bounds chapter coordinates.
         val matches = ArrayList<SasayakiMatch>(projectedCues.size)
         val matchedCueIndices = ArrayList<Int>(projectedCues.size)
-        var prevAbsEnd = -1
+        val matchedAbsEnds = ArrayList<Int>(projectedCues.size)
+        var prevAbsEnd = initialBookCursor.coerceIn(0, bookSource.size)
         for (i in projectedCues.indices) {
             val span = placements[i] ?: continue
             val len = span.end - span.start
@@ -628,35 +706,47 @@ internal object SasayakiEnglishAligner {
             if (span.start < prevAbsEnd) continue
             prevAbsEnd = span.end
             val cue = projectedCues[i].cue
+            val chapterLocalStart = span.start - span.chapter.start
             matches += SasayakiMatch(
-                id = cue.id,
+                id = if (useChapterOffsetIds) "${span.chapter.chapterIndex}-$chapterLocalStart" else cue.id,
                 startTime = cue.startTime,
                 endTime = cue.endTime,
                 text = cue.text,
                 chapterIndex = span.chapter.chapterIndex,
-                start = span.start - span.chapter.start,
+                start = chapterLocalStart,
                 length = len,
             )
             matchedCueIndices += i
+            matchedAbsEnds += span.end
         }
 
         // Guard against wrong-book SRTs accidentally colliding on a few stray short common words
         // when Stage 0 found no trusted start cluster. Legitimate short-dialogue books still pass
         // via adjacent consecutive cue coherence or strong overall match ratio.
-        if (startCluster == null && projectedCues.size >= 6 && matches.isNotEmpty() &&
+        if (!skipStartCluster && startCluster == null && projectedCues.size >= 6 && matches.isNotEmpty() &&
             !hasUnanchoredCoherence(matches, matchedCueIndices)
         ) {
-            return SasayakiMatchData(
-                matches = emptyList(),
-                unmatched = cues.size,
-                source = SasayakiMatchSource.Subtitles,
+            return AlignmentRunResult(
+                data = SasayakiMatchData(
+                    matches = emptyList(),
+                    unmatched = cues.size,
+                    source = source,
+                ),
+                matchedCueIndices = IntArray(0),
+                matchedAbsEnds = IntArray(0),
+                anchored = false,
             )
         }
 
-        return SasayakiMatchData(
-            matches = matches,
-            unmatched = cues.size - matches.size,
-            source = SasayakiMatchSource.Subtitles,
+        return AlignmentRunResult(
+            data = SasayakiMatchData(
+                matches = matches,
+                unmatched = cues.size - matches.size,
+                source = source,
+            ),
+            matchedCueIndices = IntArray(matchedCueIndices.size) { matchedCueIndices[it] },
+            matchedAbsEnds = IntArray(matchedAbsEnds.size) { matchedAbsEnds[it] },
+            anchored = skipStartCluster || startCluster != null,
         )
     }
 

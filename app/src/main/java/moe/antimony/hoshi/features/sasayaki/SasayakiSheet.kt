@@ -60,6 +60,8 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.SasayakiMatchData
 import moe.antimony.hoshi.epub.SasayakiPlaybackData
 import moe.antimony.hoshi.epub.SasayakiVolumeGainRange
+import moe.antimony.hoshi.features.english.sasayaki.transcription.EnglishTranscriptionUiState
+import moe.antimony.hoshi.features.english.sasayaki.transcription.EnglishTranscriptionViewModel
 import moe.antimony.hoshi.features.reader.ReaderAudioPanelLayout
 import moe.antimony.hoshi.features.reader.ReaderAudioPlayerCard
 import moe.antimony.hoshi.features.reader.ReaderChapterListRow
@@ -113,6 +115,8 @@ internal fun SasayakiSheet(
     modifier: Modifier = Modifier,
     transcriptionState: SasayakiTranscriptionUiState,
     transcriptionViewModel: SasayakiTranscriptionViewModel,
+    englishTranscriptionState: EnglishTranscriptionUiState,
+    englishTranscriptionViewModel: EnglishTranscriptionViewModel,
     subtitleExportViewModel: SasayakiSubtitleExportViewModel,
 ) {
     val context = LocalContext.current
@@ -125,9 +129,14 @@ internal fun SasayakiSheet(
     val currentChapter by remember(player, chapters) {
         derivedStateOf { SasayakiAudiobookChapters.currentChapterAt(chapters, player.currentTime) }
     }
+    val activeTranscriptionLocked = if (matchDependencies?.english == true) {
+        englishTranscriptionState.controlsLocked
+    } else {
+        transcriptionState.controlsLocked || englishTranscriptionState.anyEnglishRunning
+    }
     val importFailedMessage = stringResource(R.string.sasayaki_import_audiobook_failed)
     val importer = rememberLauncherForActivityResult(OpenDocumentContent()) { uri ->
-        if (uri == null || isImporting || transcriptionState.controlsLocked || subtitleMatching) return@rememberLauncherForActivityResult
+        if (uri == null || isImporting || activeTranscriptionLocked || subtitleMatching) return@rememberLauncherForActivityResult
         isImporting = true
         importError = null
         val previousPlayback = player.playback
@@ -204,8 +213,10 @@ internal fun SasayakiSheet(
                             importError = importError,
                             isImporting = isImporting,
                             transcriptionState = transcriptionState,
+                            englishTranscriptionState = englishTranscriptionState,
                             subtitleMatching = subtitleMatching,
                             onMatchModeChange = transcriptionViewModel::selectMode,
+                            onEnglishMatchModeChange = englishTranscriptionViewModel::selectMode,
                             onSubtitleMatchingChange = { subtitleMatching = it },
                             onStartTranscription = { transcriptionViewModel.start(settings.transcriptionPreset) },
                             onPauseTranscription = transcriptionViewModel::pause,
@@ -213,6 +224,16 @@ internal fun SasayakiSheet(
                             onRequestClearTranscription = transcriptionViewModel::requestClear,
                             onDismissClearTranscription = transcriptionViewModel::dismissClear,
                             onConfirmClearTranscription = transcriptionViewModel::confirmClear,
+                            onStartEnglishTranscription = { englishTranscriptionViewModel.start(settings.transcriptionPreset) },
+                            onPauseEnglishTranscription = englishTranscriptionViewModel::pause,
+                            onConfirmEnglishDownload = englishTranscriptionViewModel::confirmDownload,
+                            onRequestClearEnglishTranscription = englishTranscriptionViewModel::requestClear,
+                            onDismissClearEnglishTranscription = englishTranscriptionViewModel::dismissClear,
+                            onConfirmClearEnglishTranscription = englishTranscriptionViewModel::confirmClear,
+                            onRequestDeleteEnglishModel = englishTranscriptionViewModel::requestDeleteModel,
+                            onDismissDeleteEnglishModel = englishTranscriptionViewModel::dismissDeleteModel,
+                            onConfirmDeleteEnglishModel = englishTranscriptionViewModel::confirmDeleteModel,
+                            onRestoreEnglishPreviousSubtitles = englishTranscriptionViewModel::restorePreviousSubtitles,
                             onAudioAction = {
                                 if (player.hasAudio) {
                                     player.clearAudio()
@@ -447,8 +468,10 @@ private fun SasayakiResourcesTab(
     importError: String?,
     isImporting: Boolean,
     transcriptionState: SasayakiTranscriptionUiState,
+    englishTranscriptionState: EnglishTranscriptionUiState,
     subtitleMatching: Boolean,
     onMatchModeChange: (SasayakiMatchMode) -> Unit,
+    onEnglishMatchModeChange: (SasayakiMatchMode) -> Unit,
     onSubtitleMatchingChange: (Boolean) -> Unit,
     onStartTranscription: () -> Unit,
     onPauseTranscription: () -> Unit,
@@ -456,11 +479,26 @@ private fun SasayakiResourcesTab(
     onRequestClearTranscription: () -> Unit,
     onDismissClearTranscription: () -> Unit,
     onConfirmClearTranscription: () -> Unit,
+    onStartEnglishTranscription: () -> Unit,
+    onPauseEnglishTranscription: () -> Unit,
+    onConfirmEnglishDownload: () -> Unit,
+    onRequestClearEnglishTranscription: () -> Unit,
+    onDismissClearEnglishTranscription: () -> Unit,
+    onConfirmClearEnglishTranscription: () -> Unit,
+    onRequestDeleteEnglishModel: () -> Unit,
+    onDismissDeleteEnglishModel: () -> Unit,
+    onConfirmDeleteEnglishModel: () -> Unit,
+    onRestoreEnglishPreviousSubtitles: () -> Unit,
     onAudioAction: () -> Unit,
     onSettingsChange: (SasayakiSettingsUpdate) -> Unit,
     onSubtitleMatchUpdated: (SasayakiMatchData) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val activeControlsLocked = if (matchDependencies?.english == true) {
+        englishTranscriptionState.controlsLocked
+    } else {
+        transcriptionState.controlsLocked || englishTranscriptionState.anyEnglishRunning
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -471,7 +509,7 @@ private fun SasayakiResourcesTab(
             player = player,
             settings = settings,
             isImporting = isImporting,
-            enabled = !transcriptionState.controlsLocked && !subtitleMatching,
+            enabled = !activeControlsLocked && !subtitleMatching,
             onSettingsChange = onSettingsChange,
             onAction = onAudioAction,
         )
@@ -495,7 +533,7 @@ private fun SasayakiResourcesTab(
                     )
                     if (matchDependencies?.english == true) {
                         val characterSummary = matchDependencies.characterCount?.takeIf { it > 0 }?.let { subtitleMatchData?.englishCoverageText(it) }
-                        val cueSummary = sasayakiSubtitleCueMatchSummary(subtitleMatchData)
+                        val cueSummary = subtitleMatchData?.subtitleCueMatchText()
                         if (characterSummary == null && cueSummary == null) {
                             Text(
                                 stringResource(R.string.sasayaki_no_subtitle_match),
@@ -535,31 +573,42 @@ private fun SasayakiResourcesTab(
             }
         }
         if (matchDependencies?.english == true) {
-            var englishMode by remember(matchDependencies.bookEntry.metadata.id) {
-                mutableStateOf(SasayakiMatchMode.Subtitles)
-            }
             SasayakiMatchModeControl(
-                selected = englishMode,
-                enabled = !isImporting && !subtitleMatching,
-                onSelected = { englishMode = it },
+                selected = englishTranscriptionState.mode,
+                enabled = !isImporting && !subtitleMatching && !englishTranscriptionState.controlsLocked,
+                onSelected = onEnglishMatchModeChange,
                 modifier = Modifier.padding(horizontal = SettingsPageMargin, vertical = 8.dp),
             )
-            when (englishMode) {
+            when (englishTranscriptionState.mode) {
                 SasayakiMatchMode.Subtitles -> EnglishSasayakiSubtitleMatchSection(
                     dependencies = matchDependencies,
                     onMatchUpdated = onSubtitleMatchUpdated,
-                    enabled = !isImporting && !transcriptionState.controlsLocked,
+                    enabled = !isImporting && !englishTranscriptionState.controlsLocked,
                     onMatchingChange = onSubtitleMatchingChange,
                 )
                 SasayakiMatchMode.Transcription -> EnglishSasayakiTranscriptionSection(
-                    onOpenSubtitles = { englishMode = SasayakiMatchMode.Subtitles },
+                    showDialogs = active,
+                    state = englishTranscriptionState,
+                    preset = settings.transcriptionPreset,
+                    onPresetChange = { onSettingsChange { current -> current.copy(transcriptionPreset = it) } },
                     enabled = !isImporting && !subtitleMatching,
+                    onStart = onStartEnglishTranscription,
+                    onPause = onPauseEnglishTranscription,
+                    onConfirmDownload = onConfirmEnglishDownload,
+                    onRequestClear = onRequestClearEnglishTranscription,
+                    onDismissClear = onDismissClearEnglishTranscription,
+                    onConfirmClear = onConfirmClearEnglishTranscription,
+                    onRequestDeleteModel = onRequestDeleteEnglishModel,
+                    onDismissDeleteModel = onDismissDeleteEnglishModel,
+                    onConfirmDeleteModel = onConfirmDeleteEnglishModel,
+                    onRestorePreviousSubtitles = onRestoreEnglishPreviousSubtitles,
+                    onOpenSubtitles = { onEnglishMatchModeChange(SasayakiMatchMode.Subtitles) },
                 )
             }
         } else {
             SasayakiMatchModeControl(
                 selected = transcriptionState.mode,
-                enabled = !isImporting && !subtitleMatching && !transcriptionState.controlsLocked,
+                enabled = !isImporting && !subtitleMatching && !activeControlsLocked,
                 onSelected = onMatchModeChange,
                 modifier = Modifier.padding(horizontal = SettingsPageMargin, vertical = 8.dp),
             )
@@ -567,7 +616,7 @@ private fun SasayakiResourcesTab(
                 SasayakiMatchMode.Subtitles -> SasayakiSubtitleMatchSection(
                     dependencies = matchDependencies,
                     onMatchUpdated = onSubtitleMatchUpdated,
-                    enabled = !isImporting && !transcriptionState.controlsLocked,
+                    enabled = !isImporting && !activeControlsLocked,
                     onMatchingChange = onSubtitleMatchingChange,
                 )
                 SasayakiMatchMode.Transcription -> SasayakiTranscriptionSection(
@@ -575,7 +624,7 @@ private fun SasayakiResourcesTab(
                     state = transcriptionState,
                     preset = settings.transcriptionPreset,
                     onPresetChange = { onSettingsChange { current -> current.copy(transcriptionPreset = it) } },
-                    enabled = !isImporting && !subtitleMatching,
+                    enabled = !isImporting && !subtitleMatching && !englishTranscriptionState.anyEnglishRunning,
                     onStart = onStartTranscription,
                     onPause = onPauseTranscription,
                     onConfirmDownload = onConfirmDownload,

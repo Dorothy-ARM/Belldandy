@@ -13,6 +13,7 @@ Release notes for v1.4.0 and earlier are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARC
 - Lapis-EN shows the source sentence above the definition (with optional `ShortSentence` front-card toggle that expands the full sentence) and keeps audio controls beside the reading on mobile.
 - Direct Lapis-EN exports slim dictionary CSS and redundant markup without dropping definition text, preserve conditional/adaptive dictionary styles and focused-sense wrappers, deduplicate repeated first-dictionary pages before omitting reference tabs, and skip the confirmation dialog when a very large entry still needs reduction.
 - English lookups keep the complete sentence across wrapped lines in EPUB paragraphs and highlight the tapped occurrence.
+- English profiles can transcribe audiobooks offline on 64-bit devices, resume from saved progress, export generated subtitles as SRT, and restore previously imported subtitles.
 
 ### Changed
 

@@ -118,9 +118,12 @@ import moe.antimony.hoshi.features.sasayaki.SasayakiCueRevealSource
 import moe.antimony.hoshi.features.sasayaki.SasayakiPlayer
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import moe.antimony.hoshi.features.sasayaki.SasayakiSheet
+import moe.antimony.hoshi.features.english.sasayaki.transcription.EnglishTranscriptionUiState
+import moe.antimony.hoshi.features.english.sasayaki.transcription.EnglishTranscriptionViewModel
 import moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionViewModel
 import moe.antimony.hoshi.features.sasayaki.SasayakiSubtitleExportHost
 import moe.antimony.hoshi.features.sasayaki.SasayakiSubtitleExportViewModel
+import moe.antimony.hoshi.features.english.sasayaki.transcription.rememberEnglishTranscriptionState
 import moe.antimony.hoshi.features.sasayaki.rememberSasayakiTranscriptionState
 import moe.antimony.hoshi.features.sasayaki.SasayakiMatchDependencies
 import moe.antimony.hoshi.features.sasayaki.sasayakiDefaultSheetTab
@@ -232,18 +235,39 @@ fun ReaderWebView(
     var ankiSynchronizationWarning by remember(bookRoot) { mutableStateOf<Throwable?>(null) }
     var pendingSasayakiMatchUpdate by remember(bookRoot) { mutableStateOf<PendingSasayakiMatchUpdate?>(null) }
     val paragraphPlayback = remember(bookRoot) { ReaderParagraphPlaybackState() }
+    val isEnglishContentProfile = contentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId
     val sasayakiTranscriptionViewModel: SasayakiTranscriptionViewModel = hiltViewModel()
+    val englishTranscriptionViewModel: EnglishTranscriptionViewModel = hiltViewModel()
     val sasayakiSubtitleExportViewModel: SasayakiSubtitleExportViewModel = hiltViewModel()
     SasayakiSubtitleExportHost(sasayakiSubtitleExportViewModel)
     val onSasayakiMatchUpdated: (SasayakiMatchData) -> Unit = { data ->
         sasayakiSheetMatchData = data
         pendingSasayakiMatchUpdate = PendingSasayakiMatchUpdate(data)
     }
+    LaunchedEffect(isEnglishContentProfile, bookRoot) {
+        if (isEnglishContentProfile) {
+            sasayakiTranscriptionViewModel.pause()
+        } else {
+            englishTranscriptionViewModel.pause()
+        }
+    }
     val sasayakiTranscriptionState = rememberSasayakiTranscriptionState(
-        root = bookRoot,
+        root = if (isEnglishContentProfile) null else bookRoot,
         audioRepository = sasayakiAudioRepository,
         playback = sasayakiPlayer?.playback,
         viewModel = sasayakiTranscriptionViewModel,
+        matchSource = sasayakiSheetMatchData?.source,
+        onMatchUpdated = { data ->
+            sasayakiSheetMatchData = data
+            pendingSasayakiMatchUpdate = PendingSasayakiMatchUpdate(data)
+        },
+    )
+    val englishTranscriptionState: EnglishTranscriptionUiState = rememberEnglishTranscriptionState(
+        enabled = isEnglishContentProfile,
+        root = bookRoot,
+        audioRepository = sasayakiAudioRepository,
+        playback = sasayakiPlayer?.playback,
+        viewModel = englishTranscriptionViewModel,
         matchSource = sasayakiSheetMatchData?.source,
         onMatchUpdated = { data ->
             sasayakiSheetMatchData = data
@@ -1903,7 +1927,11 @@ fun ReaderWebView(
     val currentSyncMatch = rememberUpdatedState<suspend (String) -> Unit> { key ->
         if (bookRoot?.name?.syncKey() == key) withContext(Dispatchers.Main.immediate) {
             val savedMatch = bookRepository.loadSasayakiMatch(bookRoot)
-            val match = sasayakiTranscriptionViewModel.matchForReader(bookRoot, savedMatch)
+            val match = if (isEnglishContentProfile) {
+                englishTranscriptionViewModel.matchForReader(bookRoot, savedMatch)
+            } else {
+                sasayakiTranscriptionViewModel.matchForReader(bookRoot, savedMatch)
+            }
             sasayakiSheetMatchData = match
             pendingSasayakiMatchUpdate = PendingSasayakiMatchUpdate(match)
         }
@@ -1978,7 +2006,7 @@ fun ReaderWebView(
         keepScreenOnWhileReading = effectiveSettings.keepScreenOnWhileReading,
         sasayakiIsPlaying = sasayakiPlayer?.isPlaying == true || ttsState.playing,
         sasayakiAutoScroll = sasayakiSettings.autoScroll,
-    ) || sasayakiTranscriptionState.running
+    ) || sasayakiTranscriptionState.running || englishTranscriptionState.running
     DisposableEffect(context, keepScreenOn) {
         val window = context.findActivity()?.window
         if (keepScreenOn) {
@@ -2685,6 +2713,8 @@ fun ReaderWebView(
                     onSettingsChange = ::updateSasayakiSettings,
                     transcriptionState = sasayakiTranscriptionState,
                     transcriptionViewModel = sasayakiTranscriptionViewModel,
+                    englishTranscriptionState = englishTranscriptionState,
+                    englishTranscriptionViewModel = englishTranscriptionViewModel,
                     subtitleExportViewModel = sasayakiSubtitleExportViewModel,
                     onDismiss = stateHolder::dismissSasayaki,
                 )

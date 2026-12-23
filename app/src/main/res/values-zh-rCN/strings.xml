@@ -1412,7 +1412,15 @@
     <string name="anki_handle_sense_hint">点按英语释义旁的编号选择一个义项。未选择时留空。</string>
     <string name="anki_handle_selection_sense">划选文本或已选义项</string>
     <string name="anki_handle_selection_sense_hint">优先使用弹窗中划选的文本，其次使用点选的义项。两者都未选时留空。</string>
-    <string name="sasayaki_english_transcription_unavailable_title">端侧语音转录目前仅支持日语</string>
-    <string name="sasayaki_english_transcription_unavailable_message">为避免用日语模型误覆盖已有的英语字幕匹配，英语有声书请使用“字幕”导入 SRT 文件。</string>
     <string name="sasayaki_english_transcription_use_subtitles">使用字幕导入</string>
+    <string name="sasayaki_english_transcription_model_label">LibriHeavy Zipformer Large · INT8</string>
+    <string name="sasayaki_english_transcription_description">离线转写英语有声书并匹配到正文。</string>
+    <string name="sasayaki_english_transcription_download_message">英语离线转写还需下载约 %1$d MiB 的文件（LibriHeavy 英语语音模型及音频解码组件），下载后可离线重复使用。音频不会上传。</string>
+    <string name="sasayaki_english_transcription_error_recognition">英语语音识别无法启动或完成。请重启应用后重试。如果仍然失败，请将「转写性能」设为「低」后重试。</string>
+    <string name="sasayaki_english_transcription_unsupported_abi_title">英语离线转写需要 64 位设备</string>
+    <string name="sasayaki_english_transcription_unsupported_abi">端侧英语语音转写仅支持 64 位 Android 设备。您仍可在「字幕」标签页导入英语 SRT 字幕文件。</string>
+    <string name="sasayaki_english_transcription_restore_subtitles">恢复先前字幕</string>
+    <string name="sasayaki_english_transcription_delete_model">删除模型（%1$d MiB）</string>
+    <string name="sasayaki_english_transcription_delete_model_title">删除英语语音模型？</string>
+    <string name="sasayaki_english_transcription_delete_model_message">仅删除已下载的英语语音模型文件，保留书籍正文匹配结果和已保存的转写进度。</string>
 </resources>

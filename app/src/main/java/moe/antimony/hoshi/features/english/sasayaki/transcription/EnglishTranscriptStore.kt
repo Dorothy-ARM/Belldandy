@@ -1,0 +1,291 @@
+package moe.antimony.hoshi.features.english.sasayaki.transcription
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.Locale
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.epub.SasayakiMatchData
+
+@Serializable
+internal data class EnglishTranscriptCheckpointState(
+    val schemaVersion: Int = SCHEMA_VERSION,
+    val modelId: String,
+    val source: String,
+    val durationSeconds: Double,
+    val resumeSample: Long,
+    val throughSeconds: Double,
+    val committedSegments: Int,
+    val committedBytes: Long,
+    val complete: Boolean,
+    val epubFingerprint: String? = null,
+    val vadNoiseFloorDb: Double? = null,
+) {
+    companion object {
+        const val SCHEMA_VERSION = 1
+    }
+}
+
+@Serializable
+private data class PreviousMatchBackupEnvelope(
+    val epubFingerprint: String? = null,
+    val match: SasayakiMatchData,
+)
+
+@Serializable
+private data class PersistedEnglishSegment(
+    @SerialName("s") val startMs: Long,
+    @SerialName("e") val endMs: Long,
+    @SerialName("rs") val rawStartMs: Long,
+    @SerialName("re") val rawEndMs: Long,
+    @SerialName("t") val tokens: List<String>,
+    @SerialName("m") val tokenTimesMs: List<Long>,
+) {
+    fun toDomain(): EnglishTranscribedSegment = EnglishTranscribedSegment(
+        startMs = startMs,
+        endMs = endMs,
+        rawStartMs = rawStartMs,
+        rawEndMs = rawEndMs,
+        tokens = tokens,
+        tokenTimesMs = tokenTimesMs,
+    )
+
+    companion object {
+        fun fromDomain(segment: EnglishTranscribedSegment): PersistedEnglishSegment = PersistedEnglishSegment(
+            startMs = segment.startMs,
+            endMs = segment.endMs,
+            rawStartMs = segment.rawStartMs,
+            rawEndMs = segment.rawEndMs,
+            tokens = segment.tokens,
+            tokenTimesMs = segment.tokenTimesMs,
+        )
+    }
+}
+
+internal data class LoadedEnglishTranscript(
+    val state: EnglishTranscriptCheckpointState,
+    val segments: List<EnglishTranscribedSegment>,
+) {
+    val isComplete: Boolean get() = state.complete
+    val throughSeconds: Double get() = state.throughSeconds
+    val durationSeconds: Double get() = state.durationSeconds
+    val resumeSample: Long get() = state.resumeSample
+}
+
+/**
+ * Isolated crash-safe checkpoint store under `noBackupFilesDir/BelldandyEnglishAsr/transcripts/`.
+ *
+ * Never touches upstream `sasayaki_transcript.json` or `SasayakiRuntime/`. Uses append-only
+ * `segments.jsonl` paired with an atomically replaced `state.json` carrying `committedBytes`,
+ * so process death mid-write cleanly truncates any partial trailing line on recovery.
+ */
+internal class EnglishTranscriptStore(
+    private val transcriptsRoot: File,
+) {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    fun bookDirectory(bookRoot: File): File = File(transcriptsRoot, bookKey(bookRoot))
+
+    fun loadState(bookRoot: File, expectedEpubFingerprint: String? = null): EnglishTranscriptCheckpointState? {
+        val stateFile = File(bookDirectory(bookRoot), STATE_FILE)
+        if (!stateFile.isFile) return null
+        val parsed = runCatching {
+            json.decodeFromString<EnglishTranscriptCheckpointState>(stateFile.readText(Charsets.UTF_8))
+                .also(::validateState)
+        }.getOrNull() ?: return null
+        if (expectedEpubFingerprint != null && parsed.epubFingerprint != expectedEpubFingerprint) {
+            return null
+        }
+        return parsed
+    }
+
+    fun load(bookRoot: File, expectedEpubFingerprint: String? = null): LoadedEnglishTranscript? {
+        val dir = bookDirectory(bookRoot)
+        val state = loadState(bookRoot, expectedEpubFingerprint) ?: return null
+        val segFile = File(dir, SEGMENTS_FILE)
+        if (state.committedSegments == 0) {
+            return LoadedEnglishTranscript(state, emptyList())
+        }
+        if (!segFile.isFile || segFile.length() < state.committedBytes) return null
+        val bytes = try {
+            RandomAccessFile(segFile, "r").use { raf ->
+                val buf = ByteArray(state.committedBytes.toInt())
+                raf.readFully(buf)
+                buf
+            }
+        } catch (_: Exception) {
+            return null
+        }
+        val segments = ArrayList<EnglishTranscribedSegment>(state.committedSegments)
+        val content = String(bytes, Charsets.UTF_8)
+        for (line in content.lineSequence()) {
+            if (line.isBlank()) continue
+            val parsed = runCatching {
+                json.decodeFromString<PersistedEnglishSegment>(line).toDomain()
+            }.getOrNull() ?: return null
+            if (!isValidSegment(parsed, state.durationSeconds)) return null
+            segments.add(parsed)
+        }
+        if (segments.size != state.committedSegments) return null
+        return LoadedEnglishTranscript(state, segments)
+    }
+
+    /**
+     * Prepares the append log at `committedBytes` (truncating any uncommitted crash tail)
+     * or starts fresh when no compatible checkpoint exists.
+     */
+    fun prepareLog(bookRoot: File, existing: EnglishTranscriptCheckpointState?): Long {
+        val dir = bookDirectory(bookRoot)
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            throw IOException("Cannot create English transcript directory: ${dir.absolutePath}")
+        }
+        val segFile = File(dir, SEGMENTS_FILE)
+        val keepBytes = existing?.committedBytes ?: 0L
+        if (keepBytes == 0L) {
+            if (segFile.exists() && !segFile.delete()) {
+                throw IOException("Cannot reset English segments log")
+            }
+            return 0L
+        }
+        if (!segFile.isFile || segFile.length() < keepBytes) {
+            throw IOException("English transcript log is shorter than committed checkpoint")
+        }
+        if (segFile.length() > keepBytes) {
+            RandomAccessFile(segFile, "rw").use { raf ->
+                raf.setLength(keepBytes)
+                raf.fd.sync()
+            }
+        }
+        return keepBytes
+    }
+
+    /** Appends newly recognized segments, fsyncs the log, and atomically commits `state.json`. */
+    fun commitBatch(
+        bookRoot: File,
+        appendedSegments: List<EnglishTranscribedSegment>,
+        previousCommittedBytes: Long,
+        nextStateWithoutBytes: EnglishTranscriptCheckpointState,
+    ): EnglishTranscriptCheckpointState {
+        val dir = bookDirectory(bookRoot)
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            throw IOException("Cannot create English transcript directory: ${dir.absolutePath}")
+        }
+        val segFile = File(dir, SEGMENTS_FILE)
+        var newCommittedBytes = previousCommittedBytes
+        if (appendedSegments.isNotEmpty()) {
+            val payload = buildString {
+                for (segment in appendedSegments) {
+                    append(json.encodeToString(PersistedEnglishSegment.fromDomain(segment)))
+                    append('\n')
+                }
+            }.toByteArray(Charsets.UTF_8)
+            RandomAccessFile(segFile, "rw").use { raf ->
+                if (raf.length() != previousCommittedBytes) {
+                    raf.setLength(previousCommittedBytes)
+                }
+                raf.seek(previousCommittedBytes)
+                raf.write(payload)
+                raf.fd.sync()
+                newCommittedBytes = raf.filePointer
+            }
+        }
+        val committed = nextStateWithoutBytes.copy(committedBytes = newCommittedBytes)
+        validateState(committed)
+        atomicWriteText(File(dir, STATE_FILE), json.encodeToString(committed))
+        return committed
+    }
+
+    fun savePreviousMatchBackup(bookRoot: File, match: SasayakiMatchData, epubFingerprint: String? = null) {
+        val dir = bookDirectory(bookRoot)
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            throw IOException("Cannot create English transcript directory")
+        }
+        val envelope = PreviousMatchBackupEnvelope(epubFingerprint = epubFingerprint, match = match)
+        atomicWriteText(File(dir, PREVIOUS_MATCH_FILE), json.encodeToString(envelope))
+    }
+
+    fun loadPreviousMatchBackup(bookRoot: File, expectedEpubFingerprint: String? = null): SasayakiMatchData? {
+        val file = File(bookDirectory(bookRoot), PREVIOUS_MATCH_FILE)
+        if (!file.isFile) return null
+        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return null
+        val envelope = runCatching { json.decodeFromString<PreviousMatchBackupEnvelope>(text) }.getOrNull()
+        if (envelope != null) {
+            if (expectedEpubFingerprint != null && envelope.epubFingerprint != expectedEpubFingerprint) {
+                return null
+            }
+            return envelope.match
+        }
+        if (expectedEpubFingerprint != null) return null
+        return runCatching { json.decodeFromString<SasayakiMatchData>(text) }.getOrNull()
+    }
+
+    fun clearPreviousMatchBackup(bookRoot: File) {
+        Files.deleteIfExists(File(bookDirectory(bookRoot), PREVIOUS_MATCH_FILE).toPath())
+    }
+
+    fun clearAllBookData(bookRoot: File) {
+        bookDirectory(bookRoot).deleteRecursively()
+    }
+
+    fun clear(bookRoot: File) {
+        val dir = bookDirectory(bookRoot)
+        Files.deleteIfExists(File(dir, STATE_FILE).toPath())
+        Files.deleteIfExists(File(dir, SEGMENTS_FILE).toPath())
+        if (dir.isDirectory && dir.list().isNullOrEmpty()) {
+            dir.delete()
+        }
+    }
+
+    private fun atomicWriteText(target: File, text: String) {
+        val parent = target.parentFile ?: throw IOException("Missing parent directory for ${target.name}")
+        val temp = File.createTempFile(".${target.name}-", ".tmp", parent)
+        try {
+            FileOutputStream(temp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private fun validateState(state: EnglishTranscriptCheckpointState) {
+        require(state.schemaVersion == EnglishTranscriptCheckpointState.SCHEMA_VERSION)
+        require(state.modelId.isNotBlank() && state.source.isNotBlank())
+        require(state.durationSeconds.isFinite() && state.durationSeconds > 0.0)
+        require(state.resumeSample >= 0L)
+        require(state.throughSeconds.isFinite() && state.throughSeconds in 0.0..(state.durationSeconds + 1.5))
+        require(state.committedSegments >= 0 && state.committedBytes >= 0L)
+    }
+
+    private fun isValidSegment(segment: EnglishTranscribedSegment, durationSeconds: Double): Boolean {
+        val limitMs = ((durationSeconds + 2.0) * 1000.0).toLong()
+        if (segment.startMs < 0L || segment.endMs < segment.startMs || segment.endMs > limitMs) return false
+        if (segment.tokens.size != segment.tokenTimesMs.size) return false
+        var prev = -1L
+        for (t in segment.tokenTimesMs) {
+            if (t < 0L || t < prev || t > limitMs) return false
+            prev = t
+        }
+        return true
+    }
+
+    companion object {
+        private const val STATE_FILE = "state.json"
+        private const val SEGMENTS_FILE = "segments.jsonl"
+        private const val PREVIOUS_MATCH_FILE = "previous-match.json"
+
+        fun bookKey(bookRoot: File): String {
+            val canonical = runCatching { bookRoot.canonicalPath }.getOrDefault(bookRoot.absolutePath)
+            val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+            return digest.take(16).joinToString("") { String.format(Locale.US, "%02x", it) }
+        }
+    }
+}

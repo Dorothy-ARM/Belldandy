@@ -1,0 +1,295 @@
+package moe.antimony.hoshi.features.english.sasayaki.transcription
+
+import java.io.File
+import java.nio.file.Files
+import moe.antimony.hoshi.epub.EpubBook
+import moe.antimony.hoshi.epub.EpubChapter
+import moe.antimony.hoshi.epub.SasayakiMatch
+import moe.antimony.hoshi.epub.SasayakiMatchData
+import moe.antimony.hoshi.epub.SasayakiMatchSource
+import moe.antimony.hoshi.features.sasayaki.EnglishSasayakiCueAudioRangeResolver
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EnglishTranscriptStoreAndAlignerTest {
+    @Test
+    fun transcriptStoreRecoversFromTornCrashTailAndPreservesBackup() {
+        val tempDir = Files.createTempDirectory("en-asr-store-test").toFile()
+        try {
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val bookRoot = File(tempDir, "book-a").apply { mkdirs() }
+
+            val seg1 = EnglishTranscribedSegment(
+                startMs = 0L,
+                endMs = 2000L,
+                rawStartMs = 100L,
+                rawEndMs = 1800L,
+                tokens = listOf(" Hello", " world", "."),
+                tokenTimesMs = listOf(120L, 600L, 1100L),
+            )
+            val seg2 = EnglishTranscribedSegment(
+                startMs = 2500L,
+                endMs = 5000L,
+                rawStartMs = 2600L,
+                rawEndMs = 4800L,
+                tokens = listOf(" Second", " line", "."),
+                tokenTimesMs = listOf(2700L, 3200L, 4000L),
+            )
+
+            val initialBytes = store.prepareLog(bookRoot, null)
+            assertEquals(0L, initialBytes)
+
+            val state1 = store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(seg1),
+                previousCommittedBytes = initialBytes,
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "model-v1",
+                    source = "file:///book.m4b",
+                    durationSeconds = 100.0,
+                    resumeSample = 32_000L,
+                    throughSeconds = 2.0,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = false,
+                ),
+            )
+            assertTrue(state1.committedBytes > 0L)
+
+            // Simulate power loss leaving a torn uncommitted JSON line at EOF.
+            val logFile = File(store.bookDirectory(bookRoot), "segments.jsonl")
+            logFile.appendText("{\"s\":9999,\"e\":12000,\"broken")
+
+            val loaded = store.load(bookRoot)
+            assertNotNull(loaded)
+            assertEquals(1, loaded!!.segments.size)
+            assertEquals(seg1, loaded.segments[0])
+
+            val cleanedBytes = store.prepareLog(bookRoot, loaded.state)
+            assertEquals(state1.committedBytes, cleanedBytes)
+            assertEquals(state1.committedBytes, logFile.length())
+
+            val state2 = store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(seg2),
+                previousCommittedBytes = cleanedBytes,
+                nextStateWithoutBytes = state1.copy(
+                    resumeSample = 80_000L,
+                    throughSeconds = 5.0,
+                    committedSegments = 2,
+                    complete = true,
+                ),
+            )
+            val reloaded2 = store.load(bookRoot)
+            assertNotNull(reloaded2)
+            assertEquals(2, reloaded2!!.segments.size)
+            assertTrue(reloaded2.isComplete)
+            assertEquals(seg2, reloaded2.segments[1])
+            assertEquals(state2.committedBytes, logFile.length())
+
+            // External subtitle backup survives clear() and restores cleanly.
+            val backup = SasayakiMatchData(
+                matches = listOf(SasayakiMatch("0", 0.0, 2.0, "Hello world.", 0, 0, 10)),
+                unmatched = 0,
+                source = SasayakiMatchSource.Subtitles,
+            )
+            store.savePreviousMatchBackup(bookRoot, backup)
+            store.clear(bookRoot)
+            assertNull(store.load(bookRoot))
+            assertEquals(backup, store.loadPreviousMatchBackup(bookRoot))
+            store.clearPreviousMatchBackup(bookRoot)
+            assertNull(store.loadPreviousMatchBackup(bookRoot))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun transcriptStoreRejectsCheckpointAndBackupWhenEpubFingerprintChanges() {
+        val tempDir = Files.createTempDirectory("en-asr-fp-test").toFile()
+        try {
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val bookRoot = File(tempDir, "book-fp").apply { mkdirs() }
+            val seg = EnglishTranscribedSegment(
+                startMs = 0L,
+                endMs = 2000L,
+                rawStartMs = 100L,
+                rawEndMs = 1800L,
+                tokens = listOf(" Hello", "."),
+                tokenTimesMs = listOf(120L, 600L),
+            )
+            val fpV1 = "book-id|v1.epub:1000:10"
+            val fpV2 = "book-id|v2.epub:1024:20"
+            val initialBytes = store.prepareLog(bookRoot, null)
+            store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(seg),
+                previousCommittedBytes = initialBytes,
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "model-v1",
+                    source = "file:///book.m4b",
+                    durationSeconds = 30.0,
+                    resumeSample = 32_000L,
+                    throughSeconds = 2.0,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = false,
+                    epubFingerprint = fpV1,
+                    vadNoiseFloorDb = -62.5,
+                ),
+            )
+            val backup = SasayakiMatchData(
+                matches = listOf(SasayakiMatch("0", 0.0, 2.0, "Hello.", 0, 0, 6)),
+                unmatched = 0,
+                source = SasayakiMatchSource.Subtitles,
+            )
+            store.savePreviousMatchBackup(bookRoot, backup, epubFingerprint = fpV1)
+
+            val loadedV1 = store.load(bookRoot, expectedEpubFingerprint = fpV1)
+            assertNotNull(loadedV1)
+            assertEquals(-62.5, loadedV1!!.state.vadNoiseFloorDb!!, 1e-6)
+            assertEquals(backup, store.loadPreviousMatchBackup(bookRoot, expectedEpubFingerprint = fpV1))
+
+            assertNull(store.loadState(bookRoot, expectedEpubFingerprint = fpV2))
+            assertNull(store.load(bookRoot, expectedEpubFingerprint = fpV2))
+            assertNull(store.loadPreviousMatchBackup(bookRoot, expectedEpubFingerprint = fpV2))
+
+            store.clearAllBookData(bookRoot)
+            assertNull(store.loadState(bookRoot))
+            assertNull(store.loadPreviousMatchBackup(bookRoot))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun incrementalAlignerLocksPrefixMatchesFullResultAndSupportsAnkiAudioExpansion() {
+        val sentences = listOf(
+            "Dorothy lived in the midst of the great Kansas prairies with Uncle Henry.",
+            "Uncle Henry was a farmer and Aunt Em was the farmer's wife.",
+            "Their house was small because the lumber to build it had to be carried by wagon many miles.",
+            "There were four walls a floor and a roof which made one room.",
+            "In this room stood a rusty looking cooking stove a cupboard for the dishes and a table.",
+            "Uncle Henry and Aunt Em had a big bed in one corner and Dorothy had a little bed in another corner.",
+            "There was no garret at all and no cellar except a small hole dug in the ground.",
+            "When Dorothy stood in the doorway and looked around she could see nothing but the great gray prairie.",
+            "Not a tree nor a house broke the broad sweep of flat country that reached to the edge of the sky.",
+            "The sun had baked the plowed land into a gray mass with little cracks running through it.",
+        )
+        val html = "<html><body>" + sentences.joinToString("") { "<p>$it</p>" } + "</body></html>"
+        val book = EpubBook(
+            title = "Wizard of Oz Test",
+            language = "en",
+            chapters = listOf(EpubChapter("ch0", "ch0.xhtml", "application/xhtml+xml", html)),
+        )
+
+        val segments = sentences.mapIndexed { idx, sentence ->
+            val startMs = idx * 4_000L
+            val words = sentence.split(" ").mapIndexed { wi, w -> if (wi == 0) w else " $w" }
+            val times = words.indices.map { wi -> startMs + 200L + wi * 200L }
+            EnglishTranscribedSegment(
+                startMs = startMs,
+                endMs = startMs + 3_800L,
+                rawStartMs = startMs + 100L,
+                rawEndMs = startMs + 3_500L,
+                tokens = words,
+                tokenTimesMs = times,
+            )
+        }
+
+        val aligner = EnglishIncrementalAligner(book, mutableTailCues = 3)
+        val partial = aligner.alignIncremental(segments.take(6))
+        assertEquals(6, partial.matches.size)
+        assertEquals(SasayakiMatchSource.Transcription, partial.source)
+        assertTrue(partial.matches.all { it.id == "${it.chapterIndex}-${it.start}" })
+
+        val incrementalFull = aligner.alignIncremental(segments)
+        val finalFull = aligner.alignFinal(segments)
+        assertEquals(sentences.size, incrementalFull.matches.size)
+        assertEquals(sentences.size, finalFull.matches.size)
+        assertEquals(finalFull.matches.map { it.start to it.length }, incrementalFull.matches.map { it.start to it.length })
+
+        // Verify Anki audio resolver activates English fuzzy expansion for Transcription cues
+        // even when ASR cue text has minor transcription errors ("mist" vs "midst", "M" vs "Em").
+        val fuzzyMatches = finalFull.matches.toMutableList()
+        fuzzyMatches[0] = fuzzyMatches[0].copy(
+            text = "Dorothy lived in the mist of the great Kansas prairies with Uncle Henry",
+        )
+        fuzzyMatches[1] = fuzzyMatches[1].copy(
+            text = "Uncle Henry was a farmer and Aunt M was the farmers wife",
+        )
+        val fuzzyData = finalFull.copy(matches = fuzzyMatches)
+        val combinedSentence = "${sentences[0]} ${sentences[1]}"
+        val range = EnglishSasayakiCueAudioRangeResolver.resolve(fuzzyData, fuzzyMatches[0], combinedSentence, delay = 0.0)
+        assertEquals(fuzzyMatches[0].startTime, range.startTime, 1e-6)
+        assertEquals(fuzzyMatches[1].endTime, range.endTime, 1e-6)
+    }
+
+    @Test
+    fun incrementalAlignerRecoversAcrossLargeChapterSkip() {
+        val ch0Sentences = (1..8).map { i ->
+            "Chapter zero narrative line number $i describes the bright morning harbor before departure."
+        }
+        val skippedPadding = (1..260).joinToString("") { i ->
+            "<p>Skipped interlude paragraph $i contains completely unrelated archival maritime inventory records " +
+                "cataloging timber, lanterns, compasses, and canvas sails across warehouse aisle $i.</p>"
+        }
+        assertTrue("Skipped chapter must exceed 16384-char local resync window", skippedPadding.length > 20_000)
+        val ch2Sentences = listOf(
+            "Elizabeth stepped onto the cobbled stone quay as autumn rain fell across Bristol.",
+            "The steamship whistle echoed across the darkened river estuary toward the open channel.",
+            "Passengers hurried beneath dripping umbrellas while porters wheeled heavy leather trunks.",
+            "Captainalloway checked the brass chronometer beside the lantern on the wooden bridge.",
+            "Deckhands coiled wet hemp hawser lines around iron bollards near the bowsprit.",
+            "Coal smoke drifted low above the slate roofs and brick chimneys along the waterfront.",
+            "A telegraph messenger sprinted up the gangplank clutching a sealed wax envelope.",
+            "Inside the warm dining saloon musicians tuned violins beside polished mahogany tables.",
+            "The pilot boat cast off smoothly and guided the hull past the outer breakwater lighthouse.",
+            "Soon the rolling Atlantic swell lifted the bow steadily into the twilight horizon.",
+        )
+
+        val book = EpubBook(
+            title = "Chapter Skip Test",
+            language = "en",
+            chapters = listOf(
+                EpubChapter("ch0", "ch0.xhtml", "application/xhtml+xml", "<html><body>" + ch0Sentences.joinToString("") { "<p>$it</p>" } + "</body></html>"),
+                EpubChapter("ch1", "ch1.xhtml", "application/xhtml+xml", "<html><body>$skippedPadding</body></html>"),
+                EpubChapter("ch2", "ch2.xhtml", "application/xhtml+xml", "<html><body>" + ch2Sentences.joinToString("") { "<p>$it</p>" } + "</body></html>"),
+            ),
+        )
+
+        fun toSegments(lines: List<String>, startIdx: Int): List<EnglishTranscribedSegment> = lines.mapIndexed { offset, sentence ->
+            val idx = startIdx + offset
+            val startMs = idx * 4_000L
+            val words = sentence.split(" ").mapIndexed { wi, w -> if (wi == 0) w else " $w" }
+            val times = words.indices.map { wi -> startMs + 200L + wi * 180L }
+            EnglishTranscribedSegment(
+                startMs = startMs,
+                endMs = startMs + 3_800L,
+                rawStartMs = startMs + 100L,
+                rawEndMs = startMs + 3_500L,
+                tokens = words,
+                tokenTimesMs = times,
+            )
+        }
+
+        val ch0Segs = toSegments(ch0Sentences, 0)
+        val ch2Segs = toSegments(ch2Sentences, ch0Sentences.size)
+        val aligner = EnglishIncrementalAligner(book, mutableTailCues = 2, chapterSkipResyncThreshold = 6)
+
+        val afterCh0 = aligner.alignIncremental(ch0Segs)
+        assertEquals(ch0Sentences.size, afterCh0.matches.size)
+        assertTrue(afterCh0.matches.all { it.chapterIndex == 0 })
+
+        // Now jump straight over >20,000-character Chapter 1 into Chapter 2.
+        val afterSkip = aligner.alignIncremental(ch0Segs + ch2Segs)
+        val ch2Matches = afterSkip.matches.filter { it.chapterIndex == 2 }
+        assertTrue(
+            "Expected incremental aligner to re-anchor in Chapter 2 after >20k skip, got ${ch2Matches.size} matches",
+            ch2Matches.size >= 8,
+        )
+    }
+}

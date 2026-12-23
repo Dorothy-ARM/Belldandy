@@ -42,3 +42,6 @@
 -keep class moe.antimony.hoshi.features.sasayaki.transcription.NativeSasayakiAudio { *; }
 
 -keep class moe.antimony.hoshi.features.sasayaki.transcription.NakuruNative** { *; }
+
+# ONNX Runtime JNI looks up ai.onnxruntime classes, fields, and callbacks by JVM name.
+-keep class ai.onnxruntime.** { *; }
