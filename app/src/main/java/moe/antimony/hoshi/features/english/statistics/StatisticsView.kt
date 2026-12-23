@@ -6,11 +6,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,13 +20,16 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -38,9 +43,12 @@ import moe.antimony.hoshi.navigation.MainShellLayoutSpec
 import moe.antimony.hoshi.navigation.MainTabHeadingScaffold
 import moe.antimony.hoshi.ui.ErrorDetailsText
 import moe.antimony.hoshi.ui.HoshiAlertDialog
+import moe.antimony.hoshi.ui.HoshiButton
 import moe.antimony.hoshi.ui.HoshiPageLoading
 import moe.antimony.hoshi.ui.HoshiTabRow
 import moe.antimony.hoshi.ui.asString
+import moe.antimony.hoshi.ui.theme.hoshiContainerBorder
+import moe.antimony.hoshi.ui.theme.hoshiSurfaces
 
 private const val BookPageSize = 5
 
@@ -61,6 +69,7 @@ internal fun StatisticsView(
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
+    var confirmAssignUnclassifiedToJapanese by rememberSaveable { mutableStateOf(false) }
 
     LifecycleResumeEffect(viewModel) {
         viewModel.onResume()
@@ -76,6 +85,34 @@ internal fun StatisticsView(
             },
             dismissButton = {
                 TextButton(onClick = viewModel::dismissLoadError) { Text(stringResource(R.string.action_close)) }
+            },
+        )
+    }
+
+    if (confirmAssignUnclassifiedToJapanese && uiState.unclassifiedBooks.isNotEmpty()) {
+        val count = uiState.unclassifiedBooks.size
+        HoshiAlertDialog(
+            onDismissRequest = { confirmAssignUnclassifiedToJapanese = false },
+            title = { Text(stringResource(R.string.statistics_unclassified_assign_confirm_title)) },
+            text = { Text(pluralStringResource(R.plurals.statistics_unclassified_assign_confirm_message, count, count)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmAssignUnclassifiedToJapanese = false
+                        viewModel.onEvent(
+                            StatisticsEvent.AssignAllUnclassifiedToLanguage(
+                                ContentLanguageProfile.JapaneseLanguageId,
+                            ),
+                        )
+                    },
+                ) {
+                    Text(stringResource(R.string.statistics_unclassified_assign_japanese))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmAssignUnclassifiedToJapanese = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             },
         )
     }
@@ -114,20 +151,10 @@ internal fun StatisticsView(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                val showLanguageFilter = uiState.availableLanguages.size > 1 ||
-                    ContentLanguageProfile.EnglishLanguageId in uiState.availableLanguages
+                val showLanguageFilter = showStatisticsLanguageFilter(uiState.availableLanguages)
                 if (showLanguageFilter) {
                     val languageOptions = listOf<String?>(null) + uiState.availableLanguages
-                    val languageLabels = languageOptions.map { languageId ->
-                        if (languageId == null) {
-                            stringResource(R.string.statistics_language_all)
-                        } else {
-                            ContentLanguageProfile.fromDictionaryLanguageId(languageId)
-                                ?.displayNameRes
-                                ?.let { stringResource(it) }
-                                ?: languageId
-                        }
-                    }
+                    val languageLabels = languageOptions.map { statisticsLanguageLabel(it) }
                     HoshiTabRow(
                         labels = languageLabels,
                         selectedIndex = languageOptions.indexOf(uiState.selectedLanguageId).coerceAtLeast(0),
@@ -139,6 +166,12 @@ internal fun StatisticsView(
                         },
                     )
                 }
+                if (uiState.selectedLanguageId == StatisticsUnknownLanguageId && uiState.unclassifiedBooks.isNotEmpty()) {
+                    UnclassifiedBooksCard(
+                        bookCount = uiState.unclassifiedBooks.size,
+                        onAssignAllToJapanese = { confirmAssignUnclassifiedToJapanese = true },
+                    )
+                }
                 TodayStatisticsSection(
                     today = uiState.today,
                     history = uiState.history,
@@ -147,6 +180,7 @@ internal fun StatisticsView(
                     targetEditor = uiState.settings,
                     onEvent = viewModel::onEvent,
                     usesWords = uiState.usesWords,
+                    selectedLanguageId = uiState.selectedLanguageId,
                 )
             },
             reading = {
@@ -163,11 +197,48 @@ internal fun StatisticsView(
                             visibleCount = visibleBooks,
                             onShowMore = { visibleBooks += BookPageSize },
                             onOpenBook = onOpenBook,
+                            selectedLanguageId = uiState.selectedLanguageId,
                         )
                     }
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun UnclassifiedBooksCard(
+    bookCount: Int,
+    onAssignAllToJapanese: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = hoshiSurfaces.group,
+        border = hoshiContainerBorder(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = pluralStringResource(R.plurals.statistics_unclassified_banner_title, bookCount, bookCount),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = hoshiSurfaces.content,
+            )
+            Text(
+                text = stringResource(R.string.statistics_unclassified_banner_message),
+                style = MaterialTheme.typography.bodySmall,
+                color = hoshiSurfaces.muted,
+            )
+            HoshiButton(
+                onClick = onAssignAllToJapanese,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.statistics_unclassified_assign_japanese))
+            }
+        }
     }
 }
 

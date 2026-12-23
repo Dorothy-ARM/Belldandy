@@ -59,6 +59,18 @@ internal object StatisticsTargetDefaults {
     const val DailyDurationTargetStepMinutes = 5
 }
 
+internal data class StatisticsLanguageShare(
+    val languageId: String,
+    val characters: Int,
+    val readingSeconds: Double,
+)
+
+internal data class UnclassifiedStatisticsBook(
+    val folder: String,
+    val title: String,
+    val titleHints: List<String> = emptyList(),
+)
+
 internal data class StatisticsBookContribution(
     val bookId: String,
     val folder: String = bookId,
@@ -69,6 +81,8 @@ internal data class StatisticsBookContribution(
     val readingSeconds: Double,
     val epubRemoved: Boolean = false,
     val languageId: String? = null,
+    val languageSource: StatisticsLanguageSource = StatisticsLanguageSource.Unknown,
+    val titleHints: List<String> = emptyList(),
 )
 
 internal data class StatisticsDayAggregate(
@@ -87,6 +101,7 @@ internal data class StatisticsRangeSummary(
     val targetProgressPercent: Int,
     val averageReadingSecondsPerBucket: Double = 0.0,
     val averageReadingTimeChangePercent: Double? = null,
+    val languageShares: List<StatisticsLanguageShare> = emptyList(),
 )
 
 internal data class TodayStatisticsUi(
@@ -96,6 +111,7 @@ internal data class TodayStatisticsUi(
     val readingSeconds: Double,
     val averageSpeedPerHour: Int,
     val dailyStreakDays: Int,
+    val languageShares: List<StatisticsLanguageShare> = emptyList(),
 )
 
 internal data class StatisticsTrendPoint(
@@ -115,6 +131,7 @@ internal data class BookDistributionRow(
     val timeFraction: Float,
     val epubRemoved: Boolean = false,
     val languageId: String? = null,
+    val languageSource: StatisticsLanguageSource = StatisticsLanguageSource.Unknown,
 )
 
 internal data class StatisticsHeatmapDayUi(
@@ -188,6 +205,7 @@ internal data class StatisticsUiState(
     val loadError: UiText? = null,
     val availableLanguages: List<String> = emptyList(),
     val selectedLanguageId: String? = null,
+    val unclassifiedBooks: List<UnclassifiedStatisticsBook> = emptyList(),
 ) {
     val usesWords: Boolean
         get() = isWordMetricLanguage(selectedLanguageId)
@@ -205,4 +223,5 @@ internal sealed interface StatisticsEvent {
     data class SelectRangeMode(val mode: StatisticsRangeMode) : StatisticsEvent
     data class SelectPeriodPage(val index: Int) : StatisticsEvent
     data class SelectTrendBucket(val key: String?) : StatisticsEvent
+    data class AssignAllUnclassifiedToLanguage(val languageId: String) : StatisticsEvent
 }

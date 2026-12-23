@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.di.DefaultDispatcher
 import moe.antimony.hoshi.features.reader.ReaderSettingsRepository
 import moe.antimony.hoshi.features.sync.SyncReloadScheduler
@@ -185,8 +184,7 @@ internal class StatisticsViewModel internal constructor(
                 val loaded = repository.loadSnapshot()
                 if (generation == reloadGeneration) {
                     val availableLanguages = availableStatisticsLanguages(loaded.days)
-                    val showLanguageFilter = availableLanguages.size > 1 ||
-                        ContentLanguageProfile.EnglishLanguageId in availableLanguages
+                    val showLanguageFilter = showStatisticsLanguageFilter(availableLanguages)
                     selection.update { current ->
                         val selected = current.selectedLanguageId
                         if (selected != null && (!showLanguageFilter || selected !in availableLanguages)) {
@@ -262,6 +260,29 @@ internal class StatisticsViewModel internal constructor(
                     selectedBucketKey = event.key.takeUnless { it == current.selectedBucketKey },
                 ) else current
             }
+            is StatisticsEvent.AssignAllUnclassifiedToLanguage -> assignAllUnclassified(event.languageId)
+        }
+    }
+
+    private fun assignAllUnclassified(languageId: String) {
+        val books = uiState.value.unclassifiedBooks
+        if (books.isEmpty()) return
+        scope.launch {
+            try {
+                val entries = books.associate { book ->
+                    val hints = (book.titleHints + book.title).map(String::trim).filter(String::isNotEmpty).distinct()
+                    book.folder to StatisticsLanguageOverrideEntry(
+                        languageId = languageId,
+                        titleHint = hints.firstOrNull(),
+                        titleHints = hints,
+                    )
+                }
+                repository.setBookLanguageOverridesIfAbsent(entries)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showLoadError(UiText.Resource(R.string.statistics_operation_failed).withErrorDetails(error))
+            }
         }
     }
 
@@ -318,10 +339,10 @@ private fun buildStatisticsUiState(
     val snapshot = loadedSnapshot ?: StatisticsSnapshot(days = emptyList(), availableYears = emptyList())
     val today = selection.today
     val availableLanguages = availableStatisticsLanguages(snapshot.days)
-    val showLanguageFilter = availableLanguages.size > 1 ||
-        ContentLanguageProfile.EnglishLanguageId in availableLanguages
+    val showLanguageFilter = showStatisticsLanguageFilter(availableLanguages)
     val effectiveLanguageId = selection.selectedLanguageId
         ?.takeIf { showLanguageFilter && it in availableLanguages }
+    val unclassifiedBooks = unclassifiedBooksInDays(snapshot.days)
     val usesWords = isWordMetricLanguage(effectiveLanguageId)
     val cached = previous?.takeIf { it.selectedLanguageId == effectiveLanguageId }
     val scopedDays = filterStatisticsDaysByLanguage(snapshot.days, effectiveLanguageId)
@@ -390,5 +411,6 @@ private fun buildStatisticsUiState(
         ),
         availableLanguages = availableLanguages,
         selectedLanguageId = effectiveLanguageId,
+        unclassifiedBooks = unclassifiedBooks,
     )
 }

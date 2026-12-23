@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.english.statistics
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Translate
 import moe.antimony.hoshi.ui.HoshiEditDialog
 import moe.antimony.hoshi.ui.HoshiDestructiveButton
 import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
@@ -21,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.ui.ErrorDetailsText
 import moe.antimony.hoshi.ui.ConfigureOverlayWindow
 import moe.antimony.hoshi.epub.ReadingSession
@@ -71,6 +75,7 @@ internal fun StatisticsBookView(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var confirmDeleteAll by rememberSaveable { mutableStateOf(false) }
+    var showLanguagePicker by rememberSaveable { mutableStateOf(false) }
     // The incoming entry is STARTED while the previous page is still visible.
     LifecycleStartEffect(viewModel, folder) {
         val observer = viewModel.observeBook(folder)
@@ -98,6 +103,26 @@ internal fun StatisticsBookView(
                 state.sessionDays.isEmpty() -> item { Text(stringResource(R.string.statistics_no_reading_records)) }
                 else -> {
                     val usesWords = isWordMetricLanguage(book.languageId)
+                    item(key = "language-assignment") {
+                        SettingsGroup(Modifier.padding(bottom = SettingsGroupSpacing)) {
+                            SettingsItem(
+                                enabled = !state.isSaving,
+                                onClick = { showLanguagePicker = true },
+                                leadingContent = { Icon(Icons.Rounded.Translate, null) },
+                                headlineContent = { Text(stringResource(R.string.statistics_book_language_label)) },
+                                supportingContent = {
+                                    Text(statisticsLanguageSourceLabel(book.languageSource))
+                                },
+                                trailingContent = {
+                                    Text(
+                                        statisticsLanguageLabel(book.languageId ?: StatisticsUnknownLanguageId),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                            )
+                        }
+                    }
                     state.sessionDays.entries.forEachIndexed { index, (date, entries) ->
                         item(key = date.toEpochDay(), contentType = "day") {
                             SectionTitle(
@@ -137,6 +162,23 @@ internal fun StatisticsBookView(
         onDismiss = { confirmDeleteAll = false },
         onConfirm = viewModel::deleteAll,
     )
+    if (showLanguagePicker) {
+        val currentBook = state.book
+        if (currentBook != null) {
+            StatisticsBookLanguageDialog(
+                currentLanguageId = if (currentBook.languageSource == StatisticsLanguageSource.UserOverride) {
+                    currentBook.languageId
+                } else {
+                    null
+                },
+                onSelect = { selected ->
+                    showLanguagePicker = false
+                    viewModel.setLanguageOverride(selected)
+                },
+                onDismiss = { showLanguagePicker = false },
+            )
+        }
+    }
     state.draft?.let { draft ->
         StatisticsSessionEditorDialog(
             draft = draft,
@@ -250,7 +292,11 @@ private fun StatisticsSessionRow(
         supportingContent = {
             Text(
                 if (usesWords) {
-                    formatStatisticsWords(statisticsDisplayCount(statistic.charactersRead, usesWords = true))
+                    stringResource(
+                        R.string.statistics_words_with_chars_format,
+                        formatStatisticsWords(statisticsDisplayCount(statistic.charactersRead, usesWords = true)),
+                        formatStatisticsGroupedCount(statistic.charactersRead),
+                    )
                 } else {
                     formatStatisticsGroupedCount(statistic.charactersRead)
                 },
@@ -271,3 +317,64 @@ private fun StatisticsSessionRow(
 
 private fun statisticsEditorDate(startedAt: Long): String =
     Instant.ofEpochMilli(startedAt).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT))
+
+@Composable
+private fun statisticsLanguageSourceLabel(source: StatisticsLanguageSource): String = stringResource(
+    when (source) {
+        StatisticsLanguageSource.UserOverride -> R.string.statistics_book_language_source_override
+        StatisticsLanguageSource.ExplicitProfile -> R.string.statistics_book_language_source_profile
+        StatisticsLanguageSource.BookMetadata -> R.string.statistics_book_language_source_metadata
+        StatisticsLanguageSource.TitleInference -> R.string.statistics_book_language_source_title
+        StatisticsLanguageSource.Unknown -> R.string.statistics_book_language_source_unknown
+    },
+)
+
+@Composable
+private fun StatisticsBookLanguageDialog(
+    currentLanguageId: String?,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val options = listOf<String?>(
+        null,
+        ContentLanguageProfile.JapaneseLanguageId,
+        ContentLanguageProfile.EnglishLanguageId,
+        ContentLanguageProfile.ChineseLanguageId,
+        ContentLanguageProfile.KoreanLanguageId,
+        StatisticsOtherLanguageId,
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.statistics_book_language_label)) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                options.forEach { option ->
+                    val label = if (option == null) {
+                        stringResource(R.string.statistics_book_language_auto)
+                    } else {
+                        statisticsLanguageLabel(option)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(option) }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RadioButton(
+                            selected = currentLanguageId == option,
+                            onClick = { onSelect(option) },
+                        )
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close))
+            }
+        },
+    )
+}

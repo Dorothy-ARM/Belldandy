@@ -7,17 +7,35 @@ import moe.antimony.hoshi.features.reader.ReaderWebAssets
 import moe.antimony.hoshi.webview.SelectionLanguageAssets
 
 // The original asset caches are immutable. No global "current language" is stored.
-internal fun ReaderWebAssets.forProfile(context: Context, profile: ContentLanguageProfile): ReaderWebAssets =
+internal fun ReaderWebAssets.forProfile(
+    context: Context,
+    profile: ContentLanguageProfile,
+    typographyPolicy: EnglishTypographyPolicy = EnglishTypographyPolicy.Disabled,
+): ReaderWebAssets =
     if (profile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
         val scripts = EnglishScripts.load(context)
-        copy(languageAssets = scripts.languages, selectionJs = scripts.selection)
+        val extraCss = when {
+            !typographyPolicy.enabled -> null
+            typographyPolicy.automaticHyphenation -> scripts.typographyJustifyCss
+            typographyPolicy.paragraphTextWrapPretty -> scripts.typographyRaggedCss
+            else -> null
+        }
+        copy(
+            languageAssets = scripts.languages,
+            selectionJs = scripts.selection,
+            readerCss = if (extraCss != null) "$readerCss\n$extraCss" else readerCss,
+        )
     } else this
 
 internal fun LookupPopupAssets.forProfile(context: Context, profile: ContentLanguageProfile): LookupPopupAssets =
     if (profile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
         val scripts = EnglishScripts.load(context)
-        copy(languageAssets = scripts.languages, selectionJs = scripts.selection,
-            popupJs = scripts.popup, popupCss = scripts.css)
+        copy(
+            languageAssets = scripts.languages,
+            selectionJs = scripts.selection,
+            popupJs = scripts.popup,
+            popupCss = scripts.css,
+        )
     } else this
 
 private class EnglishScripts(context: Context) {
@@ -26,6 +44,8 @@ private class EnglishScripts(context: Context) {
     val selection by lazy { read("english/shared/selection.js") }
     val popup by lazy { read("english/popup/popup.js") }
     val css by lazy { read("english/popup/popup.css") }
+    val typographyJustifyCss by lazy { read("english/reader/typography-justify.css") }
+    val typographyRaggedCss by lazy { read("english/reader/typography-ragged.css") }
     val languages = SelectionLanguageAssets { name ->
         read(if (name == "selection-en.js") "english/shared/$name" else "hoshi-web/shared/$name")
     }

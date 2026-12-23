@@ -46,6 +46,7 @@ internal fun StatisticsBooksSection(
     onShowMore: () -> Unit,
     onOpenBook: (String) -> Unit,
     modifier: Modifier = Modifier,
+    selectedLanguageId: String? = null,
 ) {
     StatisticsSection(stringResource(R.string.statistics_books), modifier) {
         if (rows.isEmpty()) {
@@ -59,7 +60,11 @@ internal fun StatisticsBooksSection(
             // Rows have no book-local state. Rebind the visible positions when changing periods
             // instead of disposing and rebuilding the entire group when the ranking changes.
             rows.take(visibleCount).forEach { row ->
-                DistributionRow(row = row, onClick = { onOpenBook(row.folder) })
+                DistributionRow(
+                    row = row,
+                    selectedLanguageId = selectedLanguageId,
+                    onClick = { onOpenBook(row.folder) },
+                )
             }
             if (visibleCount < rows.size) {
                 SettingsActionRow(
@@ -73,7 +78,11 @@ internal fun StatisticsBooksSection(
 }
 
 @Composable
-private fun DistributionRow(row: BookDistributionRow, onClick: () -> Unit) {
+private fun DistributionRow(
+    row: BookDistributionRow,
+    selectedLanguageId: String?,
+    onClick: () -> Unit,
+) {
     SettingsItem(
         onClick = onClick,
         leadingContent = { DistributionCover(row) },
@@ -98,13 +107,22 @@ private fun DistributionRow(row: BookDistributionRow, onClick: () -> Unit) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    val usesWords = isWordMetricLanguage(row.languageId)
+                    val isEnglishBook = isWordMetricLanguage(row.languageId)
+                    val countText = when {
+                        isEnglishBook && selectedLanguageId == null -> stringResource(
+                            R.string.statistics_chars_with_approx_words_format,
+                            formatStatisticsGroupedCount(row.characters),
+                            formatStatisticsWords(statisticsDisplayCount(row.characters, usesWords = true)),
+                        )
+                        isEnglishBook -> stringResource(
+                            R.string.statistics_words_with_chars_format,
+                            formatStatisticsWords(statisticsDisplayCount(row.characters, usesWords = true)),
+                            formatStatisticsGroupedCount(row.characters),
+                        )
+                        else -> formatStatisticsCharacters(row.characters)
+                    }
                     Text(
-                        if (usesWords) {
-                            formatStatisticsWords(statisticsDisplayCount(row.characters, usesWords = true))
-                        } else {
-                            formatStatisticsCharacters(row.characters)
-                        },
+                        countText,
                         modifier = Modifier.padding(end = 8.dp),
                         style = MaterialTheme.typography.bodySmall,
                     )

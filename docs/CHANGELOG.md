@@ -14,6 +14,8 @@ Release notes for v1.4.0 and earlier are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARC
 - Direct Lapis-EN exports slim dictionary CSS and redundant markup without dropping definition text, preserve conditional/adaptive dictionary styles and focused-sense wrappers, deduplicate repeated first-dictionary pages before omitting reference tabs, and skip the confirmation dialog when a very large entry still needs reduction.
 - English lookups keep the complete sentence across wrapped lines in EPUB paragraphs and highlight the tapped occurrence.
 - English profiles can transcribe audiobooks offline on 64-bit devices, resume from saved progress, export generated subtitles as SRT, and restore previously imported subtitles.
+- English profiles apply English-friendly hyphenation and line-wrapping in horizontal reading without changing Japanese layout, and offer a one-tap English typography preset when an English profile inherits a Japanese font or vertical layout.
+- English statistics now infer Japanese and Korean titles for older untagged books, keep remaining untagged books visible under **Unclassified** with local per-book and bulk language assignment, and display per-language character/word breakdowns so totals always reconcile with **All Languages**.
 
 ### Changed
 

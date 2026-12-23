@@ -1497,4 +1497,33 @@
     <string name="sasayaki_english_transcription_delete_model">Delete Model (%1$d MiB)</string>
     <string name="sasayaki_english_transcription_delete_model_title">Delete English speech model?</string>
     <string name="sasayaki_english_transcription_delete_model_message">Only the downloaded English speech model will be removed. Your book matches and saved transcription progress will be kept.</string>
+    <string name="statistics_language_other">Other</string>
+    <string name="statistics_language_unclassified">Unclassified</string>
+    <string name="statistics_duration_under_minute">&lt; 1m</string>
+    <string name="statistics_chars_with_approx_words_format">%1$s chars (≈ %2$s)</string>
+    <string name="statistics_words_with_chars_format">%1$s (%2$s chars)</string>
+    <string name="statistics_language_share_chars_format">%1$s %2$s</string>
+    <string name="statistics_language_share_words_format">%1$s %2$s (≈ %3$s)</string>
+    <plurals name="statistics_unclassified_banner_title">
+        <item quantity="one">%1$d book missing language info</item>
+        <item quantity="other">%1$d books missing language info</item>
+    </plurals>
+    <string name="statistics_unclassified_banner_message">Older or archived books without language tags appear here so All Languages stays consistent. Open a book below to assign its language, or assign all of them to Japanese.</string>
+    <string name="statistics_unclassified_assign_japanese">Assign All to Japanese</string>
+    <string name="statistics_unclassified_assign_confirm_title">Assign all unclassified books to Japanese?</string>
+    <plurals name="statistics_unclassified_assign_confirm_message">
+        <item quantity="one">This updates local statistics grouping for %1$d book without changing reading profiles or synced files. You can still change it individually.</item>
+        <item quantity="other">This updates local statistics grouping for %1$d books without changing reading profiles or synced files. You can still change any book individually.</item>
+    </plurals>
+    <string name="statistics_book_language_label">Statistics Language</string>
+    <string name="statistics_book_language_auto" comment="Automatically detect the statistics language bucket for a book.">Automatic</string>
+    <string name="statistics_book_language_source_override">Manual override</string>
+    <string name="statistics_book_language_source_profile">From book profile</string>
+    <string name="statistics_book_language_source_metadata">From EPUB metadata</string>
+    <string name="statistics_book_language_source_title">Inferred from title</string>
+    <string name="statistics_book_language_source_unknown">Missing language metadata</string>
+    <string name="english_typography_prompt_title">Improve English reading layout?</string>
+    <string name="english_typography_prompt_message">This English profile is currently using a Japanese font or vertical layout. Switch to System Serif, horizontal layout, left alignment, and comfortable English spacing?</string>
+    <string name="english_typography_prompt_apply">Apply English Preset</string>
+    <string name="english_typography_prompt_keep">Keep Current</string>
 </resources>

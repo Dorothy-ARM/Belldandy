@@ -1423,4 +1423,31 @@
     <string name="sasayaki_english_transcription_delete_model">删除模型（%1$d MiB）</string>
     <string name="sasayaki_english_transcription_delete_model_title">删除英语语音模型？</string>
     <string name="sasayaki_english_transcription_delete_model_message">仅删除已下载的英语语音模型文件，保留书籍正文匹配结果和已保存的转写进度。</string>
+    <string name="statistics_language_other">其他语言</string>
+    <string name="statistics_language_unclassified">未分类</string>
+    <string name="statistics_duration_under_minute">不足 1 分钟</string>
+    <string name="statistics_chars_with_approx_words_format">%1$s 字符（约 %2$s）</string>
+    <string name="statistics_words_with_chars_format">%1$s（%2$s 字符）</string>
+    <string name="statistics_language_share_chars_format">%1$s %2$s</string>
+    <string name="statistics_language_share_words_format">%1$s %2$s（约 %3$s）</string>
+    <plurals name="statistics_unclassified_banner_title">
+        <item quantity="other">%1$d 本书缺少语言信息</item>
+    </plurals>
+    <string name="statistics_unclassified_banner_message">旧书或已归档书籍缺少语言标记时会归入此处，确保与「全部语言」一致。你可以点开下方书籍逐本指定语言，或一键全部归为日语。</string>
+    <string name="statistics_unclassified_assign_japanese">全部归为日语</string>
+    <string name="statistics_unclassified_assign_confirm_title">将未分类书籍全部归为日语？</string>
+    <plurals name="statistics_unclassified_assign_confirm_message">
+        <item quantity="other">这将仅在本地统计中将 %1$d 本未分类书籍归为日语，不影响阅读档案或同步数据，之后仍可逐本修改。</item>
+    </plurals>
+    <string name="statistics_book_language_label">统计归属语言</string>
+    <string name="statistics_book_language_auto">自动判断</string>
+    <string name="statistics_book_language_source_override">手动指定</string>
+    <string name="statistics_book_language_source_profile">来自书籍档案</string>
+    <string name="statistics_book_language_source_metadata">来自书籍元数据</string>
+    <string name="statistics_book_language_source_title">根据书名推断</string>
+    <string name="statistics_book_language_source_unknown">缺少语言信息</string>
+    <string name="english_typography_prompt_title">优化英语书排版？</string>
+    <string name="english_typography_prompt_message">当前英语档案仍在使用日语字体或竖排设置。是否一键切换为系统衬线体、横排、左对齐与更舒适的英语行距和段距？</string>
+    <string name="english_typography_prompt_apply">应用英语推荐排版</string>
+    <string name="english_typography_prompt_keep">保留当前设置</string>
 </resources>

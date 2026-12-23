@@ -215,4 +215,35 @@ class EnglishAsrCoreTest {
         assertTrue("Warm-started VAD should capture quiet resumed speech", warmOut[0].rawEndMs - warmOut[0].rawStartMs >= 2_500L)
         assertNotNull(warmScorer.lastNoiseFloorDb)
     }
+
+    @Test
+    fun parallelismPresetsScaleSafelyAcrossDeviceCoreCounts() {
+        val light8 = EnglishZipformerTranscriptionBackend.parallelismForPreset(
+            moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionPreset.Light,
+            availableProcessors = 8,
+        )
+        assertEquals(1, light8.workerCount)
+        assertEquals(1, light8.intraOpThreads)
+
+        val balanced8 = EnglishZipformerTranscriptionBackend.parallelismForPreset(
+            moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionPreset.Balanced,
+            availableProcessors = 8,
+        )
+        assertEquals(2, balanced8.workerCount)
+        assertEquals(2, balanced8.intraOpThreads)
+
+        val fast8 = EnglishZipformerTranscriptionBackend.parallelismForPreset(
+            moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionPreset.Fast,
+            availableProcessors = 8,
+        )
+        assertEquals(4, fast8.workerCount)
+        assertEquals(2, fast8.intraOpThreads)
+
+        val fast2 = EnglishZipformerTranscriptionBackend.parallelismForPreset(
+            moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionPreset.Fast,
+            availableProcessors = 2,
+        )
+        assertEquals(2, fast2.workerCount)
+        assertEquals(1, fast2.intraOpThreads)
+    }
 }

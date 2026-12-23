@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.english.statistics
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -28,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
@@ -39,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 import moe.antimony.hoshi.ui.theme.hoshiContainerBorder
 import moe.antimony.hoshi.ui.theme.hoshiSurfaces
@@ -53,6 +57,7 @@ internal fun TodayStatisticsSection(
     onEvent: (StatisticsEvent) -> Unit,
     modifier: Modifier = Modifier,
     usesWords: Boolean = false,
+    selectedLanguageId: String? = null,
 ) {
     StatisticsSection(
         title = stringResource(R.string.statistics_today),
@@ -70,12 +75,25 @@ internal fun TodayStatisticsSection(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth >= 680.dp) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    DailyGoalGauge(today, targetEditor.values, Modifier.weight(1f), usesWords = usesWords)
+                    DailyGoalGauge(
+                        today = today,
+                        settings = targetEditor.values,
+                        modifier = Modifier.weight(1f),
+                        usesWords = usesWords,
+                        selectedLanguageId = selectedLanguageId,
+                        onSelectLanguage = { onEvent(StatisticsEvent.SelectLanguage(it)) },
+                    )
                     StatisticsHistoryGrid(history, targetEditor.values, today.date, Modifier.weight(1f), usesWords = usesWords)
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DailyGoalGauge(today, targetEditor.values, usesWords = usesWords)
+                    DailyGoalGauge(
+                        today = today,
+                        settings = targetEditor.values,
+                        usesWords = usesWords,
+                        selectedLanguageId = selectedLanguageId,
+                        onSelectLanguage = { onEvent(StatisticsEvent.SelectLanguage(it)) },
+                    )
                     StatisticsHistoryGrid(history, targetEditor.values, today.date, usesWords = usesWords)
                 }
             }
@@ -121,45 +139,69 @@ private fun DailyGoalGauge(
     settings: StatisticsTargetSettings,
     modifier: Modifier = Modifier,
     usesWords: Boolean = false,
+    selectedLanguageId: String? = null,
+    onSelectLanguage: (String) -> Unit = {},
 ) {
     val countGoal = settings.effectiveDailyTargetType(usesWords) == DailyTargetType.Characters
     val displayedCount = statisticsDisplayCount(today.totalCharacters, usesWords)
     val seconds = today.readingSeconds.roundToInt().coerceAtLeast(0)
+    val showAllLanguageBreakdown = selectedLanguageId == null && shouldShowLanguageBreakdown(today.languageShares)
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
         color = hoshiSurfaces.group,
         border = hoshiContainerBorder(),
     ) {
-        BoxWithConstraints(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-            val ringSize = (maxWidth * 0.36f).coerceAtMost(128.dp)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                GoalProgressRing(statisticsDailyGoalProgress(today, settings, usesWords), today.targetPercent, Modifier.size(ringSize))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TodayMetric(
-                        label = stringResource(if (usesWords) R.string.statistics_target_type_words else R.string.statistics_target_type_characters),
-                        value = formatStatisticsGroupedCount(displayedCount),
-                        target = if (countGoal) formatStatisticsGroupedCount(settings.effectiveDailyCountTarget(usesWords)) else null,
-                    )
-                    TodayMetric(
-                        label = stringResource(if (countGoal) R.string.statistics_target_type_duration else R.string.statistics_today_clock),
-                        value = if (countGoal) formatStatisticsDuration(today.readingSeconds)
-                            else stringResource(R.string.statistics_goal_clock_format, seconds / 60, seconds % 60),
-                        target = if (countGoal) null else stringResource(
-                            R.string.statistics_goal_clock_format, settings.dailyDurationTargetMinutes, 0,
-                        ),
-                    )
+        Column(
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val ringSize = (maxWidth * 0.36f).coerceAtMost(128.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    GoalProgressRing(statisticsDailyGoalProgress(today, settings, usesWords), today.targetPercent, Modifier.size(ringSize))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TodayMetric(
+                            label = stringResource(if (usesWords) R.string.statistics_target_type_words else R.string.statistics_target_type_characters),
+                            value = formatStatisticsGroupedCount(displayedCount),
+                            target = if (countGoal) formatStatisticsGroupedCount(settings.effectiveDailyCountTarget(usesWords)) else null,
+                            detail = if (usesWords && today.totalCharacters > 0) {
+                                formatStatisticsCharacters(today.totalCharacters)
+                            } else {
+                                null
+                            },
+                        )
+                        TodayMetric(
+                            label = stringResource(if (countGoal) R.string.statistics_target_type_duration else R.string.statistics_today_clock),
+                            value = if (countGoal) formatStatisticsDuration(today.readingSeconds)
+                                else stringResource(R.string.statistics_goal_clock_format, seconds / 60, seconds % 60),
+                            target = if (countGoal) null else stringResource(
+                                R.string.statistics_goal_clock_format, settings.dailyDurationTargetMinutes, 0,
+                            ),
+                        )
+                    }
                 }
+            }
+            if (showAllLanguageBreakdown) {
+                StatisticsLanguageShareRow(
+                    shares = today.languageShares,
+                    onSelectLanguage = onSelectLanguage,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TodayMetric(label: String, value: String, target: String?) {
+private fun TodayMetric(
+    label: String,
+    value: String,
+    target: String?,
+    detail: String? = null,
+) {
     Column {
         Text(label, style = MaterialTheme.typography.labelLarge, color = hoshiSurfaces.muted)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -183,6 +225,74 @@ private fun TodayMetric(label: String, value: String, target: String?) {
                 )
             }
         }
+        detail?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                color = hoshiSurfaces.muted,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun StatisticsLanguageShareRow(
+    shares: List<StatisticsLanguageShare>,
+    onSelectLanguage: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        shares.forEach { share ->
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { onSelectLanguage(share.languageId) },
+                shape = RoundedCornerShape(999.dp),
+                color = hoshiSurfaces.nested,
+                border = hoshiContainerBorder(),
+            ) {
+                Text(
+                    text = formatStatisticsLanguageShare(share),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = hoshiSurfaces.muted,
+                )
+            }
+        }
+    }
+}
+
+internal fun shouldShowLanguageBreakdown(shares: List<StatisticsLanguageShare>): Boolean =
+    shares.size > 1 || shares.any {
+        isWordMetricLanguage(it.languageId) ||
+            it.languageId == StatisticsUnknownLanguageId ||
+            it.languageId == StatisticsOtherLanguageId
+    }
+
+@Composable
+internal fun statisticsLanguageLabel(languageId: String?): String = when (languageId) {
+    null -> stringResource(R.string.statistics_language_all)
+    StatisticsOtherLanguageId -> stringResource(R.string.statistics_language_other)
+    StatisticsUnknownLanguageId -> stringResource(R.string.statistics_language_unclassified)
+    else -> ContentLanguageProfile.fromDictionaryLanguageId(languageId)
+        ?.displayNameRes
+        ?.let { stringResource(it) }
+        ?: languageId
+}
+
+@Composable
+internal fun formatStatisticsLanguageShare(share: StatisticsLanguageShare): String {
+    val label = statisticsLanguageLabel(share.languageId)
+    val charsText = formatStatisticsCharacters(share.characters)
+    return if (isWordMetricLanguage(share.languageId) && share.characters > 0) {
+        val wordsText = formatStatisticsWords(statisticsDisplayCount(share.characters, usesWords = true))
+        stringResource(R.string.statistics_language_share_words_format, label, charsText, wordsText)
+    } else {
+        stringResource(R.string.statistics_language_share_chars_format, label, charsText)
     }
 }
 
@@ -252,6 +362,9 @@ internal fun formatInteger(value: Int): String =
 
 @Composable
 internal fun formatStatisticsDuration(seconds: Double): String {
+    if (seconds > 0.0 && seconds < 60.0) {
+        return stringResource(R.string.statistics_duration_under_minute)
+    }
     val minutes = (seconds / 60.0).roundToInt().coerceAtLeast(0)
     val hours = minutes / 60
     val remainingMinutes = minutes % 60

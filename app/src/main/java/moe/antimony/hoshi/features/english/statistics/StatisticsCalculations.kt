@@ -18,16 +18,29 @@ internal fun statisticsDisplayCount(rawCharacters: Int, usesWords: Boolean): Int
     if (usesWords) ReaderProgressDisplay.word().displayCount(rawCharacters)
     else rawCharacters.coerceAtLeast(0)
 
+internal fun normalizedContributionLanguageId(languageId: String?): String =
+    languageId?.takeIf { it.isNotBlank() } ?: StatisticsUnknownLanguageId
+
 internal fun availableStatisticsLanguages(days: List<StatisticsDayAggregate>): List<String> {
     val present = days.asSequence()
         .flatMap { it.bookContributions.asSequence() }
         .filter { it.characters > 0 || it.readingSeconds > 0.0 }
-        .mapNotNull { it.languageId }
+        .map { normalizedContributionLanguageId(it.languageId) }
         .toSet()
-    return ContentLanguageProfile.Supported
+    val ordered = ContentLanguageProfile.Supported
         .map { it.id }
         .filter { it in present }
+        .toMutableList()
+    if (StatisticsOtherLanguageId in present) ordered += StatisticsOtherLanguageId
+    if (StatisticsUnknownLanguageId in present) ordered += StatisticsUnknownLanguageId
+    return ordered
 }
+
+internal fun showStatisticsLanguageFilter(availableLanguages: List<String>): Boolean =
+    availableLanguages.size > 1 ||
+        ContentLanguageProfile.EnglishLanguageId in availableLanguages ||
+        StatisticsOtherLanguageId in availableLanguages ||
+        StatisticsUnknownLanguageId in availableLanguages
 
 internal fun filterStatisticsDaysByLanguage(
     days: List<StatisticsDayAggregate>,
@@ -35,7 +48,9 @@ internal fun filterStatisticsDaysByLanguage(
 ): List<StatisticsDayAggregate> {
     if (languageId == null) return days
     return days.mapNotNull { day ->
-        val matching = day.bookContributions.filter { it.languageId == languageId }
+        val matching = day.bookContributions.filter {
+            normalizedContributionLanguageId(it.languageId) == languageId
+        }
         if (matching.isEmpty()) {
             null
         } else {
@@ -48,6 +63,56 @@ internal fun filterStatisticsDaysByLanguage(
             )
         }
     }
+}
+
+internal fun languageSharesForDays(days: List<StatisticsDayAggregate>): List<StatisticsLanguageShare> {
+    val grouped = linkedMapOf<String, Pair<Int, Double>>()
+    for (day in days) {
+        for (contribution in day.bookContributions) {
+            if (contribution.characters <= 0 && contribution.readingSeconds <= 0.0) continue
+            val key = normalizedContributionLanguageId(contribution.languageId)
+            val prev = grouped[key]
+            grouped[key] = if (prev == null) {
+                contribution.characters to contribution.readingSeconds
+            } else {
+                (prev.first + contribution.characters) to (prev.second + contribution.readingSeconds)
+            }
+        }
+    }
+    return grouped.entries
+        .map { (lang, pair) -> StatisticsLanguageShare(lang, pair.first, pair.second) }
+        .sortedWith(
+            compareByDescending<StatisticsLanguageShare> { it.characters }
+                .thenByDescending { it.readingSeconds }
+                .thenBy { languageDisplayOrder(it.languageId) },
+        )
+}
+
+internal fun unclassifiedBooksInDays(days: List<StatisticsDayAggregate>): List<UnclassifiedStatisticsBook> {
+    val byFolder = linkedMapOf<String, UnclassifiedStatisticsBook>()
+    for (day in days) {
+        for (contribution in day.bookContributions) {
+            if (contribution.characters <= 0 && contribution.readingSeconds <= 0.0) continue
+            if (normalizedContributionLanguageId(contribution.languageId) != StatisticsUnknownLanguageId) continue
+            if (contribution.folder !in byFolder) {
+                byFolder[contribution.folder] = UnclassifiedStatisticsBook(
+                    folder = contribution.folder,
+                    title = contribution.title,
+                    titleHints = contribution.titleHints,
+                )
+            }
+        }
+    }
+    return byFolder.values.sortedBy { it.title.lowercase(Locale.ROOT) }
+}
+
+private fun languageDisplayOrder(languageId: String): Int = when (languageId) {
+    ContentLanguageProfile.JapaneseLanguageId -> 0
+    ContentLanguageProfile.EnglishLanguageId -> 1
+    ContentLanguageProfile.ChineseLanguageId -> 2
+    ContentLanguageProfile.KoreanLanguageId -> 3
+    StatisticsOtherLanguageId -> 4
+    else -> 5
 }
 
 internal fun selectedStatisticsRange(
@@ -189,6 +254,7 @@ internal fun aggregateRange(
         } else {
             0
         },
+        languageShares = languageSharesForDays(days),
     )
 }
 
@@ -206,6 +272,7 @@ internal fun todaySummary(
         readingSeconds = aggregate.readingSeconds,
         averageSpeedPerHour = averageSpeedPerHour(aggregate.totalCharacters, aggregate.readingSeconds),
         dailyStreakDays = dailyGoalStreak(daysByDate, today, settings, usesWords),
+        languageShares = languageSharesForDays(listOf(aggregate)),
     )
 }
 
@@ -286,11 +353,16 @@ internal fun distributionRows(
             characters = contributions.sumOf { it.characters },
             readingSeconds = contributions.sumOf { it.readingSeconds },
             languageId = first.languageId,
+            languageSource = first.languageSource,
+            titleHints = first.titleHints,
         )
     }
     val maxReadingSeconds = totals.maxOfOrNull { it.readingSeconds } ?: 0.0
     return totals
-        .sortedWith(compareByDescending<StatisticsBookContribution> { it.readingSeconds }.thenBy { it.title.lowercase() })
+        .sortedWith(
+            compareByDescending<StatisticsBookContribution> { it.readingSeconds }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
         .map { contribution ->
             BookDistributionRow(
                 bookId = contribution.bookId,
@@ -307,6 +379,7 @@ internal fun distributionRows(
                     0f
                 },
                 languageId = contribution.languageId,
+                languageSource = contribution.languageSource,
             )
         }
 }

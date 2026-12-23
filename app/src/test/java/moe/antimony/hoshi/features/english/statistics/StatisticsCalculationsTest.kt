@@ -411,16 +411,37 @@ class StatisticsCalculationsTest {
             ),
         )
 
-        assertEquals(listOf("ja", "en"), availableStatisticsLanguages(mixedDays))
+        assertEquals(listOf("ja", "en", StatisticsUnknownLanguageId), availableStatisticsLanguages(mixedDays))
 
         val allRows = distributionRows(mixedDays).associateBy { it.bookId }
         assertEquals("en", allRows.getValue("en-1").languageId)
         assertEquals("ja", allRows.getValue("ja-1").languageId)
         assertEquals(null, allRows.getValue("unknown-1").languageId)
 
+        // Verify partition invariant: sum across all available language buckets equals All Languages.
+        val allTotalChars = mixedDays.sumOf { it.totalCharacters }
+        val allTotalSeconds = mixedDays.sumOf { it.readingSeconds }
+        val allDates = mixedDays.map { it.date }.toSet()
+        val buckets = availableStatisticsLanguages(mixedDays).map { lang -> filterStatisticsDaysByLanguage(mixedDays, lang) }
+        assertEquals(allTotalChars, buckets.sumOf { days -> days.sumOf { it.totalCharacters } })
+        assertEquals(allTotalSeconds, buckets.sumOf { days -> days.sumOf { it.readingSeconds } }, 1e-6)
+        assertEquals(allDates, buckets.flatten().map { it.date }.toSet())
+
         val enDays = filterStatisticsDaysByLanguage(mixedDays, "en")
         assertEquals(2, enDays.size)
         assertEquals(listOf(4_995, 5_000), enDays.map { it.totalCharacters })
+
+        val todayShares = todaySummary(
+            daysByDate = mixedDays.associateBy { it.date },
+            today = LocalDate.parse("2026-06-30"),
+            settings = StatisticsTargetSettings(),
+        ).languageShares
+        assertEquals(listOf("en", StatisticsUnknownLanguageId), todayShares.map { it.languageId })
+        assertEquals(listOf(5_000, 1_000), todayShares.map { it.characters })
+
+        val unclassified = unclassifiedBooksInDays(mixedDays)
+        assertEquals(1, unclassified.size)
+        assertEquals("unknown-1", unclassified.single().folder)
 
         val settings = StatisticsTargetSettings(
             dailyTargetType = DailyTargetType.Duration,

@@ -12,12 +12,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.di.DefaultDispatcher
 import moe.antimony.hoshi.di.IoDispatcher
 import moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionPreset
 import moe.antimony.hoshi.features.sasayaki.transcription.AndroidSasayakiAudioDecoder
-import moe.antimony.hoshi.features.sasayaki.transcription.AudioSamples
 import moe.antimony.hoshi.features.sasayaki.transcription.SasayakiRuntimeRepository
 import moe.antimony.hoshi.features.sasayaki.transcription.TRANSCRIPTION_SAMPLE_RATE
 import moe.antimony.hoshi.features.sasayaki.transcription.prepareSasayakiResources
@@ -44,6 +44,103 @@ internal interface EnglishTranscriptionBackend {
         onDownload: suspend (Double) -> Unit,
         onBatch: suspend (EnglishTranscriptionBatch) -> Unit,
     )
+}
+
+internal data class EnglishParallelismConfig(
+    val workerCount: Int,
+    val intraOpThreads: Int,
+)
+
+/**
+ * Bounded, strictly in-order parallel worker pipeline.
+ *
+ * Total in-flight + buffered-out-of-order items are strictly capped by [maxInFlight] via a
+ * [Semaphore] acquired before enqueuing work and released only when items are emitted in exact
+ * sequence order, preventing unbounded reorder buffer growth under skewed segment durations.
+ */
+internal suspend fun <I, O> runOrderedParallelPipeline(
+    workerCount: Int,
+    maxInFlight: Int,
+    producerDispatcher: CoroutineDispatcher,
+    workerDispatcher: CoroutineDispatcher,
+    produce: suspend (submit: suspend (I) -> Unit) -> Unit,
+    process: suspend (I) -> O,
+    onReadyBatch: suspend (List<O>) -> Unit,
+) = coroutineScope {
+    val workers = workerCount.coerceAtLeast(1)
+    val capacity = maxInFlight.coerceAtLeast(workers)
+    val inFlightLimiter = Semaphore(capacity)
+    val workQueue = Channel<Pair<Long, I>>(capacity = capacity)
+    val completedQueue = Channel<Pair<Long, O>>(capacity = capacity)
+    val parentContext = currentCoroutineContext()
+
+    val producer = launch(producerDispatcher) {
+        var nextSeq = 0L
+        try {
+            produce { item ->
+                parentContext.ensureActive()
+                inFlightLimiter.acquire()
+                try {
+                    workQueue.send(nextSeq++ to item)
+                } catch (error: Throwable) {
+                    inFlightLimiter.release()
+                    throw error
+                }
+            }
+            workQueue.close()
+        } catch (cancelled: CancellationException) {
+            workQueue.close(cancelled)
+            throw cancelled
+        } catch (error: Throwable) {
+            workQueue.close(error)
+            throw error
+        }
+    }
+
+    val workerJobs = List(workers) {
+        launch(workerDispatcher) {
+            for ((seq, item) in workQueue) {
+                currentCoroutineContext().ensureActive()
+                val result = process(item)
+                completedQueue.send(seq to result)
+            }
+        }
+    }
+
+    val closer = launch {
+        workerJobs.forEach { it.join() }
+        completedQueue.close()
+    }
+
+    try {
+        var nextEmitSeq = 0L
+        val reorderBuffer = HashMap<Long, O>()
+        val ready = ArrayList<O>()
+        for ((seq, output) in completedQueue) {
+            parentContext.ensureActive()
+            reorderBuffer[seq] = output
+            ready.clear()
+            while (true) {
+                val next = reorderBuffer.remove(nextEmitSeq) ?: break
+                nextEmitSeq += 1L
+                ready.add(next)
+            }
+            if (ready.isNotEmpty()) {
+                val emittedCount = ready.size
+                onReadyBatch(ready.toList())
+                repeat(emittedCount) { inFlightLimiter.release() }
+            }
+        }
+        producer.join()
+        closer.join()
+        parentContext.ensureActive()
+    } finally {
+        producer.cancel()
+        workerJobs.forEach { it.cancel() }
+        closer.cancel()
+        workQueue.cancel()
+        completedQueue.cancel()
+    }
 }
 
 @Singleton
@@ -113,7 +210,7 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
 
         val safeFromSample = fromSample.coerceAtLeast(0L)
         val fromSeconds = (safeFromSample.toDouble() / TRANSCRIPTION_SAMPLE_RATE).coerceAtMost(totalDuration)
-        val intraOpThreads = threadsForPreset(preset)
+        val parallelism = parallelismForPreset(preset, Runtime.getRuntime().availableProcessors())
 
         val engine = try {
             OnnxEnglishZipformerEngine.open(
@@ -121,7 +218,7 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
                 decoderFile = File(modelDir, manifest.decoderFile),
                 joinerFile = File(modelDir, manifest.joinerFile),
                 tokensFile = File(modelDir, manifest.tokensFile),
-                intraOpThreads = intraOpThreads,
+                intraOpThreads = parallelism.intraOpThreads,
                 contextSize = manifest.contextSize,
             )
         } catch (cancelled: CancellationException) {
@@ -138,110 +235,183 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
             var lastSample = safeFromSample
             var decodedAnySamples = false
             var lastSilenceProgressSample = safeFromSample
+            val maxInFlight = (parallelism.workerCount * 2).coerceAtLeast(2)
 
-            coroutineScope {
-                val context = currentCoroutineContext()
-                val chunks = Channel<AudioSamples>(capacity = 16)
-                val decoding = launch(ioDispatcher) {
+            runOrderedParallelPipeline<PendingSpeechWork, CompletedSpeechWork>(
+                workerCount = parallelism.workerCount,
+                maxInFlight = maxInFlight,
+                producerDispatcher = ioDispatcher,
+                workerDispatcher = defaultDispatcher,
+                produce = { submit ->
                     try {
-                        decoder.decode(source, fromSeconds) { samples ->
-                            chunks.send(samples)
+                        decoder.decode(source, fromSeconds) { chunk ->
+                            currentCoroutineContext().ensureActive()
+                            if (chunk.samples.isEmpty()) return@decode
+                            decodedAnySamples = true
+                            val speechSegments = vad.feed(EnglishPcmChunk(chunk.startSample, chunk.samples))
+                            lastSample = chunk.startSample + chunk.samples.size
+
+                            if (speechSegments.isNotEmpty()) {
+                                val floorDb = vadScorer.lastNoiseFloorDb
+                                for (speech in speechSegments) {
+                                    val throughSec = (speech.endSample.toDouble() / TRANSCRIPTION_SAMPLE_RATE)
+                                        .coerceAtMost(totalDuration)
+                                    submit(
+                                        PendingSpeechWork(
+                                            speech = speech,
+                                            resumeSample = speech.endSample,
+                                            throughSeconds = throughSec,
+                                            vadNoiseFloorDb = floorDb,
+                                        ),
+                                    )
+                                }
+                                lastSilenceProgressSample = vad.inProgressSpeechStartSample ?: lastSample
+                            } else if (vad.inProgressSpeechStartSample == null &&
+                                lastSample - lastSilenceProgressSample >= SILENCE_PROGRESS_STEP_SAMPLES
+                            ) {
+                                lastSilenceProgressSample = lastSample
+                                val throughSec = (lastSample.toDouble() / TRANSCRIPTION_SAMPLE_RATE)
+                                    .coerceAtMost(totalDuration)
+                                submit(
+                                    PendingSpeechWork(
+                                        speech = null,
+                                        resumeSample = lastSample,
+                                        throughSeconds = throughSec,
+                                        vadNoiseFloorDb = vadScorer.lastNoiseFloorDb,
+                                    ),
+                                )
+                            }
                         }
-                        chunks.close()
+
+                        currentCoroutineContext().ensureActive()
+                        val tailSegments = vad.flush()
+                        val tailFloorDb = vadScorer.lastNoiseFloorDb
+                        for (speech in tailSegments) {
+                            val throughSec = (speech.endSample.toDouble() / TRANSCRIPTION_SAMPLE_RATE)
+                                .coerceAtMost(totalDuration)
+                            submit(
+                                PendingSpeechWork(
+                                    speech = speech,
+                                    resumeSample = speech.endSample,
+                                    throughSeconds = throughSec,
+                                    vadNoiseFloorDb = tailFloorDb,
+                                ),
+                            )
+                        }
+
+                        val decodedEndSeconds = lastSample.toDouble() / TRANSCRIPTION_SAMPLE_RATE
+                        val missingSeconds = totalDuration - decodedEndSeconds
+                        val maxAllowedShortfall = (totalDuration * 0.02).coerceIn(15.0, 60.0)
+                        if ((!decodedAnySamples && fromSeconds + 3.0 < totalDuration) ||
+                            missingSeconds > maxAllowedShortfall
+                        ) {
+                            throw EnglishTranscriptionException(
+                                EnglishTranscriptionFailureKind.AudioSource,
+                                IOException(
+                                    "Audio ended unexpectedly early at ${String.format(Locale.US, "%.1f", decodedEndSeconds)}s " +
+                                        "(expected ${String.format(Locale.US, "%.1f", totalDuration)}s).",
+                                ),
+                            )
+                        }
+
+                        submit(
+                            PendingSpeechWork(
+                                speech = null,
+                                resumeSample = lastSample,
+                                throughSeconds = totalDuration,
+                                vadNoiseFloorDb = tailFloorDb,
+                            ),
+                        )
                     } catch (cancelled: CancellationException) {
-                        chunks.close(cancelled)
                         throw cancelled
                     } catch (error: Exception) {
-                        val failure = error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.AudioSource)
-                        chunks.close(failure)
-                        throw failure
+                        throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.AudioSource)
                     }
-                }
-                try {
-                    for (chunk in chunks) {
-                        context.ensureActive()
-                        if (chunk.samples.isEmpty()) continue
-                        decodedAnySamples = true
-                        val speechSegments = vad.feed(EnglishPcmChunk(chunk.startSample, chunk.samples))
-                        lastSample = chunk.startSample + chunk.samples.size
-
-                        if (speechSegments.isNotEmpty()) {
-                            val transcribed = ArrayList<EnglishTranscribedSegment>(speechSegments.size)
-                            for (speech in speechSegments) {
-                                context.ensureActive()
-                                val decoded = try {
-                                    engine.decode(speech) { context.ensureActive() }
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (error: Exception) {
-                                    throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Recognition)
-                                }
-                                transcribed.add(EnglishTranscribedSegment.fromDecoded(speech, decoded))
-                            }
-                            val resumeSample = vad.inProgressSpeechStartSample ?: lastSample
-                            val throughSec = (resumeSample.toDouble() / TRANSCRIPTION_SAMPLE_RATE).coerceAtMost(totalDuration)
-                            lastSilenceProgressSample = resumeSample
-                            onBatch(EnglishTranscriptionBatch(transcribed, resumeSample, throughSec, vadScorer.lastNoiseFloorDb))
-                        } else if (vad.inProgressSpeechStartSample == null &&
-                            lastSample - lastSilenceProgressSample >= SILENCE_PROGRESS_STEP_SAMPLES
-                        ) {
-                            lastSilenceProgressSample = lastSample
-                            val throughSec = (lastSample.toDouble() / TRANSCRIPTION_SAMPLE_RATE).coerceAtMost(totalDuration)
-                            onBatch(EnglishTranscriptionBatch(emptyList(), lastSample, throughSec, vadScorer.lastNoiseFloorDb))
-                        }
-                    }
-
-                    // Ensure producer finished cleanly without swallowing errors.
-                    decoding.join()
-                    context.ensureActive()
-
-                    val tailSegments = vad.flush()
-                    val tailTranscribed = ArrayList<EnglishTranscribedSegment>(tailSegments.size)
-                    for (speech in tailSegments) {
-                        context.ensureActive()
+                },
+                process = { work ->
+                    val workerContext = currentCoroutineContext()
+                    val segment = if (work.speech != null) {
                         val decoded = try {
-                            engine.decode(speech) { context.ensureActive() }
+                            engine.decode(work.speech) { workerContext.ensureActive() }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
                             throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Recognition)
                         }
-                        tailTranscribed.add(EnglishTranscribedSegment.fromDecoded(speech, decoded))
+                        EnglishTranscribedSegment.fromDecoded(work.speech, decoded)
+                    } else {
+                        null
                     }
-
-                    val decodedEndSeconds = lastSample.toDouble() / TRANSCRIPTION_SAMPLE_RATE
-                    val missingSeconds = totalDuration - decodedEndSeconds
-                    val maxAllowedShortfall = (totalDuration * 0.02).coerceIn(15.0, 60.0)
-                    if ((!decodedAnySamples && fromSeconds + 3.0 < totalDuration) ||
-                        missingSeconds > maxAllowedShortfall
-                    ) {
-                        throw EnglishTranscriptionException(
-                            EnglishTranscriptionFailureKind.AudioSource,
-                            IOException(
-                                "Audio ended unexpectedly early at ${String.format(Locale.US, "%.1f", decodedEndSeconds)}s " +
-                                    "(expected ${String.format(Locale.US, "%.1f", totalDuration)}s).",
-                            ),
-                        )
-                    }
-
-                    onBatch(EnglishTranscriptionBatch(tailTranscribed, lastSample, totalDuration, vadScorer.lastNoiseFloorDb))
-                } finally {
-                    decoding.cancel()
-                    chunks.cancel()
-                }
-            }
+                    CompletedSpeechWork(
+                        segment = segment,
+                        resumeSample = work.resumeSample,
+                        throughSeconds = work.throughSeconds,
+                        vadNoiseFloorDb = work.vadNoiseFloorDb,
+                    )
+                },
+                onReadyBatch = { readyItems ->
+                    val segments = readyItems.mapNotNull { it.segment }
+                    val last = readyItems.last()
+                    val latestFloor = readyItems.lastOrNull { it.vadNoiseFloorDb != null }?.vadNoiseFloorDb
+                    onBatch(
+                        EnglishTranscriptionBatch(
+                            segments = segments,
+                            resumeSample = last.resumeSample,
+                            throughSeconds = last.throughSeconds,
+                            vadNoiseFloorDb = latestFloor,
+                        ),
+                    )
+                },
+            )
         } finally {
             engine.close()
         }
     }
 
+    private data class PendingSpeechWork(
+        val speech: EnglishSpeechSegment?,
+        val resumeSample: Long,
+        val throughSeconds: Double,
+        val vadNoiseFloorDb: Double?,
+    )
+
+    private data class CompletedSpeechWork(
+        val segment: EnglishTranscribedSegment?,
+        val resumeSample: Long,
+        val throughSeconds: Double,
+        val vadNoiseFloorDb: Double?,
+    )
+
     companion object {
         private const val SILENCE_PROGRESS_STEP_SAMPLES = 5L * TRANSCRIPTION_SAMPLE_RATE
 
-        internal fun threadsForPreset(preset: SasayakiTranscriptionPreset): Int = when (preset) {
-            SasayakiTranscriptionPreset.Light -> 1
-            SasayakiTranscriptionPreset.Balanced -> 2
-            SasayakiTranscriptionPreset.Fast -> 4
+        internal fun threadsForPreset(preset: SasayakiTranscriptionPreset): Int =
+            parallelismForPreset(preset, Runtime.getRuntime().availableProcessors()).intraOpThreads
+
+        internal fun parallelismForPreset(
+            preset: SasayakiTranscriptionPreset,
+            availableProcessors: Int,
+        ): EnglishParallelismConfig {
+            val cores = availableProcessors.coerceAtLeast(1)
+            return when (preset) {
+                SasayakiTranscriptionPreset.Light -> EnglishParallelismConfig(
+                    workerCount = 1,
+                    intraOpThreads = 1,
+                )
+                SasayakiTranscriptionPreset.Balanced -> EnglishParallelismConfig(
+                    workerCount = if (cores >= 4) 2 else 1,
+                    intraOpThreads = if (cores >= 2) 2 else 1,
+                )
+                SasayakiTranscriptionPreset.Fast -> EnglishParallelismConfig(
+                    workerCount = when {
+                        cores >= 8 -> 4
+                        cores >= 4 -> 3
+                        cores >= 2 -> 2
+                        else -> 1
+                    },
+                    intraOpThreads = if (cores >= 8) 2 else 1,
+                )
+            }
         }
     }
 }

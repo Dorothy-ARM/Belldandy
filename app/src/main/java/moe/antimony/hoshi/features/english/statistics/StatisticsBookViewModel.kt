@@ -213,6 +213,12 @@ internal class StatisticsBookViewModel internal constructor(
         mutate(closeAfter = true) { folder -> repository.deleteSessions(folder, ids) }
     }
 
+    fun setLanguageOverride(languageId: String?) {
+        val book = _uiState.value.book ?: return
+        val hints = (book.titleHints + book.title).map(String::trim).filter(String::isNotEmpty).distinct()
+        mutate { folder -> repository.setBookLanguageOverride(folder, languageId, hints) }
+    }
+
     fun dismissError() = _uiState.update { it.copy(error = null) }
 
     private fun mutate(closeAfter: Boolean = false, operation: suspend (String) -> Unit) {

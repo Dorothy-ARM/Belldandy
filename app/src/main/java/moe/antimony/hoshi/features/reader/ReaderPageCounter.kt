@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.reader
 
+import moe.antimony.hoshi.features.english.reader.EnglishTypographyPolicy
 import moe.antimony.hoshi.features.english.reader.forProfile
 import android.os.Build
 import android.widget.FrameLayout
@@ -51,23 +52,33 @@ internal fun ReaderPageCounter(
         fontManager.resolveRenderSpec(settings.selectedFont, settings.selectedFontFamilyId, settings.selectedFontVariantId)
     }
     val geometry = settings.readerContentReloadKey()
+    val englishTypographyPolicy = remember(
+        book.language,
+        settings.viewMode,
+        settings.verticalWriting,
+        settings.paragraphMode,
+        settings.justifyText,
+        contentLanguage,
+    ) {
+        EnglishTypographyPolicy.resolve(book, settings, contentLanguage)
+    }
     val coordinator = remember(book, repository) { ReaderPageMeasurementCoordinator(repository) }
     var host by remember { mutableStateOf<FrameLayout?>(null) }
     val density = LocalResources.current.displayMetrics.density.coerceAtLeast(1f)
     val cssSize = IntSize((viewportSize.width / density).roundToInt(), (viewportSize.height / density).roundToInt())
     var restoreGeneration by remember(scheduler) { mutableIntStateOf(0) }
-    var failed by remember(book, geometry, viewportSize, density, font, contentLanguage, profileId, settings.usesPageCounts) {
+    var failed by remember(book, geometry, viewportSize, density, font, contentLanguage, englishTypographyPolicy, profileId, settings.usesPageCounts) {
         mutableStateOf(false)
     }
     var contentFingerprint by remember(book) { mutableStateOf<String?>(null) }
     AndroidView(modifier = modifier, factory = { FrameLayout(it).also { view -> host = view; view.isEnabled = false } },
         onRelease = { host = null })
 
-    LaunchedEffect(book, geometry, viewportSize, density, font, contentLanguage, profileId, settings.usesPageCounts) {
+    LaunchedEffect(book, geometry, viewportSize, density, font, contentLanguage, englishTypographyPolicy, profileId, settings.usesPageCounts) {
         currentOnCounts.value(ReaderPageCounts())
     }
     // Reader resets counts for physical viewport changes, even when CSS rounding is unchanged.
-    LaunchedEffect(host, book, geometry, viewportSize, density, font, contentLanguage, profileId,
+    LaunchedEffect(host, book, geometry, viewportSize, density, font, contentLanguage, englishTypographyPolicy, profileId,
         settings.usesPageCounts, restoreGeneration, scheduler, lifecycle) {
         val parent = host ?: return@LaunchedEffect
         if (failed || !settings.usesPageCounts || cssSize.width <= 0 || cssSize.height <= 0) return@LaunchedEffect
@@ -88,7 +99,8 @@ internal fun ReaderPageCounter(
                     val fontFiles = font.faces.mapNotNull { face -> fontManager.fontFileForRequest(java.net.URI(face.url).path.removePrefix("/fonts/")) }
                     val fontFingerprint = repository.fontFingerprint(fontFiles)
                     val renderer = WebViewCompat.getCurrentWebViewPackage(context)?.let { "${it.packageName}:${it.versionName}" }
-                    val key = readerPageCountKey(content, geometry, cssSize, density,
+                    val layoutContentKey = englishTypographyPolicy.cacheTag?.let { "$content|$it" } ?: content
+                    val key = readerPageCountKey(layoutContentKey, geometry, cssSize, density,
                         font, fontFingerprint, contentLanguage, renderer, Build.FINGERPRINT)
                     val bookId = bookRoot?.canonicalPath ?: book.rootDirectory?.canonicalPath ?: content
                     val index = coordinator.pagesFor(book, bookId, key) { spine ->
@@ -97,7 +109,7 @@ internal fun ReaderPageCounter(
                             // Only a cache miss waits for reading to settle, before creating a WebView.
                             scheduler.awaitIdle()
                             scheduler.onRestoreStarted = cancelForRestore
-                            val assets = ReaderWebAssets.load(context).forProfile(context, contentLanguage)
+                            val assets = ReaderWebAssets.load(context).forProfile(context, contentLanguage, englishTypographyPolicy)
                             ReaderPageMeasurer(parent, book, assets, fontManager::fontFileForRequest, scheduler) { token, resources ->
                                 val measurementFont = resources.font(font)
                                 readerSetupScript(0.0, null, settings.copy(textAnimation = false), measurementFont?.faces?.firstOrNull()?.url,

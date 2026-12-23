@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -284,6 +285,75 @@ class EnglishTranscriptionCoordinatorTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun orderedParallelPipelinePreservesSequenceOrderBoundsInFlightAndPropagatesFailures() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val emitted = ArrayList<Int>()
+        val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxObservedInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+        val gateZero = CompletableDeferred<Unit>()
+
+        val job = launch(dispatcher) {
+            runOrderedParallelPipeline<Int, Int>(
+                workerCount = 3,
+                maxInFlight = 4,
+                producerDispatcher = dispatcher,
+                workerDispatcher = dispatcher,
+                produce = { submit ->
+                    for (i in 0 until 10) {
+                        submit(i)
+                    }
+                },
+                process = { value ->
+                    val current = inFlight.incrementAndGet()
+                    maxObservedInFlight.accumulateAndGet(current, ::maxOf)
+                    try {
+                        if (value == 0) gateZero.await()
+                        value * 10
+                    } finally {
+                        inFlight.decrementAndGet()
+                    }
+                },
+                onReadyBatch = { batch ->
+                    emitted.addAll(batch)
+                },
+            )
+        }
+
+        // Let workers finish items 1..3 while item 0 is blocked; nothing may be emitted out-of-order,
+        // and total acquired permits must never exceed maxInFlight=4.
+        advanceUntilIdle()
+        assertTrue("Items must not emit out of order before seq 0 finishes", emitted.isEmpty())
+        assertTrue("In-flight workers must remain bounded by maxInFlight=4", maxObservedInFlight.get() <= 4)
+
+        gateZero.complete(Unit)
+        advanceUntilIdle()
+        job.join()
+        assertEquals((0 until 10).map { it * 10 }, emitted)
+
+        // Verify worker failure aborts pipeline cleanly instead of hanging.
+        var failed = false
+        try {
+            runOrderedParallelPipeline<Int, Int>(
+                workerCount = 2,
+                maxInFlight = 4,
+                producerDispatcher = dispatcher,
+                workerDispatcher = dispatcher,
+                produce = { submit ->
+                    for (i in 0 until 6) submit(i)
+                },
+                process = { value ->
+                    if (value == 2) throw java.io.IOException("Simulated worker failure")
+                    value
+                },
+                onReadyBatch = {},
+            )
+        } catch (_: java.io.IOException) {
+            failed = true
+        }
+        assertTrue("Worker failure must propagate cleanly", failed)
     }
 
     private class FakeEnglishBackend(

@@ -121,10 +121,17 @@ internal fun StatisticsReadingTimeSection(
                     onSelectBucket = onSelectBucket,
                 )
             }
+            val countSupportingText = when {
+                usesWords && summary.totalCharacters > 0 -> formatStatisticsCharacters(summary.totalCharacters)
+                selectedLanguageId == null && shouldShowLanguageBreakdown(summary.languageShares) ->
+                    summary.languageShares.map { formatStatisticsLanguageShare(it) }.joinToString(" · ")
+                else -> null
+            }
             StatisticsSummaryRow(
                 Icons.Rounded.TextFields,
                 stringResource(if (usesWords) R.string.statistics_words_read else R.string.statistics_characters_read),
                 formatStatisticsGroupedCount(statisticsDisplayCount(summary.totalCharacters, usesWords)),
+                supportingText = countSupportingText,
             )
             StatisticsSummaryRow(
                 Icons.Rounded.Speed,
@@ -246,10 +253,24 @@ private fun StatisticsReadingTimeHeadline(duration: String, change: Double?, com
 }
 
 @Composable
-private fun StatisticsSummaryRow(icon: ImageVector, label: String, value: String) {
+private fun StatisticsSummaryRow(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    supportingText: String? = null,
+) {
     SettingsItem(
         leadingContent = { Icon(icon, null) },
         headlineContent = { Text(label) },
+        supportingContent = supportingText?.let { text ->
+            {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
         trailingContent = {
             Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         },

@@ -118,6 +118,7 @@ import moe.antimony.hoshi.features.sasayaki.SasayakiCueRevealSource
 import moe.antimony.hoshi.features.sasayaki.SasayakiPlayer
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import moe.antimony.hoshi.features.sasayaki.SasayakiSheet
+import moe.antimony.hoshi.features.english.reader.EnglishTypographyRecommendationHost
 import moe.antimony.hoshi.features.english.sasayaki.transcription.EnglishTranscriptionUiState
 import moe.antimony.hoshi.features.english.sasayaki.transcription.EnglishTranscriptionViewModel
 import moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionViewModel
@@ -2592,6 +2593,14 @@ fun ReaderWebView(
                 onDismiss = stateHolder::dismissAppearance,
             )
         }
+        EnglishTypographyRecommendationHost(
+            context = context,
+            profileId = profileState.effectiveProfile.id,
+            profile = contentLanguageProfile,
+            bookLanguage = book.language,
+            settings = readerSettings,
+            onApplyPreset = onReaderSettingsChange,
+        )
         if (showDisplaySettings) {
             DisplaySettingsSheet(onDismiss = stateHolder::dismissDisplaySettings)
         }

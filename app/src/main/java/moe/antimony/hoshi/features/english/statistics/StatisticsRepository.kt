@@ -12,7 +12,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.di.IoDispatcher
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookStatisticsStore
@@ -26,15 +25,30 @@ internal class StatisticsChanges(
     private val books: StateFlow<Int>,
     private val profileLanguages: Flow<Map<String, String>> = flowOf(emptyMap()),
     private val currentProfileLanguages: () -> Map<String, String> = { emptyMap() },
+    private val languageOverrides: Flow<Map<String, StatisticsLanguageOverrideEntry>> = flowOf(emptyMap()),
+    private val currentLanguageOverrides: () -> Map<String, StatisticsLanguageOverrideEntry> = { emptyMap() },
 ) {
     data class Revision(
         val statistics: Int,
         val books: Int,
         val profileLanguages: Map<String, String> = emptyMap(),
+        val languageOverrides: Map<String, StatisticsLanguageOverrideEntry> = emptyMap(),
     )
 
-    val current get() = Revision(statistics.value, books.value, currentProfileLanguages())
-    val revisions = combine(statistics, books, profileLanguages.distinctUntilChanged(), ::Revision)
+    val current
+        get() = Revision(
+            statistics = statistics.value,
+            books = books.value,
+            profileLanguages = currentProfileLanguages(),
+            languageOverrides = currentLanguageOverrides(),
+        )
+    val revisions = combine(
+        statistics,
+        books,
+        profileLanguages.distinctUntilChanged(),
+        languageOverrides.distinctUntilChanged(),
+        ::Revision,
+    )
 }
 
 internal interface StatisticsRepository {
@@ -45,6 +59,8 @@ internal interface StatisticsRepository {
     suspend fun deleteSessions(folder: String, ids: Collection<String>)
     suspend fun loadArchiveSummary(): StatisticsArchiveSummary
     suspend fun clearArchive()
+    suspend fun setBookLanguageOverride(folder: String, languageId: String?, titleHints: List<String> = emptyList()) {}
+    suspend fun setBookLanguageOverridesIfAbsent(entries: Map<String, StatisticsLanguageOverrideEntry>) {}
 }
 
 internal data class StatisticsBookRecords(
@@ -53,6 +69,8 @@ internal data class StatisticsBookRecords(
     val isArchived: Boolean,
     val sessions: ReadingSessions,
     val languageId: String? = null,
+    val languageSource: StatisticsLanguageSource = StatisticsLanguageSource.Unknown,
+    val titleHints: List<String> = emptyList(),
 )
 
 internal data class StatisticsSnapshot(
@@ -70,6 +88,7 @@ internal class AndroidStatisticsRepository(
     private val onSessionsDeleted: (String) -> Unit = {},
     profileLanguages: Flow<Map<String, String>> = flowOf(emptyMap()),
     private val currentProfileLanguages: () -> Map<String, String> = { emptyMap() },
+    private val languageOverridesStore: StatisticsLanguageOverridesStore? = null,
 ) : StatisticsRepository {
     constructor(
         statisticsStore: BookStatisticsStore,
@@ -77,9 +96,9 @@ internal class AndroidStatisticsRepository(
         syncStorage: SyncStorage,
     ) : this(statisticsStore, ioDispatcher, syncStorage.booksChanged, syncStorage::notifySessionsDeleted)
 
-    @Inject constructor(
+    constructor(
         statisticsStore: BookStatisticsStore,
-        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+        ioDispatcher: CoroutineDispatcher,
         syncStorage: SyncStorage,
         profileRepository: ProfileRepository,
     ) : this(
@@ -93,6 +112,27 @@ internal class AndroidStatisticsRepository(
         currentProfileLanguages = {
             profileRepository.state.value.profiles.associate { it.id to it.dictionaryLanguageId }
         },
+        languageOverridesStore = null,
+    )
+
+    @Inject constructor(
+        statisticsStore: BookStatisticsStore,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+        syncStorage: SyncStorage,
+        profileRepository: ProfileRepository,
+        languageOverridesStore: StatisticsLanguageOverridesStore,
+    ) : this(
+        statisticsStore = statisticsStore,
+        ioDispatcher = ioDispatcher,
+        bookChanges = syncStorage.booksChanged,
+        onSessionsDeleted = syncStorage::notifySessionsDeleted,
+        profileLanguages = profileRepository.state.map { state ->
+            state.profiles.associate { it.id to it.dictionaryLanguageId }
+        },
+        currentProfileLanguages = {
+            profileRepository.state.value.profiles.associate { it.id to it.dictionaryLanguageId }
+        },
+        languageOverridesStore = languageOverridesStore,
     )
 
     override val changes = StatisticsChanges(
@@ -100,6 +140,8 @@ internal class AndroidStatisticsRepository(
         books = bookChanges,
         profileLanguages = profileLanguages,
         currentProfileLanguages = currentProfileLanguages,
+        languageOverrides = languageOverridesStore?.overrides ?: flowOf(emptyMap()),
+        currentLanguageOverrides = { languageOverridesStore?.current().orEmpty() },
     )
 
     override suspend fun loadSnapshot(): StatisticsSnapshot = withContext(ioDispatcher) {
@@ -108,7 +150,9 @@ internal class AndroidStatisticsRepository(
         val contributionsByDate = linkedMapOf<LocalDate, MutableList<StatisticsBookContribution>>()
         val readErrors = stored.readErrors.toMutableMap()
         stored.books.forEach { book ->
-            val languageId = resolveStatisticsBookLanguageId(book.metadata, profileLanguagesById)
+            val manualOverride = languageOverridesStore?.entryForFolder(book.folder)
+            val resolved = resolveStatisticsBookLanguage(book.metadata, profileLanguagesById, manualOverride)
+            val titleHints = bookTitleHints(book.metadata)
             book.days.forEach { day ->
                 val date = day.date
                 val statistic = day.total
@@ -121,7 +165,9 @@ internal class AndroidStatisticsRepository(
                     folder = book.folder,
                     isArchived = book.isArchived,
                     epubRemoved = book.metadata.epubRemoved,
-                    languageId = languageId,
+                    languageId = resolved.languageId,
+                    languageSource = resolved.source,
+                    titleHints = titleHints,
                 )
             }
         }
@@ -131,21 +177,29 @@ internal class AndroidStatisticsRepository(
                 totalCharacters = contributions.sumOf { it.characters },
                 readingSeconds = contributions.sumOf { it.readingSeconds },
                 activeBookCount = contributions.size,
-                bookContributions = contributions.sortedBy { it.title.lowercase() },
+                bookContributions = contributions.sortedBy { it.title.lowercase(Locale.ROOT) },
             )
         }
-        StatisticsSnapshot(days, days.map { it.date.year }.distinct().sortedDescending(), stored.corruptBookIds + readErrors.keys, readErrors)
+        StatisticsSnapshot(
+            days = days,
+            availableYears = days.map { it.date.year }.distinct().sortedDescending(),
+            skippedCorruptBookIds = stored.corruptBookIds + readErrors.keys,
+            readErrors = readErrors,
+        )
     }
 
     override suspend fun loadBookStatistics(folder: String): StatisticsBookRecords? =
         statisticsStore.loadBook(folder)?.let { book ->
-            val languageId = resolveStatisticsBookLanguageId(book.metadata, currentProfileLanguages())
+            val manualOverride = languageOverridesStore?.entryForFolder(book.folder)
+            val resolved = resolveStatisticsBookLanguage(book.metadata, currentProfileLanguages(), manualOverride)
             StatisticsBookRecords(
                 folder = book.folder,
                 title = book.metadata.displayTitle.ifBlank { book.folder },
                 isArchived = book.isArchived,
                 sessions = book.sessions,
-                languageId = languageId,
+                languageId = resolved.languageId,
+                languageSource = resolved.source,
+                titleHints = bookTitleHints(book.metadata),
             )
         }
 
@@ -164,19 +218,22 @@ internal class AndroidStatisticsRepository(
 
     override suspend fun loadArchiveSummary(): StatisticsArchiveSummary = statisticsStore.loadArchiveSummary()
     override suspend fun clearArchive() = statisticsStore.clearArchive()
+
+    override suspend fun setBookLanguageOverride(folder: String, languageId: String?, titleHints: List<String>) {
+        languageOverridesStore?.setOverride(folder, languageId, titleHints)
+    }
+
+    override suspend fun setBookLanguageOverridesIfAbsent(entries: Map<String, StatisticsLanguageOverrideEntry>) {
+        languageOverridesStore?.setOverridesIfAbsent(entries)
+    }
+
+    private fun bookTitleHints(metadata: BookMetadata): List<String> = listOfNotNull(
+        metadata.title?.trim()?.takeIf { it.isNotEmpty() },
+        metadata.renamedTitle?.trim()?.takeIf { it.isNotEmpty() },
+    ).distinct()
 }
 
 internal fun resolveStatisticsBookLanguageId(
     metadata: BookMetadata,
     profileLanguagesById: Map<String, String>,
-): String? {
-    val explicitProfileLanguage = metadata.profileId
-        ?.let { profileLanguagesById[it] }
-        ?.let { ContentLanguageProfile.fromDictionaryLanguageId(it)?.id }
-    if (explicitProfileLanguage != null) return explicitProfileLanguage
-    return metadata.bookLanguage
-        ?.substringBefore('-')
-        ?.substringBefore('_')
-        ?.lowercase(Locale.ROOT)
-        ?.let { ContentLanguageProfile.fromDictionaryLanguageId(it)?.id }
-}
+): String = resolveStatisticsBookLanguage(metadata, profileLanguagesById).languageId

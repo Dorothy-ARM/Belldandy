@@ -28,6 +28,7 @@ internal class OnnxEnglishZipformerEngine private constructor(
     private val contextSize: Int,
 ) : EnglishAsrEngine {
     private val closed = AtomicBoolean(false)
+    private val statsLock = Any()
     private var cumulativeStats = EnglishAsrDecodeStats()
 
     private val encoderDim: Int
@@ -60,7 +61,7 @@ internal class OnnxEnglishZipformerEngine private constructor(
         val t1 = System.nanoTime()
         val frameCount = features.size / EnglishAsrConstants.FEATURE_DIM
         if (frameCount == 0) {
-            cumulativeStats += EnglishAsrDecodeStats(segments = 1, fbankNanos = t1 - t0)
+            recordStats(EnglishAsrDecodeStats(segments = 1, fbankNanos = t1 - t0))
             return EnglishDecodedSegment.Empty
         }
 
@@ -107,11 +108,13 @@ internal class OnnxEnglishZipformerEngine private constructor(
         val t2 = System.nanoTime()
 
         if (encValidFrames == 0) {
-            cumulativeStats += EnglishAsrDecodeStats(
-                segments = 1,
-                frames = frameCount.toLong(),
-                fbankNanos = t1 - t0,
-                encoderNanos = t2 - t1,
+            recordStats(
+                EnglishAsrDecodeStats(
+                    segments = 1,
+                    frames = frameCount.toLong(),
+                    fbankNanos = t1 - t0,
+                    encoderNanos = t2 - t1,
+                ),
             )
             return EnglishDecodedSegment.Empty
         }
@@ -177,14 +180,16 @@ internal class OnnxEnglishZipformerEngine private constructor(
         }
         val t3 = System.nanoTime()
 
-        cumulativeStats += EnglishAsrDecodeStats(
-            segments = 1,
-            frames = frameCount.toLong(),
-            fbankNanos = t1 - t0,
-            encoderNanos = t2 - t1,
-            searchNanos = t3 - t2,
-            joinerCalls = joinerCalls,
-            decoderCalls = decoderCalls,
+        recordStats(
+            EnglishAsrDecodeStats(
+                segments = 1,
+                frames = frameCount.toLong(),
+                fbankNanos = t1 - t0,
+                encoderNanos = t2 - t1,
+                searchNanos = t3 - t2,
+                joinerCalls = joinerCalls,
+                decoderCalls = decoderCalls,
+            ),
         )
 
         if (emittedCount == 0) return EnglishDecodedSegment.Empty
@@ -194,7 +199,13 @@ internal class OnnxEnglishZipformerEngine private constructor(
         )
     }
 
-    override fun stats(): EnglishAsrDecodeStats = cumulativeStats
+    override fun stats(): EnglishAsrDecodeStats = synchronized(statsLock) { cumulativeStats }
+
+    private fun recordStats(delta: EnglishAsrDecodeStats) {
+        synchronized(statsLock) {
+            cumulativeStats += delta
+        }
+    }
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {

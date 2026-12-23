@@ -93,7 +93,14 @@ internal fun StatisticsHistoryGrid(
                     )
                     DailyTargetType.Duration -> formatStatisticsDuration(history.bestDay?.readingSeconds ?: 0.0)
                 },
-                detail = history.bestDay?.let { formatStatisticsHistoryDate(it.date, today, shortDatePattern) },
+                detail = history.bestDay?.let { best ->
+                    val dateText = formatStatisticsHistoryDate(best.date, today, shortDatePattern)
+                    if (usesWords && settings.effectiveDailyTargetType(usesWords) == DailyTargetType.Characters && best.totalCharacters > 0) {
+                        "$dateText · ${formatStatisticsCharacters(best.totalCharacters)}"
+                    } else {
+                        dateText
+                    }
+                },
             ),
         )
     }

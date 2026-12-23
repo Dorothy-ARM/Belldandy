@@ -1,0 +1,16 @@
+html[data-hoshi-content-language="en"] body {
+    font-kerning: normal;
+    font-variant-ligatures: common-ligatures;
+}
+html[data-hoshi-content-language="en"] body :is(p, li, blockquote, dd):not(:lang(ja)):not(:lang(zh)):not(:lang(ko)) {
+    -webkit-hyphens: none !important;
+    hyphens: none !important;
+    text-wrap: pretty;
+    word-break: normal;
+    overflow-wrap: break-word;
+    line-break: auto;
+}
+html[data-hoshi-content-language="en"] body :is(h1, h2, h3, h4, h5, h6, pre, code, kbd, samp, ruby, rt, rp, figcaption, summary, :lang(ja), :lang(zh), :lang(ko)) {
+    -webkit-hyphens: none !important;
+    hyphens: none !important;
+}

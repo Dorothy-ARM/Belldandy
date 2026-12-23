@@ -1,0 +1,20 @@
+html[data-hoshi-content-language="en"] body {
+    font-kerning: normal;
+    font-variant-ligatures: common-ligatures;
+}
+:where(html[data-hoshi-content-language="en"] body) {
+    text-align: justify;
+    text-align-last: auto;
+}
+html[data-hoshi-content-language="en"] body :is(p, li, blockquote, dd):not(:lang(ja)):not(:lang(zh)):not(:lang(ko)) {
+    -webkit-hyphens: auto !important;
+    hyphens: auto !important;
+    hyphenate-limit-chars: 6 3 3;
+    word-break: normal;
+    overflow-wrap: break-word;
+    line-break: auto;
+}
+html[data-hoshi-content-language="en"] body :is(h1, h2, h3, h4, h5, h6, pre, code, kbd, samp, ruby, rt, rp, figcaption, summary, :lang(ja), :lang(zh), :lang(ko)) {
+    -webkit-hyphens: none !important;
+    hyphens: none !important;
+}
