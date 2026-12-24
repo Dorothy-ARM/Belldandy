@@ -22,8 +22,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class OnnxEnglishZipformerEngine private constructor(
     private val env: OrtEnvironment,
     private val encoder: OrtSession,
+    private val encoderOptions: OrtSession.SessionOptions,
     private val decoder: OrtSession,
+    private val decoderOptions: OrtSession.SessionOptions,
     private val joiner: OrtSession,
+    private val joinerOptions: OrtSession.SessionOptions,
     private val tokens: EnglishTokenTable,
     private val contextSize: Int,
 ) : EnglishAsrEngine {
@@ -72,17 +75,19 @@ internal class OnnxEnglishZipformerEngine private constructor(
         val encFrames: Int
         val encDim: Int
         val encValidFrames: Int
-        val xTensor = OnnxTensor.createTensor(
-            env,
-            FloatBuffer.wrap(features),
-            longArrayOf(1L, frameCount.toLong(), EnglishAsrConstants.FEATURE_DIM.toLong()),
-        )
-        val xLensTensor = OnnxTensor.createTensor(
-            env,
-            LongBuffer.wrap(longArrayOf(frameCount.toLong())),
-            longArrayOf(1L),
-        )
+        var xTensor: OnnxTensor? = null
+        var xLensTensor: OnnxTensor? = null
         try {
+            xTensor = OnnxTensor.createTensor(
+                env,
+                FloatBuffer.wrap(features),
+                longArrayOf(1L, frameCount.toLong(), EnglishAsrConstants.FEATURE_DIM.toLong()),
+            )
+            xLensTensor = OnnxTensor.createTensor(
+                env,
+                LongBuffer.wrap(longArrayOf(frameCount.toLong())),
+                longArrayOf(1L),
+            )
             encoder.run(mapOf(ENCODER_IN_X to xTensor, ENCODER_IN_X_LENS to xLensTensor)).use { result ->
                 val outTensor = result.get(ENCODER_OUT).orElseThrow {
                     IllegalStateException("Encoder output '$ENCODER_OUT' is missing")
@@ -102,8 +107,8 @@ internal class OnnxEnglishZipformerEngine private constructor(
                 outTensor.floatBuffer.get(encOut, 0, totalFloats)
             }
         } finally {
-            xTensor.close()
-            xLensTensor.close()
+            runCatching { xLensTensor?.close() }
+            runCatching { xTensor?.close() }
         }
         val t2 = System.nanoTime()
 
@@ -135,7 +140,7 @@ internal class OnnxEnglishZipformerEngine private constructor(
         val decFrameBuf = allocateDirectFloatBuffer(decoderOut.size)
         val encShape = longArrayOf(1L, encDim.toLong())
         val decShape = longArrayOf(1L, decoderOut.size.toLong())
-        var decTensor = createDirectFloatTensor(decFrameBuf, decoderOut, decShape)
+        var decTensor: OnnxTensor? = createDirectFloatTensor(decFrameBuf, decoderOut, decShape)
 
         try {
             for (t in 0 until encValidFrames) {
@@ -146,7 +151,8 @@ internal class OnnxEnglishZipformerEngine private constructor(
                 val encTensor = OnnxTensor.createTensor(env, encFrameBuf, encShape)
                 val tokenId: Int
                 try {
-                    joiner.run(mapOf(JOINER_IN_ENC to encTensor, JOINER_IN_DEC to decTensor)).use { result ->
+                    val activeDecTensor = checkNotNull(decTensor)
+                    joiner.run(mapOf(JOINER_IN_ENC to encTensor, JOINER_IN_DEC to activeDecTensor)).use { result ->
                         val logitTensor = result.get(JOINER_OUT_LOGIT).orElseThrow {
                             IllegalStateException("Joiner output '$JOINER_OUT_LOGIT' is missing")
                         } as OnnxTensor
@@ -172,11 +178,13 @@ internal class OnnxEnglishZipformerEngine private constructor(
 
                 decoderOut = runDecoder(context, rows = 1)
                 decoderCalls += 1
-                decTensor.close()
+                val previousDec = decTensor
+                decTensor = null
+                previousDec.close()
                 decTensor = createDirectFloatTensor(decFrameBuf, decoderOut, decShape)
             }
         } finally {
-            decTensor.close()
+            runCatching { decTensor?.close() }
         }
         val t3 = System.nanoTime()
 
@@ -209,9 +217,13 @@ internal class OnnxEnglishZipformerEngine private constructor(
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
+            // ORT Java API requires SessionOptions to outlive the OrtSession created from it.
             runCatching { joiner.close() }
             runCatching { decoder.close() }
             runCatching { encoder.close() }
+            runCatching { joinerOptions.close() }
+            runCatching { decoderOptions.close() }
+            runCatching { encoderOptions.close() }
         }
     }
 
@@ -289,6 +301,7 @@ internal class OnnxEnglishZipformerEngine private constructor(
             tokensFile: File,
             intraOpThreads: Int = 2,
             contextSize: Int = EnglishAsrConstants.DECODER_CONTEXT_SIZE,
+            disableKleidiAi: Boolean = false,
         ): OnnxEnglishZipformerEngine {
             require(encoderFile.isFile) { "Missing encoder model: ${encoderFile.absolutePath}" }
             require(decoderFile.isFile) { "Missing decoder model: ${decoderFile.absolutePath}" }
@@ -301,17 +314,47 @@ internal class OnnxEnglishZipformerEngine private constructor(
             val smallSessionThreads = 1
 
             var encoderSession: OrtSession? = null
+            var encoderOptions: OrtSession.SessionOptions? = null
             var decoderSession: OrtSession? = null
+            var decoderOptions: OrtSession.SessionOptions? = null
             var joinerSession: OrtSession? = null
+            var joinerOptions: OrtSession.SessionOptions? = null
             try {
-                encoderSession = createSession(env, encoderFile, encoderThreads)
-                decoderSession = createSession(env, decoderFile, smallSessionThreads)
-                joinerSession = createSession(env, joinerFile, smallSessionThreads)
+                val (enc, encOpts) = createSession(
+                    env = env,
+                    modelFile = encoderFile,
+                    intraOpThreads = encoderThreads,
+                    disableKleidiAi = disableKleidiAi,
+                    dynamicShapeMemorySafe = true,
+                )
+                encoderSession = enc
+                encoderOptions = encOpts
+                val (dec, decOpts) = createSession(
+                    env = env,
+                    modelFile = decoderFile,
+                    intraOpThreads = smallSessionThreads,
+                    disableKleidiAi = disableKleidiAi,
+                    dynamicShapeMemorySafe = false,
+                )
+                decoderSession = dec
+                decoderOptions = decOpts
+                val (join, joinOpts) = createSession(
+                    env = env,
+                    modelFile = joinerFile,
+                    intraOpThreads = smallSessionThreads,
+                    disableKleidiAi = disableKleidiAi,
+                    dynamicShapeMemorySafe = false,
+                )
+                joinerSession = join
+                joinerOptions = joinOpts
                 return OnnxEnglishZipformerEngine(
                     env = env,
-                    encoder = encoderSession,
-                    decoder = decoderSession,
-                    joiner = joinerSession,
+                    encoder = enc,
+                    encoderOptions = encOpts,
+                    decoder = dec,
+                    decoderOptions = decOpts,
+                    joiner = join,
+                    joinerOptions = joinOpts,
                     tokens = tokens,
                     contextSize = contextSize,
                 )
@@ -319,18 +362,41 @@ internal class OnnxEnglishZipformerEngine private constructor(
                 runCatching { joinerSession?.close() }
                 runCatching { decoderSession?.close() }
                 runCatching { encoderSession?.close() }
+                runCatching { joinerOptions?.close() }
+                runCatching { decoderOptions?.close() }
+                runCatching { encoderOptions?.close() }
                 throw error
             }
         }
 
-        private fun createSession(env: OrtEnvironment, modelFile: File, intraOpThreads: Int): OrtSession {
-            OrtSession.SessionOptions().use { options ->
+        private fun createSession(
+            env: OrtEnvironment,
+            modelFile: File,
+            intraOpThreads: Int,
+            disableKleidiAi: Boolean,
+            dynamicShapeMemorySafe: Boolean,
+        ): Pair<OrtSession, OrtSession.SessionOptions> {
+            val options = OrtSession.SessionOptions()
+            try {
                 options.setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR)
                 options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                 options.setIntraOpNumThreads(intraOpThreads)
                 options.setInterOpNumThreads(1)
                 options.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
-                return env.createSession(modelFile.absolutePath, options)
+                if (dynamicShapeMemorySafe) {
+                    // Variable-length audio segments cause ORT's memory pattern cache and CPU
+                    // BFC arena to grow past 1 GB PSS over multi-hour books without shrinking.
+                    options.setMemoryPatternOptimization(false)
+                    options.setCPUArenaAllocator(false)
+                }
+                if (disableKleidiAi) {
+                    options.addConfigEntry("mlas.disable_kleidiai", "1")
+                }
+                val session = env.createSession(modelFile.absolutePath, options)
+                return session to options
+            } catch (error: Throwable) {
+                runCatching { options.close() }
+                throw error
             }
         }
 

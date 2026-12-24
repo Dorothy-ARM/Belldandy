@@ -326,6 +326,8 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
                         throw cancelled
                     } catch (error: Exception) {
                         throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.AudioSource)
+                    } catch (error: LinkageError) {
+                        throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.AudioSource)
                     }
                 },
                 process = { work ->
@@ -336,6 +338,8 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
+                            throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Recognition)
+                        } catch (error: LinkageError) {
                             throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Recognition)
                         }
                         EnglishTranscribedSegment.fromDecoded(work.speech, decoded)
@@ -363,6 +367,10 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
                     )
                 },
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: LinkageError) {
+            throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Recognition)
         } finally {
             engine.close()
         }

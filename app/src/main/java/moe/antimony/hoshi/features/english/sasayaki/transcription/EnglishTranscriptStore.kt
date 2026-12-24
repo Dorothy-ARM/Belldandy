@@ -1,8 +1,12 @@
 package moe.antimony.hoshi.features.english.sasayaki.transcription
 
+import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -27,6 +31,26 @@ internal data class EnglishTranscriptCheckpointState(
     val epubFingerprint: String? = null,
     val vadNoiseFloorDb: Double? = null,
 ) {
+    private class BoundedInputStream(
+        private val delegate: InputStream,
+        private var remaining: Long,
+    ) : InputStream() {
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            val b = delegate.read()
+            if (b >= 0) remaining -= 1L
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            val toRead = minOf(len.toLong(), remaining).toInt()
+            val n = delegate.read(b, off, toRead)
+            if (n > 0) remaining -= n.toLong()
+            return n
+        }
+    }
+
     companion object {
         const val SCHEMA_VERSION = 1
     }
@@ -55,6 +79,26 @@ private data class PersistedEnglishSegment(
         tokens = tokens,
         tokenTimesMs = tokenTimesMs,
     )
+
+    private class BoundedInputStream(
+        private val delegate: InputStream,
+        private var remaining: Long,
+    ) : InputStream() {
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            val b = delegate.read()
+            if (b >= 0) remaining -= 1L
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            val toRead = minOf(len.toLong(), remaining).toInt()
+            val n = delegate.read(b, off, toRead)
+            if (n > 0) remaining -= n.toLong()
+            return n
+        }
+    }
 
     companion object {
         fun fromDomain(segment: EnglishTranscribedSegment): PersistedEnglishSegment = PersistedEnglishSegment(
@@ -113,26 +157,27 @@ internal class EnglishTranscriptStore(
             return LoadedEnglishTranscript(state, emptyList())
         }
         if (!segFile.isFile || segFile.length() < state.committedBytes) return null
-        val bytes = try {
-            RandomAccessFile(segFile, "r").use { raf ->
-                val buf = ByteArray(state.committedBytes.toInt())
-                raf.readFully(buf)
-                buf
+        val segments = ArrayList<EnglishTranscribedSegment>(state.committedSegments)
+        val ok = try {
+            FileInputStream(segFile).use { fis ->
+                val bounded = BoundedInputStream(fis, state.committedBytes)
+                BufferedReader(InputStreamReader(bounded, Charsets.UTF_8), 32_768).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isBlank()) continue
+                        val parsed = runCatching {
+                            json.decodeFromString<PersistedEnglishSegment>(line).toDomain()
+                        }.getOrNull() ?: return@use false
+                        if (!isValidSegment(parsed, state.durationSeconds)) return@use false
+                        segments.add(parsed)
+                    }
+                    true
+                }
             }
         } catch (_: Exception) {
-            return null
+            false
         }
-        val segments = ArrayList<EnglishTranscribedSegment>(state.committedSegments)
-        val content = String(bytes, Charsets.UTF_8)
-        for (line in content.lineSequence()) {
-            if (line.isBlank()) continue
-            val parsed = runCatching {
-                json.decodeFromString<PersistedEnglishSegment>(line).toDomain()
-            }.getOrNull() ?: return null
-            if (!isValidSegment(parsed, state.durationSeconds)) return null
-            segments.add(parsed)
-        }
-        if (segments.size != state.committedSegments) return null
+        if (!ok || segments.size != state.committedSegments) return null
         return LoadedEnglishTranscript(state, segments)
     }
 
@@ -148,9 +193,8 @@ internal class EnglishTranscriptStore(
         val segFile = File(dir, SEGMENTS_FILE)
         val keepBytes = existing?.committedBytes ?: 0L
         if (keepBytes == 0L) {
-            if (segFile.exists() && !segFile.delete()) {
-                throw IOException("Cannot reset English segments log")
-            }
+            // Do not delete an existing log from an earlier incompatible run until commitBatch
+            // atomically publishes the replacement batch and state.json.
             return 0L
         }
         if (!segFile.isFile || segFile.length() < keepBytes) {
@@ -178,13 +222,23 @@ internal class EnglishTranscriptStore(
         }
         val segFile = File(dir, SEGMENTS_FILE)
         var newCommittedBytes = previousCommittedBytes
+        if (previousCommittedBytes == 0L) {
+            if (appendedSegments.isNotEmpty()) {
+                val payload = encodeSegmentsPayload(appendedSegments)
+                atomicWriteBytes(segFile, payload)
+                newCommittedBytes = payload.size.toLong()
+            }
+            val committed = nextStateWithoutBytes.copy(committedBytes = newCommittedBytes)
+            validateState(committed)
+            atomicWriteText(File(dir, STATE_FILE), json.encodeToString(committed))
+            if (appendedSegments.isEmpty()) {
+                // Only remove a stale log from a replaced run after state.json atomically flipped.
+                runCatching { Files.deleteIfExists(segFile.toPath()) }
+            }
+            return committed
+        }
         if (appendedSegments.isNotEmpty()) {
-            val payload = buildString {
-                for (segment in appendedSegments) {
-                    append(json.encodeToString(PersistedEnglishSegment.fromDomain(segment)))
-                    append('\n')
-                }
-            }.toByteArray(Charsets.UTF_8)
+            val payload = encodeSegmentsPayload(appendedSegments)
             RandomAccessFile(segFile, "rw").use { raf ->
                 if (raf.length() != previousCommittedBytes) {
                     raf.setLength(previousCommittedBytes)
@@ -200,6 +254,14 @@ internal class EnglishTranscriptStore(
         atomicWriteText(File(dir, STATE_FILE), json.encodeToString(committed))
         return committed
     }
+
+    private fun encodeSegmentsPayload(segments: List<EnglishTranscribedSegment>): ByteArray =
+        buildString {
+            for (segment in segments) {
+                append(json.encodeToString(PersistedEnglishSegment.fromDomain(segment)))
+                append('\n')
+            }
+        }.toByteArray(Charsets.UTF_8)
 
     fun savePreviousMatchBackup(bookRoot: File, match: SasayakiMatchData, epubFingerprint: String? = null) {
         val dir = bookDirectory(bookRoot)
@@ -243,11 +305,15 @@ internal class EnglishTranscriptStore(
     }
 
     private fun atomicWriteText(target: File, text: String) {
+        atomicWriteBytes(target, text.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun atomicWriteBytes(target: File, bytes: ByteArray) {
         val parent = target.parentFile ?: throw IOException("Missing parent directory for ${target.name}")
         val temp = File.createTempFile(".${target.name}-", ".tmp", parent)
         try {
             FileOutputStream(temp).use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
+                out.write(bytes)
                 out.fd.sync()
             }
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -275,6 +341,26 @@ internal class EnglishTranscriptStore(
             prev = t
         }
         return true
+    }
+
+    private class BoundedInputStream(
+        private val delegate: InputStream,
+        private var remaining: Long,
+    ) : InputStream() {
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            val b = delegate.read()
+            if (b >= 0) remaining -= 1L
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            val toRead = minOf(len.toLong(), remaining).toInt()
+            val n = delegate.read(b, off, toRead)
+            if (n > 0) remaining -= n.toLong()
+            return n
+        }
     }
 
     companion object {

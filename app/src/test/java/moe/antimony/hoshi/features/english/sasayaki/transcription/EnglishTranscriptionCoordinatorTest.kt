@@ -354,6 +354,69 @@ class EnglishTranscriptionCoordinatorTest {
             failed = true
         }
         assertTrue("Worker failure must propagate cleanly", failed)
+
+        // Verify LinkageError in worker also propagates cleanly without hanging.
+        var linkageFailed = false
+        try {
+            runOrderedParallelPipeline<Int, Int>(
+                workerCount = 2,
+                maxInFlight = 4,
+                producerDispatcher = dispatcher,
+                workerDispatcher = dispatcher,
+                produce = { submit ->
+                    for (i in 0 until 4) submit(i)
+                },
+                process = { value ->
+                    if (value == 1) throw UnsatisfiedLinkError("Simulated JNI linkage failure")
+                    value
+                },
+                onReadyBatch = {},
+            )
+        } catch (_: UnsatisfiedLinkError) {
+            linkageFailed = true
+        }
+        assertTrue("Worker LinkageError must propagate cleanly", linkageFailed)
+    }
+
+    @Test
+    fun prepareLogDoesNotDeletePreviousSegmentsBeforeFirstBatchCommits() {
+        val tempDir = Files.createTempDirectory("en-asr-atomic-replace").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val seg = EnglishTranscribedSegment(
+                startMs = 0L,
+                endMs = 2_000L,
+                rawStartMs = 100L,
+                rawEndMs = 1_800L,
+                tokens = listOf(" Original", " text", "."),
+                tokenTimesMs = listOf(120L, 600L, 1_000L),
+            )
+            val initBytes = store.prepareLog(bookRoot, null)
+            store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(seg),
+                previousCommittedBytes = initBytes,
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "model-v1",
+                    source = "file:///old.m4b",
+                    durationSeconds = 30.0,
+                    resumeSample = 32_000L,
+                    throughSeconds = 2.0,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = false,
+                ),
+            )
+
+            // Preparing a fresh replacement log must NOT destroy the prior segments before commitBatch succeeds.
+            assertEquals(0L, store.prepareLog(bookRoot, null))
+            val intact = store.load(bookRoot)
+            assertNotNull("Prior checkpoint must remain readable if replacement aborts before commitBatch", intact)
+            assertEquals(listOf(seg), intact!!.segments)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     private class FakeEnglishBackend(
@@ -474,6 +537,110 @@ class EnglishTranscriptionCoordinatorTest {
                 unmatched = 0,
                 source = SasayakiMatchSource.Transcription,
             )
+        }
+    }
+
+    @Test
+    fun finalAlignmentExceptionClearsStaleIncrementalMatchAndSkipsSave() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = TestScope(dispatcher)
+        val tempDir = Files.createTempDirectory("en-asr-final-throw-test").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val savedMatches = ArrayList<SasayakiMatchData>()
+            val existingSrtMatch = SasayakiMatchData(
+                matches = listOf(SasayakiMatch("0", 0.0, 2.0, "Existing SRT", 0, 0, 12)),
+                unmatched = 0,
+                source = SasayakiMatchSource.Subtitles,
+            )
+            val repo = FakeEnglishRepo(
+                store = store,
+                currentMatch = existingSrtMatch,
+                savedMatches = savedMatches,
+                alignFinalOverride = { throw IllegalStateException("Simulated EPUB parse error on final pass") },
+            )
+            val backend = FakeEnglishBackend(requireDownloadBytes = 0L)
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = backend,
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+
+            assertTrue(coordinator.start(bookRoot, "file:///book.m4b"))
+            appScope.advanceUntilIdle()
+
+            val done = coordinator.state.first { !it.running }
+            assertEquals(SasayakiTranscriptionStage.Idle, done.stage)
+            assertNull("Stale incremental match must be cleared when final alignment throws", done.match)
+            assertNotNull("Final alignment failure must surface an error", done.error)
+            assertTrue("Stale incremental match must not overwrite disk on final alignment failure", savedMatches.isEmpty())
+            assertEquals(existingSrtMatch, repo.currentMatchSnapshot)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rematchOnCompletedTranscriptSkipsRedundantCheckpointRewrite() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = TestScope(dispatcher)
+        val tempDir = Files.createTempDirectory("en-asr-rematch-test").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val seg = EnglishTranscribedSegment(
+                startMs = 0L,
+                endMs = 3_000L,
+                rawStartMs = 100L,
+                rawEndMs = 2_800L,
+                tokens = listOf(" Hello", " world", "."),
+                tokenTimesMs = listOf(120L, 700L, 1_400L),
+            )
+            val initialBytes = store.prepareLog(bookRoot, null)
+            store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(seg),
+                previousCommittedBytes = initialBytes,
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "test-en-model",
+                    source = "file:///book.m4b",
+                    durationSeconds = 20.0,
+                    resumeSample = 320_000L,
+                    throughSeconds = 20.0,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = true,
+                    epubFingerprint = "test-fp",
+                ),
+            )
+            val savedMatches = ArrayList<SasayakiMatchData>()
+            val repo = FakeEnglishRepo(store = store, currentMatch = null, savedMatches = savedMatches)
+            val backend = FakeEnglishBackend(requireDownloadBytes = 0L)
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = backend,
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+
+            assertTrue(coordinator.start(bookRoot, "file:///book.m4b"))
+            appScope.advanceUntilIdle()
+
+            val done = coordinator.state.first { !it.running }
+            assertEquals(SasayakiTranscriptionStage.Idle, done.stage)
+            assertNull(done.error)
+            assertEquals(0, repo.prepareLogCalls)
+            assertEquals(1, savedMatches.size)
+        } finally {
+            tempDir.deleteRecursively()
         }
     }
 }

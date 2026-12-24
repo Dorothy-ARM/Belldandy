@@ -202,6 +202,10 @@ internal class EnglishTranscriptionCoordinator internal constructor(
         val alignRequests = Channel<List<EnglishTranscribedSegment>>(Channel.CONFLATED)
 
         suspend fun align(snapshot: List<EnglishTranscribedSegment>, finalPass: Boolean) {
+            if (finalPass) {
+                // Never publish a stale partial incremental result if final full-book alignment fails.
+                result = null
+            }
             try {
                 val active = alignment ?: repository.openAlignment(root).also { alignment = it }
                 val matched = if (finalPass) active.alignFinal(snapshot) else active.alignIncremental(snapshot)
@@ -209,7 +213,6 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                 alignedSegmentCount = snapshot.size
                 if (finalPass) {
                     if (matched.matches.isEmpty()) {
-                        // Reject stale incremental hits when full-book alignment determines no valid match exists.
                         result = null
                         throw EnglishTranscriptionException(
                             EnglishTranscriptionFailureKind.BookMatch,
@@ -447,7 +450,11 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                 if (checkpointNeeded && !deleted.get()) {
                     mutableState.update { it.copy(stage = SasayakiTranscriptionStage.Aligning) }
                     try {
-                        persistCheckpoint(isComplete = completed)
+                        val needsCheckpointWrite = uncommittedSegments.isNotEmpty() ||
+                            resumeBaseState?.complete != completed
+                        if (needsCheckpointWrite) {
+                            persistCheckpoint(isComplete = completed)
+                        }
                         if (!deleted.get() && (completed || (segments.isNotEmpty() && alignedSegmentCount != segments.size))) {
                             align(segments, finalPass = completed)
                         }

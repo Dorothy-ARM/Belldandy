@@ -292,4 +292,87 @@ class EnglishTranscriptStoreAndAlignerTest {
             ch2Matches.size >= 8,
         )
     }
+
+    @Test
+    fun tokenAlignerRestoresCleanEpubSpellingSkipsOmittedNarrationAndRejectsWrongBook() {
+        val sentences = listOf(
+            "Mr. and Mrs. Dursley, of number four, Privet Drive, were proud to say that they were perfectly normal.",
+            "\"I have never heard of Voldemort,\" whispered Harry quietly in the dark hallway.",
+            "Aunt Petunia snapped sharply and slammed the kitchen door behind her.",
+            "Professor McGonagall stared over her square spectacles at the quiet street outside.",
+            "\"Are you quite sure about that?\" asked Dumbledore calmly.",
+            "Harry looked down at the mysterious emerald ink envelope in his trembling hands.",
+        )
+        val html = "<html><body>" + sentences.joinToString("") { "<p>$it</p>" } + "</body></html>"
+        val book = EpubBook(
+            title = "Clean EPUB & Omitted Narration Test",
+            language = "en",
+            chapters = listOf(EpubChapter("ch0", "ch0.xhtml", "application/xhtml+xml", html)),
+        )
+
+        // Simulate Full-Cast audio: ASR misspells "Voldemort" -> "Faldemore", "McGonagall" -> "Macgonigal",
+        // AND completely omits sentence #3 ("Aunt Petunia snapped sharply...").
+        val spokenLines = listOf(
+            "Mr. and Mrs. Dursley of number four Privet Drive were proud to say that they were perfectly normal.",
+            "I have never heard of Faldemore whispered Harry quietly in the dark hallway.",
+            // Sentence 3 omitted completely by Full-Cast narration!
+            "Professor Macgonigal stared over her square spectacles at the quiet street outside.",
+            "Are you quite sure about that asked Dumbledore calmly.",
+            "Harry looked down at the mysterious emerald ink envelope in his trembling hands.",
+        )
+        val segments = spokenLines.mapIndexed { idx, line ->
+            val startMs = idx * 5_000L
+            val words = line.split(" ").mapIndexed { wi, w -> if (wi == 0) w else " $w" }
+            val times = words.indices.map { wi -> startMs + 150L + wi * 200L }
+            EnglishTranscribedSegment(
+                startMs = startMs,
+                endMs = startMs + 4_500L,
+                rawStartMs = startMs + 100L,
+                rawEndMs = startMs + 4_200L,
+                tokens = words,
+                tokenTimesMs = times,
+            )
+        }
+
+        val aligner = EnglishTranscriptTokenAligner(book)
+        val result = aligner.align(segments, finalPass = true)
+        assertEquals(
+            "Expected 6 cues (dialogue question split cleanly from tag, omitted Petunia sentence skipped), got: ${result.matches.map { it.text }}",
+            6,
+            result.matches.size,
+        )
+        assertTrue(
+            "Expected publication spelling 'Voldemort', got: ${result.matches.map { it.text }}",
+            result.matches.any { it.text.contains("Voldemort") && !it.text.contains("Faldemore") },
+        )
+        assertTrue(
+            "Expected publication spelling 'McGonagall'",
+            result.matches.any { it.text.contains("McGonagall") && !it.text.contains("Macgonigal") },
+        )
+        assertTrue(
+            "Omitted Full-Cast sentence must NOT be hallucinated into matches",
+            result.matches.none { it.text.contains("Petunia") },
+        )
+        assertTrue(
+            "Dialogue question should isolate cleanly from trailing tag",
+            result.matches.any { it.text == "\"Are you quite sure about that?\"" },
+        )
+
+        // Wrong book must be rejected cleanly with zero matches.
+        val wrongBook = EpubBook(
+            title = "Completely Different Space Novel",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    "ch0",
+                    "ch0.xhtml",
+                    "application/xhtml+xml",
+                    "<html><body><p>Orbital thrusters ignited above Ganymede Station while engineers monitored plasma containment coils across reactor bay seven.</p>" +
+                        "<p>Commander Vasquez reviewed telemetry trajectories for the outbound freighter convoy approaching Saturn rings.</p></body></html>",
+                ),
+            ),
+        )
+        val wrongResult = EnglishTranscriptTokenAligner(wrongBook).align(segments, finalPass = true)
+        assertTrue("Wrong book must yield empty matches, got ${wrongResult.matches.size}", wrongResult.matches.isEmpty())
+    }
 }
