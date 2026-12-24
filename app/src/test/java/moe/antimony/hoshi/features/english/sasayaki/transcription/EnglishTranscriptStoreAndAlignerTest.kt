@@ -358,6 +358,56 @@ class EnglishTranscriptStoreAndAlignerTest {
             result.matches.any { it.text == "\"Are you quite sure about that?\"" },
         )
 
+        // Two-word omitted trailing dialogue tag ("said Harry.") and mid-sentence omitted narrator
+        // clause must NOT be snapped or bridged back into the emitted subtitles.
+        val tagBook = EpubBook(
+            title = "Omitted Tag Guard Test",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    "ch0",
+                    "ch0.xhtml",
+                    "application/xhtml+xml",
+                    "<html><body>" +
+                        "<p>\"We must leave the corridor right now,\" said Harry.</p>" +
+                        "<p>\"Stay back,\" murmured Ron nervously behind the stone pillar, \"the troll is coming.\"</p>" +
+                        "<p>Hermione quickly raised her wand toward the massive wooden club.</p>" +
+                        "</body></html>",
+                ),
+            ),
+        )
+        val tagSpoken = listOf(
+            "We must leave the corridor right now",
+            "Stay back the troll is coming",
+            "Hermione quickly raised her wand toward the massive wooden club",
+        ).mapIndexed { idx, line ->
+            val startMs = idx * 4_000L
+            val words = line.split(" ").mapIndexed { wi, w -> if (wi == 0) w else " $w" }
+            val times = words.indices.map { wi -> startMs + 100L + wi * 200L }
+            EnglishTranscribedSegment(
+                startMs = startMs,
+                endMs = startMs + 3_500L,
+                rawStartMs = startMs + 50L,
+                rawEndMs = startMs + 3_200L,
+                tokens = words,
+                tokenTimesMs = times,
+            )
+        }
+        val tagResult = EnglishTranscriptTokenAligner(tagBook).align(tagSpoken, finalPass = true)
+        assertTrue(
+            "Omitted two-word trailing tag 'said Harry' must not be snapped back: ${tagResult.matches.map { it.text }}",
+            tagResult.matches.none { it.text.contains("said Harry") },
+        )
+        assertTrue(
+            "Omitted mid-sentence narrator clause must not be bridged back: ${tagResult.matches.map { it.text }}",
+            tagResult.matches.none { it.text.contains("murmured Ron") },
+        )
+        assertTrue(
+            "Spoken dialogue before/after omitted clause should both be preserved: ${tagResult.matches.map { it.text }}",
+            tagResult.matches.any { it.text.contains("We must leave") } &&
+                tagResult.matches.any { it.text.contains("the troll is coming") },
+        )
+
         // Wrong book must be rejected cleanly with zero matches.
         val wrongBook = EpubBook(
             title = "Completely Different Space Novel",

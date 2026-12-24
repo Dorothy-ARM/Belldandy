@@ -448,6 +448,11 @@ internal class EnglishTranscriptionCoordinator internal constructor(
             withContext(NonCancellable + ioDispatcher) {
                 matching.cancelAndJoin()
                 if (checkpointNeeded && !deleted.get()) {
+                    if (completed) {
+                        // Clear any earlier incremental match before finalizing checkpoint + final alignment
+                        // so a storage failure during persistCheckpoint() can never publish stale partial results.
+                        result = null
+                    }
                     mutableState.update { it.copy(stage = SasayakiTranscriptionStage.Aligning) }
                     try {
                         val needsCheckpointWrite = uncommittedSegments.isNotEmpty() ||

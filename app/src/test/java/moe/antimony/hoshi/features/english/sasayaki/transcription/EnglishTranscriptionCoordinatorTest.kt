@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.english.sasayaki.transcription
 
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
@@ -464,6 +465,7 @@ class EnglishTranscriptionCoordinatorTest {
         private val savedMatches: MutableList<SasayakiMatchData>,
         private val fingerprint: String? = "test-fp",
         private val alignFinalOverride: ((List<EnglishTranscribedSegment>) -> SasayakiMatchData)? = null,
+        private val failCommitWhenComplete: Boolean = false,
     ) : EnglishTranscriptionRepository {
         var prepareLogCalls: Int = 0
             private set
@@ -484,7 +486,12 @@ class EnglishTranscriptionCoordinatorTest {
             appendedSegments: List<EnglishTranscribedSegment>,
             previousCommittedBytes: Long,
             nextStateWithoutBytes: EnglishTranscriptCheckpointState,
-        ) = store.commitBatch(root, appendedSegments, previousCommittedBytes, nextStateWithoutBytes)
+        ): EnglishTranscriptCheckpointState {
+            if (failCommitWhenComplete && nextStateWithoutBytes.complete) {
+                throw IOException("Simulated final checkpoint disk error")
+            }
+            return store.commitBatch(root, appendedSegments, previousCommittedBytes, nextStateWithoutBytes)
+        }
         override suspend fun clearTranscript(root: File) = store.clear(root)
         override suspend fun clearAllBookData(root: File) {
             clearAllBookDataCalls += 1
@@ -639,6 +646,51 @@ class EnglishTranscriptionCoordinatorTest {
             assertNull(done.error)
             assertEquals(0, repo.prepareLogCalls)
             assertEquals(1, savedMatches.size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun finalCheckpointFailureClearsStaleIncrementalMatchAndSkipsSave() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = TestScope(dispatcher)
+        val tempDir = Files.createTempDirectory("en-asr-final-ckpt-fail-test").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val savedMatches = ArrayList<SasayakiMatchData>()
+            val existingSrt = SasayakiMatchData(
+                matches = listOf(SasayakiMatch("0", 0.0, 2.0, "Existing SRT", 0, 0, 12)),
+                unmatched = 0,
+                source = SasayakiMatchSource.Subtitles,
+            )
+            val repo = FakeEnglishRepo(
+                store = store,
+                currentMatch = existingSrt,
+                savedMatches = savedMatches,
+                failCommitWhenComplete = true,
+            )
+            val backend = FakeEnglishBackend(requireDownloadBytes = 0L)
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = backend,
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+
+            assertTrue(coordinator.start(bookRoot, "file:///book.m4b"))
+            appScope.advanceUntilIdle()
+
+            val done = coordinator.state.first { !it.running }
+            assertEquals(SasayakiTranscriptionStage.Idle, done.stage)
+            assertNull("Stale incremental match must be cleared when final checkpoint write throws", done.match)
+            assertNotNull(done.error)
+            assertTrue("Stale incremental match must not be written after checkpoint failure", savedMatches.isEmpty())
+            assertEquals(existingSrt, repo.currentMatchSnapshot)
         } finally {
             tempDir.deleteRecursively()
         }
