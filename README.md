@@ -1,17 +1,17 @@
 <div align="center">
 
-# Hoshi Reader Android
+# Belldandy
 
 ![Platform](https://img.shields.io/badge/platform-Android-lightgrey)
 ![License](https://img.shields.io/badge/license-GPLv3-blue)
-[![Download](https://img.shields.io/github/downloads/HuangAntimony/Hoshi-Reader-Android/total?label=download)](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases)
-[![Latest download](https://img.shields.io/github/downloads/HuangAntimony/Hoshi-Reader-Android/latest/total?label=latest%20download)](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/latest)
+[![Download](https://img.shields.io/github/downloads/Dorothy-ARM/Belldandy/total?label=download)](https://github.com/Dorothy-ARM/Belldandy/releases)
+[![Latest download](https://img.shields.io/github/downloads/Dorothy-ARM/Belldandy/latest/total?label=latest%20download)](https://github.com/Dorothy-ARM/Belldandy/releases/latest)
 
 **English** | [简体中文](README.zh-CN.md)
 
-Hoshi Reader Android is an EPUB reader for Japanese, English, Chinese, and Korean immersion, with Yomitan lookup, Anki card creation, audiobook read-along, text-to-speech, and e-ink display options.
+Belldandy is an independent open-source Android EPUB & audiobook immersion reader derived from [Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android) (which brings [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) to Android) under GPLv3.
 
-This project brings [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) to Android with native UI and Android-specific features.
+It preserves the original Japanese, Chinese, and Korean reading, Yomitan lookup, Anki mining, and Nakuru audiobook transcription experience while adding dedicated English immersion features: on-device English audiobook transcription with token-stream EPUB alignment, dictionary sense selection, Lapis-EN Anki presets, English typography policies, and per-language reading statistics.
 
 <table>
   <tr>
@@ -81,7 +81,7 @@ This project brings [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) to A
 ### Audiobook Read-Along (Sasayaki)
 
 - Align audiobook subtitles with book text for sentence highlighting and automatic page turning, with adjustable speed, background playback and optional page-by-page playback in paragraph mode.
-- Transcribe Japanese audiobooks on-device to generate subtitles.
+- Transcribe Japanese and English audiobooks on-device to generate EPUB-aligned subtitles.
 
 ### Text-To-Speech
 
@@ -97,17 +97,17 @@ This project brings [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) to A
 
 ## Belldandy for Android
 
-[Download Belldandy for ARM64](https://github.com/Dorothy-ARM/Hoshi-Reader-Android/releases/latest/download/Belldandy-release-arm64-v8a.apk). Install over your existing signed Belldandy app. Belldandy builds are distributed manually from GitHub Releases without in-app update checks or sponsor links.
+[Download Belldandy for ARM64](https://github.com/Dorothy-ARM/Belldandy/releases/latest/download/Belldandy-release-arm64-v8a.apk). Install over your existing signed Belldandy app. Belldandy builds are distributed manually from [GitHub Releases](https://github.com/Dorothy-ARM/Belldandy/releases) without in-app update checks or sponsor links.
 
-Choose the Japanese profile for the original HSA selection, popup, card templates, subtitle matching and statistics. Choose English for sense selection, Lapis-EN, English subtitle alignment and language filters. Both profiles use the same library. In Japanese, fetching decks and note types manually resets mappings. Updating the app does not require that step.
+Choose the Japanese profile for the original HSA selection, popup, card templates, subtitle matching, Nakuru transcription, and statistics. Choose English for on-device English audiobook transcription, token-stream EPUB alignment, sense selection, Lapis-EN, English typography presets, and per-language statistics. Both profiles share the same library. In Japanese, fetching decks and note types manually resets mappings. Updating the app does not require that step.
 
-Maintainers can [merge the latest stable HSA release](https://github.com/Dorothy-ARM/Hoshi-Reader-Android/actions/workflows/sync-hsa.yml) on request. The default run tests a candidate only. Select `publish_after_checks` to merge and publish after validation. Conflicts or failed checks stop the run. Official Hoshi Reader installs separately.
+Maintainers can [merge the latest stable HSA release](https://github.com/Dorothy-ARM/Belldandy/actions/workflows/sync-hsa.yml) on request. The default run tests a candidate only. Select `publish_after_checks` to merge and publish after validation. Conflicts or failed checks stop the run. Official Hoshi Reader installs separately.
 
-## Download Hoshi Reader Android APK
+## Upstream Project (Hoshi Reader Android)
 
-Download the latest Hoshi Reader Android APK from [GitHub Releases](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/latest).
+Belldandy is built on and tracks stable releases of [Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android) (GPLv3). Download the official upstream Hoshi Reader Android APK from [upstream GitHub Releases](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/latest).
 
-Hoshi Reader Android requires Android 8.0 or later.
+Requires Android 8.0 or later (on-device English transcription requires 64-bit Android).
 
 ## Development Status
 
@@ -116,7 +116,7 @@ See [docs/CHANGELOG.md](docs/CHANGELOG.md) for released changes and work under U
 
 ## Feature Requests
 
-Submit ideas and describe your reading use case in this repository's [Issues](https://github.com/HuangAntimony/Hoshi-Reader-Android/issues).
+Submit Belldandy ideas and bug reports in [Issues](https://github.com/Dorothy-ARM/Belldandy/issues).
 
 ## Support Development
 

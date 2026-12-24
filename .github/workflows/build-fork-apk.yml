@@ -58,7 +58,7 @@ name: Build Fork APK
         required: false
         type: string
       expected_cert_sha256:
-        description: "Optional expected signing certificate SHA-256 hex digest (auto-enforced on Dorothy-ARM/Hoshi-Reader-Android if blank)"
+        description: "Optional expected signing certificate SHA-256 hex digest (auto-enforced on Dorothy-ARM/Belldandy if blank)"
         required: false
         default: ""
         type: string
@@ -649,7 +649,7 @@ jobs:
             exit 1
           fi
           expected_cert="$(printf '%s' "${INPUT_EXPECTED_CERT}" | tr '[:upper:]' '[:lower:]')"
-          if [[ -z "${expected_cert}" && "${INPUT_BUILD_TYPE}" == "release" && "${REPO_NAME}" == "Dorothy-ARM/Hoshi-Reader-Android" ]]; then
+          if [[ -z "${expected_cert}" && "${INPUT_BUILD_TYPE}" == "release" && "${REPO_NAME}" == "Dorothy-ARM/Belldandy" ]]; then
             expected_cert="5815386cb0ba329b1c87ab16ac318e4bc652d49945571f6fb024a6610910fc36"
           fi
           if [[ -n "${expected_cert}" && "${cert_sha256}" != "${expected_cert}" ]]; then

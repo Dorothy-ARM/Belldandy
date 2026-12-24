@@ -7,7 +7,7 @@ from pathlib import Path
 
 from merge_english import merge_extensions
 
-FORK = "Dorothy-ARM/Hoshi-Reader-Android"
+FORK = "Dorothy-ARM/Belldandy"
 UPSTREAM = "HuangAntimony/Hoshi-Reader-Android"
 CERT = "5815386cb0ba329b1c87ab16ac318e4bc652d49945571f6fb024a6610910fc36"
 VERSION = r"(\d+)\.(\d+)\.(\d+)"

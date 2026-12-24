@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'Dorothy-ARM/Hoshi-Reader-Android' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Dorothy-ARM/Belldandy' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 110
     permissions:

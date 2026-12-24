@@ -129,10 +129,10 @@ jobs:
             test lint assembleDebug
 
       - name: Build device tests for profile isolation
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Hoshi-Reader-Android'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Belldandy'
         run: ./gradlew --no-daemon "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" :app:assembleDebugAndroidTest
       - name: Stage instrumentation APKs
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Hoshi-Reader-Android'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Belldandy'
         uses: actions/upload-artifact@v4
         with:
           name: profile-test-apks
@@ -169,7 +169,7 @@ jobs:
 
   device-tests:
     name: Android profile isolation
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Hoshi-Reader-Android'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Dorothy-ARM/Belldandy'
     needs: test-and-lint
     runs-on: ubuntu-latest
     timeout-minutes: 24

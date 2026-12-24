@@ -1,17 +1,17 @@
 <div align="center">
 
-# Hoshi Reader Android
+# Belldandy
 
 ![Platform](https://img.shields.io/badge/platform-Android-lightgrey)
 ![License](https://img.shields.io/badge/license-GPLv3-blue)
-[![Download](https://img.shields.io/github/downloads/HuangAntimony/Hoshi-Reader-Android/total?label=download)](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases)
-[![Latest download](https://img.shields.io/github/downloads/HuangAntimony/Hoshi-Reader-Android/latest/total?label=latest%20download)](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/latest)
+[![Download](https://img.shields.io/github/downloads/Dorothy-ARM/Belldandy/total?label=download)](https://github.com/Dorothy-ARM/Belldandy/releases)
+[![Latest download](https://img.shields.io/github/downloads/Dorothy-ARM/Belldandy/latest/total?label=latest%20download)](https://github.com/Dorothy-ARM/Belldandy/releases/latest)
 
 [English](README.md) | **简体中文**
 
-Hoshi Reader Android 是一款面向日语、英语、汉语与韩语沉浸学习的 EPUB 阅读器，集成 Yomitan 辞典查词、Anki 制卡、有声书跟读和 TTS 朗读，并针对墨水屏优化。
+Belldandy 是一款基于 [Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android)（将 [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) 带到 Android 的上游项目）并在 GPLv3 协议下独立维护开源的 Android EPUB 与有声书沉浸阅读器。
 
-本项目将 [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) 带到 Android，提供原生界面和 Android 专属功能。
+它在完整保留原版日语、汉语、韩语阅读、Yomitan 查词、Anki 制卡与 Nakuru 日语有声书转写体验的基础上，专注强化英语沉浸学习能力：端侧离线英语有声书转写与出版级词流对齐、辞典选义、Lapis-EN 制卡模板、英语排版策略以及分语言阅读统计。
 
 <table>
   <tr>
@@ -81,7 +81,7 @@ Hoshi Reader Android 是一款面向日语、英语、汉语与韩语沉浸学�
 ### 有声书跟读（Sasayaki）
 
 - 有声书字幕与原文对齐，逐句高亮并自动翻页，支持变速、后台播放和段落模式下的可选按页播放。
-- 在设备上转写日语有声书，自动生成字幕。
+- 在设备上离线转写日语与英语有声书，自动生成对齐原文的字幕。
 
 ### TTS 朗读
 
@@ -95,19 +95,19 @@ Hoshi Reader Android 是一款面向日语、英语、汉语与韩语沉浸学�
 - 云端书籍按需下载，支持仅删除本地副本。
 - 支持 ッツ bookdata 和 `.hoshi` 备份导入/导出。
 
-## 下载 Belldandy 英语版
+## 下载 Belldandy
 
-[下载 Belldandy ARM64 安装包](https://github.com/Dorothy-ARM/Hoshi-Reader-Android/releases/latest/download/Belldandy-release-arm64-v8a.apk)，可直接覆盖安装同签名的 Belldandy。Belldandy 由维护者通过 GitHub Releases 手动发版，应用内不启用自主更新检查，设置页也不包含赞助链接。
+[下载 Belldandy ARM64 安装包](https://github.com/Dorothy-ARM/Belldandy/releases/latest/download/Belldandy-release-arm64-v8a.apk)，可直接覆盖安装同签名的 Belldandy。Belldandy 由维护者通过 [GitHub Releases](https://github.com/Dorothy-ARM/Belldandy/releases) 手动发版，应用内不启用自主更新检查，设置页也不包含赞助链接。
 
-日语档案使用 HSA 原版取词、弹窗、制卡模板、字幕匹配和统计。英语档案启用选义、Lapis-EN、英语字幕对齐和分语言统计。两者共用书库。升级无需重新获取 Anki 配置。日语档案手动获取牌组和笔记类型会重置字段映射。
+日语档案使用 HSA 原版取词、弹窗、制卡模板、字幕匹配、Nakuru 转写和统计。英语档案启用端侧离线英语有声书转写与词流对齐、选义、Lapis-EN、英语排版预设和分语言统计。两者共用书库。升级无需重新获取 Anki 配置。日语档案手动获取牌组和笔记类型会重置字段映射。
 
-维护者可按需[合并 HSA 最新稳定版](https://github.com/Dorothy-ARM/Hoshi-Reader-Android/actions/workflows/sync-hsa.yml)。默认只建立候选分支并测试，勾选 `publish_after_checks` 后才会在验证通过时合入并发包。代码冲突或测试失败会停止流程。原版 Hoshi Reader 可与 Belldandy 并存。
+维护者可按需[合并 HSA 最新稳定版](https://github.com/Dorothy-ARM/Belldandy/actions/workflows/sync-hsa.yml)。默认只建立候选分支并测试，勾选 `publish_after_checks` 后才会在验证通过时合入并发包。代码冲突或测试失败会停止流程。原版 Hoshi Reader 可与 Belldandy 并存。
 
-## 下载 Hoshi Reader Android APK
+## 上游项目（Hoshi Reader Android）
 
-请从 [GitHub Releases](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/latest) 下载最新的 Hoshi Reader Android APK。
+Belldandy 基于 [Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android)（GPLv3）演进并持续跟踪其稳定版更新。原版 Hoshi Reader Android 安装包可从[上游 GitHub Releases](https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/latest) 下载。
 
-Hoshi Reader Android 需要 Android 8.0 或更高版本。
+需要 Android 8.0 或更高版本（端侧英语有声书转写需要 64 位 Android）。
 
 ## 使用指南
 
@@ -121,7 +121,7 @@ App 交互指南可以参考这篇 Hoshi Reader iOS 使用文档：[Hoshi Reader
 
 ## 功能请求
 
-请在本仓库的 [Issues](https://github.com/HuangAntimony/Hoshi-Reader-Android/issues) 提出建议，并描述你的阅读场景。
+请在本仓库的 [Issues](https://github.com/Dorothy-ARM/Belldandy/issues) 提出 Belldandy 的建议或问题反馈。
 
 ## 支持开发
 
