@@ -1487,9 +1487,9 @@
     <string name="anki_handle_selection_sense">Selected text or sense</string>
     <string name="anki_handle_selection_sense_hint">Use text selected in the popup, then the numbered sense. Leave blank if neither is selected.</string>
     <string name="sasayaki_english_transcription_use_subtitles">Use Subtitles</string>
-    <string name="sasayaki_english_transcription_model_label">LibriHeavy Zipformer Large · INT8</string>
+    <string name="sasayaki_english_transcription_model_label">Verdandi ZipFA English · INT8</string>
     <string name="sasayaki_english_transcription_description">Transcribe English audio offline and match it to the book.</string>
-    <string name="sasayaki_english_transcription_download_message">English transcription needs about %1$d MiB of additional files (LibriHeavy English model and audio decoding components). Downloaded files can be reused offline. Your audio stays on this device.</string>
+    <string name="sasayaki_english_transcription_download_message">English transcription needs about %1$d MiB of additional files (Verdandi English model and audio decoding components). Downloaded files can be reused offline. Your audio stays on this device.</string>
     <string name="sasayaki_english_transcription_error_recognition">English speech recognition couldn’t start or complete. Restart the app and try again. If the problem persists, set Transcription performance to Low and retry.</string>
     <string name="sasayaki_english_transcription_unsupported_abi_title">64-bit device required for English transcription</string>
     <string name="sasayaki_english_transcription_unsupported_abi">On-device English transcription is available on 64-bit Android devices only. You can still import English SRT files from the Subtitles tab.</string>

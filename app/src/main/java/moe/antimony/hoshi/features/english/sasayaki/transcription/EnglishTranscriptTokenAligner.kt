@@ -1189,6 +1189,7 @@ internal class EnglishTranscriptTokenAligner(
             val seg = ordered[segIdx]
             val tokens = seg.tokens
             val times = seg.tokenTimesMs
+            val endTimes = seg.tokenEndTimesMs
             if (tokens.isEmpty()) continue
             val rawStartSec = seg.rawStartMs / 1000.0
             val rawEndSec = seg.rawEndMs / 1000.0
@@ -1197,6 +1198,7 @@ internal class EnglishTranscriptTokenAligner(
             var inWord = false
             var wordStartMs = 0L
             var wordLastTokenMs = 0L
+            var wordExplicitEndMs = -1L
 
             fun flushSpeechWord(nextTokenMs: Long?) {
                 if (!inWord) return
@@ -1205,11 +1207,15 @@ internal class EnglishTranscriptTokenAligner(
                 normBuf.setLength(0)
                 if (norm.isEmpty()) return
                 val startSec = wordStartMs / 1000.0
-                val fallbackEndMs = min(seg.endMs, wordLastTokenMs + 160L)
-                val endMs = if (nextTokenMs != null && nextTokenMs > wordStartMs) {
-                    min(fallbackEndMs, nextTokenMs)
+                val endMs = if (wordExplicitEndMs > wordStartMs) {
+                    min(seg.endMs, wordExplicitEndMs)
                 } else {
-                    max(wordLastTokenMs + EnglishAsrConstants.ENCODER_FRAME_MS, min(seg.rawEndMs, fallbackEndMs))
+                    val fallbackEndMs = min(seg.endMs, wordLastTokenMs + 160L)
+                    if (nextTokenMs != null && nextTokenMs > wordStartMs) {
+                        min(fallbackEndMs, nextTokenMs)
+                    } else {
+                        max(wordLastTokenMs + EnglishAsrConstants.ENCODER_FRAME_MS, min(seg.rawEndMs, fallbackEndMs))
+                    }
                 }
                 val endSec = max(startSec + 0.04, min(segEndSec, endMs / 1000.0))
                 out.add(
@@ -1222,11 +1228,13 @@ internal class EnglishTranscriptTokenAligner(
                         segIndex = segIdx,
                     ),
                 )
+                wordExplicitEndMs = -1L
             }
 
             for (ti in tokens.indices) {
                 val tok = tokens[ti]
                 val tokMs = times[ti]
+                val tokEndMs = endTimes?.get(ti) ?: -1L
                 if (tok.isEmpty()) continue
 
                 var p = 0
@@ -1237,6 +1245,9 @@ internal class EnglishTranscriptTokenAligner(
                         if (!inWord) {
                             inWord = true
                             wordStartMs = tokMs
+                            wordExplicitEndMs = tokEndMs
+                        } else if (tokEndMs > wordExplicitEndMs) {
+                            wordExplicitEndMs = tokEndMs
                         }
                         normBuf.appendCodePoint(Character.toLowerCase(cp))
                         wordLastTokenMs = tokMs
@@ -1245,6 +1256,7 @@ internal class EnglishTranscriptTokenAligner(
                         if (isApostrophe && inWord) {
                             // Keep contractions unified ("don't" -> "dont", "I've" -> "ive").
                             wordLastTokenMs = tokMs
+                            if (tokEndMs > wordExplicitEndMs) wordExplicitEndMs = tokEndMs
                         } else {
                             flushSpeechWord(nextTokenMs = tokMs)
                         }

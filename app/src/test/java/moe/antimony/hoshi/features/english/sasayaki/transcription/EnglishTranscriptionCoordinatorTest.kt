@@ -497,8 +497,11 @@ class EnglishTranscriptionCoordinatorTest {
             clearAllBookDataCalls += 1
             store.clearAllBookData(root)
         }
-        override suspend fun saveMatch(root: File, match: SasayakiMatchData) {
+        override suspend fun saveMatch(root: File, match: SasayakiMatchData, isFinalPass: Boolean) {
             val existing = currentMatch
+            if (!isFinalPass && existing != null && existing.matches.isNotEmpty()) {
+                return
+            }
             if (match.source == SasayakiMatchSource.Transcription &&
                 existing != null &&
                 existing.source == SasayakiMatchSource.Subtitles &&
@@ -691,6 +694,57 @@ class EnglishTranscriptionCoordinatorTest {
             assertNotNull(done.error)
             assertTrue("Stale incremental match must not be written after checkpoint failure", savedMatches.isEmpty())
             assertEquals(existingSrt, repo.currentMatchSnapshot)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pausingIncompleteNewModelRunPreservesExistingCompletedMatchOnDisk() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = TestScope(dispatcher)
+        val tempDir = Files.createTempDirectory("en-asr-upgrade-pause-test").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val savedMatches = ArrayList<SasayakiMatchData>()
+            val existingCompletedMatch = SasayakiMatchData(
+                matches = listOf(
+                    SasayakiMatch("0-0", 0.0, 2.0, "Completed prior transcription.", 0, 0, 29),
+                ),
+                unmatched = 0,
+                source = SasayakiMatchSource.Transcription,
+            )
+            val entered = CompletableDeferred<Unit>()
+            val hold = CompletableDeferred<Unit>()
+            val repo = FakeEnglishRepo(store = store, currentMatch = existingCompletedMatch, savedMatches = savedMatches)
+            val backend = FakeEnglishBackend(requireDownloadBytes = 0L, entered = entered, hold = hold)
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = backend,
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+
+            assertTrue(coordinator.start(bookRoot, "file:///book.m4b"))
+            appScope.advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+
+            // Pause mid-run before the new engine completes.
+            coordinator.pause(bookRoot)
+            appScope.advanceUntilIdle()
+
+            val done = coordinator.state.first { !it.running }
+            assertEquals(SasayakiTranscriptionStage.Idle, done.stage)
+            assertTrue("Paused incomplete run must not overwrite existing completed match on disk", savedMatches.isEmpty())
+            assertEquals(existingCompletedMatch, repo.currentMatchSnapshot)
+            // Partial Verdandi checkpoint must still be saved for later resume.
+            val ckpt = store.load(bookRoot, expectedEpubFingerprint = "test-fp")
+            assertNotNull(ckpt)
+            assertFalse(ckpt!!.isComplete)
         } finally {
             tempDir.deleteRecursively()
         }

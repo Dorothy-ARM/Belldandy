@@ -1,8 +1,10 @@
 package moe.antimony.hoshi.features.english.sasayaki.transcription
 
+import java.io.File
 import kotlin.math.PI
-import kotlin.math.ln
 import kotlin.math.sin
+import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -12,69 +14,89 @@ import org.junit.Test
 
 class EnglishAsrCoreTest {
     @Test
-    fun fbankMatchesKaldiFrameCountsAndProducesFiniteFeatures() {
-        assertEquals(0, EnglishKaldiFbank.frameCount(0))
-        assertEquals(1, EnglishKaldiFbank.frameCount(160))
-        assertEquals(100, EnglishKaldiFbank.frameCount(16_000))
+    fun verdandiCtcDecoderCollapsesRepeatsAndTracksExactWordEndTimestamps() {
+        val vocab = arrayOf(
+            "<blk>", "<sos/eos>", "<unk>", "▁",
+            "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+            "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "'",
+        )
+        fun idOf(tok: String) = vocab.indexOf(tok).also { assertTrue("Missing $tok", it >= 0) }
 
-        val silence = FloatArray(16_000)
-        val silentFeats = EnglishKaldiFbank.compute(silence)
-        assertEquals(100 * 80, silentFeats.size)
-        val expectedFloor = ln(1.1920928955078125e-7).toFloat()
-        assertEquals(expectedFloor, silentFeats[0], 1e-4f)
-
-        // 1 kHz pure tone should concentrate energy near mid mel bins and stay strictly finite.
-        val tone = FloatArray(16_000) { i -> (0.5 * sin(2.0 * PI * 1000.0 * i / 16_000.0)).toFloat() }
-        val toneFeats = EnglishKaldiFbank.compute(tone)
-        assertEquals(100 * 80, toneFeats.size)
-        assertTrue(toneFeats.all { it.isFinite() })
-        val midFrameOffset = 50 * 80
-        var maxBin = 0
-        for (b in 1 until 80) {
-            if (toneFeats[midFrameOffset + b] > toneFeats[midFrameOffset + maxBin]) maxBin = b
+        // Frame sequence (20 ms/frame, 30 ms offset):
+        //   0: <blk>
+        //   1: ▁
+        //   2..3: h (repeated)
+        //   4: e
+        //   5: <blk>
+        //   6: '
+        //   7..8: s (repeated -> word " he's" spans frames 2..8 => start 70ms, end 210ms)
+        //   9: <blk>
+        //  10: ▁
+        //  11: o
+        //  12: z (word " oz" spans frames 11..12 => start 250ms, end 290ms)
+        val seq = intArrayOf(
+            idOf("<blk>"), idOf("▁"), idOf("h"), idOf("h"), idOf("e"), idOf("<blk>"),
+            idOf("'"), idOf("s"), idOf("s"), idOf("<blk>"), idOf("▁"), idOf("o"), idOf("z"),
+        )
+        val logProbs = FloatArray(seq.size * vocab.size) { -12.0f }
+        for (t in seq.indices) {
+            logProbs[t * vocab.size + seq[t]] = -0.05f
         }
-        assertTrue("Expected 1 kHz peak in mel bin 25..42, got $maxBin", maxBin in 25..42)
+
+        val decoded = VerdandiEngine.decodeCtcLogProbsToWords(
+            logProbs = logProbs,
+            numFrames = seq.size,
+            vocab = vocab,
+            frameShiftMs = 20L,
+            timeOffsetMs = 30L,
+        )
+        assertEquals(listOf(" he's", " oz"), decoded.tokens)
+        assertEquals(" he's oz", decoded.text)
+        assertEquals(70L, decoded.tokenOffsetsMs[0])
+        assertEquals(250L, decoded.tokenOffsetsMs[1])
+        assertNotNull(decoded.tokenEndOffsetsMs)
+        assertEquals(210L, decoded.tokenEndOffsetsMs!![0])
+        // Repeated ignored special tokens (<unk>) after a word must NOT extend word end time.
+        val unkSeq = intArrayOf(
+            idOf("▁"), idOf("o"), idOf("z"), idOf("<unk>"), idOf("<unk>"), idOf("<unk>"), idOf("▁"), idOf("a"),
+        )
+        val unkProbs = FloatArray(unkSeq.size * vocab.size) { -12.0f }
+        for (t in unkSeq.indices) {
+            unkProbs[t * vocab.size + unkSeq[t]] = -0.05f
+        }
+        val unkDecoded = VerdandiEngine.decodeCtcLogProbsToWords(
+            logProbs = unkProbs,
+            numFrames = unkSeq.size,
+            vocab = vocab,
+            frameShiftMs = 20L,
+            timeOffsetMs = 30L,
+        )
+        assertEquals(listOf(" oz", " a"), unkDecoded.tokens)
+        assertEquals(50L, unkDecoded.tokenOffsetsMs[0])
+        assertEquals(90L, unkDecoded.tokenEndOffsetsMs!![0])
+        assertEquals(170L, unkDecoded.tokenOffsetsMs[1])
     }
 
     @Test
-    fun tokenTableMaterializesSentencePieceAndUtf8ByteFallback() {
-        val rawTable = """
-            <blk> 0
-            <sos/eos> 1
-            <unk> 2
-            <0x44> 3
-            <0xE2> 4
-            <0x80> 5
-            <0x99> 6
-            <0xFF> 7
-            ▁ 8
-            ursley 9
-            s 10
-            ▁, 11
-            ▁the 12
-        """.trimIndent()
-        val table = EnglishTokenTable.parse(rawTable)
-        assertEquals(0, table.blankId)
-        assertEquals(2, table.unkId)
-        assertEquals(1, table.eosId)
-        assertTrue(table.isSentencePiece)
-
-        // " Dursley’s, the" with byte-fallback uppercase D and UTF-8 right single quote.
-        val ids = intArrayOf(8, 3, 9, 4, 5, 6, 10, 11, 12)
-        val times = longArrayOf(100, 140, 200, 300, 340, 380, 420, 460, 520)
-        val decoded = table.materialize(ids, times)
-
-        assertEquals(" Dursley’s, the", decoded.text)
-        assertEquals(7, decoded.tokens.size)
-        assertEquals("D", decoded.tokens[1])
-        assertEquals(140L, decoded.tokenOffsetsMs[1])
-        assertEquals("’", decoded.tokens[3])
-        assertEquals(300L, decoded.tokenOffsetsMs[3])
-        assertEquals(",", decoded.tokens[5])
-
-        // Malformed UTF-8 byte sequence must not throw.
-        val bad = table.materialize(intArrayOf(7), longArrayOf(40))
-        assertEquals("\uFFFD", bad.text)
+    fun verdandiManifestAssetIsPinnedAndValid() {
+        val candidates = listOf(
+            File("src/main/assets/${EnglishTranscriptionResources.MANIFEST_ASSET}"),
+            File("app/src/main/assets/${EnglishTranscriptionResources.MANIFEST_ASSET}"),
+        )
+        val manifestFile = candidates.firstOrNull(File::isFile)
+        assertNotNull("Expected Verdandi manifest asset to exist", manifestFile)
+        val manifest = Json { ignoreUnknownKeys = true }
+            .decodeFromString<EnglishAsrModelManifest>(manifestFile!!.readText(Charsets.UTF_8))
+        assertEquals(EnglishTranscriptionResources.DEFAULT_MODEL_ID, manifest.modelId)
+        assertEquals("Apache-2.0", manifest.license)
+        assertEquals(20L, manifest.frameShiftMs)
+        assertEquals(30L, manifest.timeOffsetMs)
+        assertEquals(1, manifest.files.size)
+        val pack = manifest.files.single()
+        assertEquals(manifest.packFile, pack.name)
+        assertTrue(pack.url.startsWith("https://"))
+        assertTrue(pack.bytes in 8_000_000L..16_000_000L)
+        assertTrue(pack.sha256.matches(Regex("[0-9a-f]{64}")))
     }
 
     @Test
@@ -132,13 +154,16 @@ class EnglishAsrCoreTest {
         assertEquals(uninterrupted[1].rawStartMs, resumed[1].rawStartMs)
         assertEquals(uninterrupted[1].rawEndMs, resumed[1].rawEndMs)
 
-        // Continuous 25s speech with a quiet dip at 17s must force-split near the dip.
-        val longAudio = FloatArray(25 * sampleRate) { i ->
+        // Continuous 20s speech with a quiet dip at 12.5s must force-split near the dip under 15s cap.
+        val longAudio = FloatArray(20 * sampleRate) { i ->
             val sec = i.toDouble() / sampleRate
-            val amp = if (sec in 16.8..17.2) 0.02f else 0.3f
+            val amp = if (sec in 12.3..12.7) 0.02f else 0.3f
             (amp * sin(2.0 * PI * 300.0 * i / sampleRate)).toFloat()
         }
-        val longVad = EnglishVadSegmenter(EnglishEnergyVadScorer(), maxSegmentMs = 20_000)
+        val longVad = EnglishVadSegmenter(
+            EnglishEnergyVadScorer(),
+            maxSegmentMs = EnglishZipformerTranscriptionBackend.MAX_VERDANDI_SEGMENT_MS,
+        )
         val splitSegs = ArrayList<EnglishSpeechSegment>()
         pos = 0
         while (pos < longAudio.size) {
@@ -148,7 +173,7 @@ class EnglishAsrCoreTest {
         }
         splitSegs.addAll(longVad.flush())
         assertTrue("Expected force split into >= 2 segments, got ${splitSegs.size}", splitSegs.size >= 2)
-        assertTrue("Split should land near 17s dip, got ${splitSegs[0].rawEndMs}ms", splitSegs[0].rawEndMs in 16_000L..18_000L)
+        assertTrue("Split should land near 12.5s dip, got ${splitSegs[0].rawEndMs}ms", splitSegs[0].rawEndMs in 11_500L..13_500L)
         assertEquals(splitSegs[0].endSample, splitSegs[1].startSample)
     }
 
@@ -219,31 +244,27 @@ class EnglishAsrCoreTest {
     @Test
     fun parallelismPresetsScaleSafelyAcrossDeviceCoreCounts() {
         val light8 = EnglishZipformerTranscriptionBackend.parallelismForPreset(
-            moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionPreset.Light,
+            SasayakiTranscriptionPreset.Light,
             availableProcessors = 8,
         )
         assertEquals(1, light8.workerCount)
-        assertEquals(1, light8.intraOpThreads)
 
         val balanced8 = EnglishZipformerTranscriptionBackend.parallelismForPreset(
-            moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionPreset.Balanced,
+            SasayakiTranscriptionPreset.Balanced,
             availableProcessors = 8,
         )
         assertEquals(2, balanced8.workerCount)
-        assertEquals(2, balanced8.intraOpThreads)
 
         val fast8 = EnglishZipformerTranscriptionBackend.parallelismForPreset(
-            moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionPreset.Fast,
+            SasayakiTranscriptionPreset.Fast,
             availableProcessors = 8,
         )
         assertEquals(4, fast8.workerCount)
-        assertEquals(2, fast8.intraOpThreads)
 
         val fast2 = EnglishZipformerTranscriptionBackend.parallelismForPreset(
-            moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionPreset.Fast,
+            SasayakiTranscriptionPreset.Fast,
             availableProcessors = 2,
         )
         assertEquals(2, fast2.workerCount)
-        assertEquals(1, fast2.intraOpThreads)
     }
 }

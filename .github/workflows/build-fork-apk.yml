@@ -628,12 +628,16 @@ jobs:
               echo "Unexpected native ABIs in release APK: expected '${INPUT_ABI}', got '${abis}'" >&2
               exit 1
             fi
-            for required_lib in libhoshidicts_jni.so libhoshilocalaudio_jni.so libhoshiepub.so; do
+            for required_lib in libhoshidicts_jni.so libhoshilocalaudio_jni.so libhoshiepub.so libverdandi.so; do
               if ! printf '%s\n' "${apk_entries}" | grep -Fxq "lib/${INPUT_ABI}/${required_lib}"; then
                 echo "Missing required native library: lib/${INPUT_ABI}/${required_lib}" >&2
                 exit 1
               fi
             done
+            if printf '%s\n' "${apk_entries}" | grep -q "libonnxruntime\.so"; then
+              echo "Unexpected legacy libonnxruntime.so found in APK" >&2
+              exit 1
+            fi
           fi
 
           sig_output="$("${apksigner}" verify --verbose --print-certs "${apk_path}" 2>&1)"

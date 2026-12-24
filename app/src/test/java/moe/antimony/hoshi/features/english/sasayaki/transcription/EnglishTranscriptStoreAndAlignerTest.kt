@@ -37,6 +37,7 @@ class EnglishTranscriptStoreAndAlignerTest {
                 rawEndMs = 4800L,
                 tokens = listOf(" Second", " line", "."),
                 tokenTimesMs = listOf(2700L, 3200L, 4000L),
+                tokenEndTimesMs = listOf(3120L, 3860L, 4040L),
             )
 
             val initialBytes = store.prepareLog(bookRoot, null)

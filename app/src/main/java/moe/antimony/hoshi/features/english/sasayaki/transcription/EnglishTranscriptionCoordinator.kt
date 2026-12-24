@@ -473,7 +473,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                 }
                 result?.takeUnless { deleted.get() }?.let { match ->
                     try {
-                        repository.saveMatch(root, match)
+                        repository.saveMatch(root, match, isFinalPass = completed)
                     } catch (failure: Exception) {
                         error = reportEnglishTranscriptionFailure(
                             "transcription_match_save",

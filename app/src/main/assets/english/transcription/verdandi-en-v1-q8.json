@@ -1,0 +1,17 @@
+{
+  "modelId": "verdandi-en-zipfa-v1-q8",
+  "displayName": "Verdandi ZipFA English · INT8",
+  "sourceUrl": "https://huggingface.co/aloudreader/zipfa-english",
+  "license": "Apache-2.0",
+  "packFile": "verdandi-en-v1-q8.pack",
+  "frameShiftMs": 20,
+  "timeOffsetMs": 30,
+  "files": [
+    {
+      "name": "verdandi-en-v1-q8.pack",
+      "url": "https://github.com/Dorothy-ARM/Belldandy/releases/download/verdandi-models-v1/verdandi-en-v1-q8.pack",
+      "bytes": 10898176,
+      "sha256": "cdfafb9fbd5caa005b32be9b1b5c8ef968ec931faf7a38e37f52c4ef93b7f863"
+    }
+  ]
+}

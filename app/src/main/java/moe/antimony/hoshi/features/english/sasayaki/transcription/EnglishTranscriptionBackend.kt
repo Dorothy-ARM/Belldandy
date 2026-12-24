@@ -189,6 +189,7 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
 
         val modelDir = directories[0]
         val audioRuntimeDir = directories[1]
+        resources.pruneObsoleteModels(manifest)
         try {
             runtime.load(audioRuntimeDir)
         } catch (cancelled: CancellationException) {
@@ -213,13 +214,10 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
         val parallelism = parallelismForPreset(preset, Runtime.getRuntime().availableProcessors())
 
         val engine = try {
-            OnnxEnglishZipformerEngine.open(
-                encoderFile = File(modelDir, manifest.encoderFile),
-                decoderFile = File(modelDir, manifest.decoderFile),
-                joinerFile = File(modelDir, manifest.joinerFile),
-                tokensFile = File(modelDir, manifest.tokensFile),
-                intraOpThreads = parallelism.intraOpThreads,
-                contextSize = manifest.contextSize,
+            VerdandiEngine.open(
+                packFile = File(modelDir, manifest.packFile),
+                frameShiftMs = manifest.frameShiftMs,
+                timeOffsetMs = manifest.timeOffsetMs,
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -231,7 +229,7 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
 
         try {
             val vadScorer = EnglishEnergyVadScorer(initialNoiseFloorDb = initialVadNoiseFloorDb)
-            val vad = EnglishVadSegmenter(vadScorer)
+            val vad = EnglishVadSegmenter(vadScorer, maxSegmentMs = MAX_VERDANDI_SEGMENT_MS)
             var lastSample = safeFromSample
             var decodedAnySamples = false
             var lastSilenceProgressSample = safeFromSample
@@ -392,6 +390,8 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
 
     companion object {
         private const val SILENCE_PROGRESS_STEP_SAMPLES = 5L * TRANSCRIPTION_SAMPLE_RATE
+        // Keep Zipformer2 Stage-0 O(T^2) attention compact (~9 MB/worker vs 16 MB at 20s).
+        internal const val MAX_VERDANDI_SEGMENT_MS = 15_000
 
         internal fun threadsForPreset(preset: SasayakiTranscriptionPreset): Int =
             parallelismForPreset(preset, Runtime.getRuntime().availableProcessors()).intraOpThreads

@@ -43,5 +43,5 @@
 
 -keep class moe.antimony.hoshi.features.sasayaki.transcription.NakuruNative** { *; }
 
-# ONNX Runtime JNI looks up ai.onnxruntime classes, fields, and callbacks by JVM name.
--keep class ai.onnxruntime.** { *; }
+# Verdandi C++20 English ASR engine JNA bindings.
+-keep class moe.antimony.hoshi.features.english.sasayaki.transcription.VerdandiNative** { *; }

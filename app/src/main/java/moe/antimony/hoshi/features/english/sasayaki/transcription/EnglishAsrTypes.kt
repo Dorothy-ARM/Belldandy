@@ -4,7 +4,7 @@ internal object EnglishAsrConstants {
     const val SAMPLE_RATE = 16_000
     const val FRAME_LENGTH_MS = 25
     const val FRAME_SHIFT_MS = 10
-    const val SUBSAMPLING_FACTOR = 4
+    const val SUBSAMPLING_FACTOR = 2
     const val ENCODER_FRAME_MS = FRAME_SHIFT_MS * SUBSAMPLING_FACTOR
     const val FEATURE_DIM = 80
     const val VAD_WINDOW_SAMPLES = 512
@@ -36,10 +36,14 @@ internal class EnglishSpeechSegment(
 internal class EnglishDecodedSegment(
     val tokens: List<String>,
     val tokenOffsetsMs: LongArray,
+    val tokenEndOffsetsMs: LongArray? = null,
 ) {
     init {
         require(tokens.size == tokenOffsetsMs.size) {
             "Token count (${tokens.size}) must match offset count (${tokenOffsetsMs.size})"
+        }
+        require(tokenEndOffsetsMs == null || tokenEndOffsetsMs.size == tokens.size) {
+            "Token end offset count (${tokenEndOffsetsMs?.size}) must match token count (${tokens.size})"
         }
     }
 
@@ -58,10 +62,14 @@ internal data class EnglishTranscribedSegment(
     val rawEndMs: Long,
     val tokens: List<String>,
     val tokenTimesMs: List<Long>,
+    val tokenEndTimesMs: List<Long>? = null,
 ) {
     init {
         require(tokens.size == tokenTimesMs.size) {
             "Token count (${tokens.size}) must match timestamp count (${tokenTimesMs.size})"
+        }
+        require(tokenEndTimesMs == null || tokenEndTimesMs.size == tokens.size) {
+            "Token end timestamp count (${tokenEndTimesMs?.size}) must match token count (${tokens.size})"
         }
     }
 
@@ -73,6 +81,7 @@ internal data class EnglishTranscribedSegment(
             decoded: EnglishDecodedSegment,
         ): EnglishTranscribedSegment {
             val baseMs = speech.startMs
+            val endOffsets = decoded.tokenEndOffsetsMs
             return EnglishTranscribedSegment(
                 startMs = baseMs,
                 endMs = speech.endMs,
@@ -80,6 +89,7 @@ internal data class EnglishTranscribedSegment(
                 rawEndMs = speech.rawEndMs,
                 tokens = decoded.tokens,
                 tokenTimesMs = List(decoded.tokenOffsetsMs.size) { i -> baseMs + decoded.tokenOffsetsMs[i] },
+                tokenEndTimesMs = endOffsets?.let { ends -> List(ends.size) { i -> baseMs + ends[i] } },
             )
         }
     }

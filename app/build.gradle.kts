@@ -12,8 +12,34 @@ val rustProjectDir = file("src/main/rust/hoshiepub")
 val uniffiOutDir = layout.buildDirectory.dir("generated/source/uniffi/main/kotlin").get().asFile
 val rustDebugJniLibsDir = layout.buildDirectory.dir("jniLibs/debug").get().asFile
 val rustReleaseJniLibsDir = layout.buildDirectory.dir("jniLibs/release").get().asFile
+val verdandiProjectDir = rootProject.file("components/verdandi")
+val verdandiDebugJniLibsDir = layout.buildDirectory.dir("verdandi-jniLibs/debug").get().asFile
+val verdandiReleaseJniLibsDir = layout.buildDirectory.dir("verdandi-jniLibs/release").get().asFile
+val verdandiNativeBuildDir = layout.buildDirectory.dir("verdandi-cmake").get().asFile
 val cargo = System.getenv("HOME") + "/.cargo/bin/cargo"
-val androidNdkHome = System.getenv("ANDROID_NDK_HOME") ?: "/opt/homebrew/share/android-ndk"
+val localProps = Properties().apply {
+    val propsFile = rootProject.file("local.properties")
+    if (propsFile.isFile) propsFile.inputStream().use { load(it) }
+}
+val hostExeSuffix = if (System.getProperty("os.name").lowercase().contains("win")) ".exe" else ""
+val sdkCandidates = listOfNotNull(
+    localProps.getProperty("sdk.dir"),
+    System.getenv("ANDROID_HOME"),
+    System.getenv("ANDROID_SDK_ROOT"),
+).filter { it.isNotBlank() && file(it).isDirectory }
+val androidSdkDir = sdkCandidates.firstOrNull { dir ->
+    File(dir, "cmake/3.31.6/bin/cmake$hostExeSuffix").isFile &&
+        File(dir, "cmake/3.31.6/bin/ninja$hostExeSuffix").isFile &&
+        File(dir, "ndk/29.0.14206865/build/cmake/android.toolchain.cmake").isFile
+} ?: sdkCandidates.firstOrNull()
+val androidNdkHome = System.getenv("ANDROID_NDK_HOME")
+    ?.takeIf { it.isNotBlank() && File(it, "build/cmake/android.toolchain.cmake").isFile }
+    ?: androidSdkDir?.let { File(it, "ndk/29.0.14206865").absolutePath }
+    ?: "/opt/homebrew/share/android-ndk"
+val androidCmakeBin = androidSdkDir?.let { File(it, "cmake/3.31.6/bin/cmake$hostExeSuffix").absolutePath }
+    ?: "cmake$hostExeSuffix"
+val androidNinjaBin = androidSdkDir?.let { File(it, "cmake/3.31.6/bin/ninja$hostExeSuffix").absolutePath }
+    ?: "ninja$hostExeSuffix"
 val secrets = Properties().apply {
     val secretsFile = rootProject.file("secrets.properties")
     if (secretsFile.isFile) secretsFile.inputStream().use { load(it) }
@@ -194,7 +220,9 @@ android {
     }
     sourceSets["main"].java.directories.add(uniffiOutDir.absolutePath)
     sourceSets["debug"].jniLibs.directories.add(rustDebugJniLibsDir.absolutePath)
+    sourceSets["debug"].jniLibs.directories.add(verdandiDebugJniLibsDir.absolutePath)
     sourceSets["release"].jniLibs.directories.add(rustReleaseJniLibsDir.absolutePath)
+    sourceSets["release"].jniLibs.directories.add(verdandiReleaseJniLibsDir.absolutePath)
     if (forkIcon == "belldandy") {
         require(forkApplicationIdSuffix == ".en") {
             "forkIcon=belldandy requires forkApplicationIdSuffix=.en."
@@ -241,7 +269,6 @@ dependencies {
     implementation(libs.ankidroid.api)
     implementation(libs.google.dagger.hilt.android)
     implementation(libs.re2j)
-    implementation(libs.onnxruntime.android)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.serialization.protobuf)
@@ -378,11 +405,97 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     systemProperty("jna.library.path", rustProjectDir.resolve("target/debug").absolutePath)
 }
 
+abstract class BuildVerdandiTask : DefaultTask() {
+    @get:javax.inject.Inject
+    abstract val execOperations: org.gradle.process.ExecOperations
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceDir: DirectoryProperty
+
+    @get:Input
+    abstract val abis: ListProperty<String>
+
+    @get:Input
+    abstract val variantTag: Property<String>
+
+    @get:Input
+    abstract val ndkHome: Property<String>
+
+    @get:Input
+    abstract val cmakeBin: Property<String>
+
+    @get:Input
+    abstract val ninjaBin: Property<String>
+
+    @get:Internal
+    abstract val nativeBuildRoot: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputJniLibsDir: DirectoryProperty
+
+    @TaskAction
+    fun run() {
+        val toolchain = File(ndkHome.get(), "build/cmake/android.toolchain.cmake")
+        require(toolchain.isFile) { "Missing Android NDK CMake toolchain at ${toolchain.absolutePath}" }
+        val src = sourceDir.get().asFile
+        val outRoot = outputJniLibsDir.get().asFile
+        val variant = variantTag.get()
+        for (abi in abis.get()) {
+            val buildDir = File(nativeBuildRoot.get().asFile, "$variant/$abi").apply { mkdirs() }
+            execOperations.exec {
+                commandLine(
+                    cmakeBin.get(),
+                    "--fresh",
+                    "-S", src.absolutePath,
+                    "-B", buildDir.absolutePath,
+                    "-G", "Ninja",
+                    "-DCMAKE_TOOLCHAIN_FILE=${toolchain.absolutePath}",
+                    "-DCMAKE_MAKE_PROGRAM=${ninjaBin.get()}",
+                    "-DANDROID_ABI=$abi",
+                    "-DANDROID_PLATFORM=android-26",
+                    "-DANDROID_STL=c++_static",
+                    "-DCMAKE_BUILD_TYPE=Release",
+                )
+            }
+            execOperations.exec {
+                commandLine(cmakeBin.get(), "--build", buildDir.absolutePath)
+            }
+            val builtSo = File(buildDir, "libverdandi.so")
+            require(builtSo.isFile) { "Missing compiled Verdandi library: ${builtSo.absolutePath}" }
+            val dstDir = File(outRoot, abi).apply { mkdirs() }
+            builtSo.copyTo(File(dstDir, "libverdandi.so"), overwrite = true)
+        }
+    }
+}
+
+val buildVerdandiAndroidDebug by tasks.registering(BuildVerdandiTask::class) {
+    sourceDir.set(verdandiProjectDir)
+    abis.set(listOf("arm64-v8a", "x86_64"))
+    variantTag.set("debug")
+    ndkHome.set(androidNdkHome)
+    cmakeBin.set(androidCmakeBin)
+    ninjaBin.set(androidNinjaBin)
+    nativeBuildRoot.set(verdandiNativeBuildDir)
+    outputJniLibsDir.set(verdandiDebugJniLibsDir)
+}
+
+val buildVerdandiAndroidRelease by tasks.registering(BuildVerdandiTask::class) {
+    sourceDir.set(verdandiProjectDir)
+    abis.set(listOf(releaseAbi))
+    variantTag.set("release")
+    ndkHome.set(androidNdkHome)
+    cmakeBin.set(androidCmakeBin)
+    ninjaBin.set(androidNinjaBin)
+    nativeBuildRoot.set(verdandiNativeBuildDir)
+    outputJniLibsDir.set(verdandiReleaseJniLibsDir)
+}
+
 afterEvaluate {
     tasks.named("preDebugBuild") {
-        dependsOn(buildRustAndroidDebug)
+        dependsOn(buildRustAndroidDebug, buildVerdandiAndroidDebug)
     }
     tasks.named("preReleaseBuild") {
-        dependsOn(buildRustAndroidRelease)
+        dependsOn(buildRustAndroidRelease, buildVerdandiAndroidRelease)
     }
 }

@@ -31,26 +31,6 @@ internal data class EnglishTranscriptCheckpointState(
     val epubFingerprint: String? = null,
     val vadNoiseFloorDb: Double? = null,
 ) {
-    private class BoundedInputStream(
-        private val delegate: InputStream,
-        private var remaining: Long,
-    ) : InputStream() {
-        override fun read(): Int {
-            if (remaining <= 0L) return -1
-            val b = delegate.read()
-            if (b >= 0) remaining -= 1L
-            return b
-        }
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            if (remaining <= 0L) return -1
-            val toRead = minOf(len.toLong(), remaining).toInt()
-            val n = delegate.read(b, off, toRead)
-            if (n > 0) remaining -= n.toLong()
-            return n
-        }
-    }
-
     companion object {
         const val SCHEMA_VERSION = 1
     }
@@ -70,6 +50,7 @@ private data class PersistedEnglishSegment(
     @SerialName("re") val rawEndMs: Long,
     @SerialName("t") val tokens: List<String>,
     @SerialName("m") val tokenTimesMs: List<Long>,
+    @SerialName("me") val tokenEndTimesMs: List<Long>? = null,
 ) {
     fun toDomain(): EnglishTranscribedSegment = EnglishTranscribedSegment(
         startMs = startMs,
@@ -78,27 +59,8 @@ private data class PersistedEnglishSegment(
         rawEndMs = rawEndMs,
         tokens = tokens,
         tokenTimesMs = tokenTimesMs,
+        tokenEndTimesMs = tokenEndTimesMs,
     )
-
-    private class BoundedInputStream(
-        private val delegate: InputStream,
-        private var remaining: Long,
-    ) : InputStream() {
-        override fun read(): Int {
-            if (remaining <= 0L) return -1
-            val b = delegate.read()
-            if (b >= 0) remaining -= 1L
-            return b
-        }
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            if (remaining <= 0L) return -1
-            val toRead = minOf(len.toLong(), remaining).toInt()
-            val n = delegate.read(b, off, toRead)
-            if (n > 0) remaining -= n.toLong()
-            return n
-        }
-    }
 
     companion object {
         fun fromDomain(segment: EnglishTranscribedSegment): PersistedEnglishSegment = PersistedEnglishSegment(
@@ -108,6 +70,7 @@ private data class PersistedEnglishSegment(
             rawEndMs = segment.rawEndMs,
             tokens = segment.tokens,
             tokenTimesMs = segment.tokenTimesMs,
+            tokenEndTimesMs = segment.tokenEndTimesMs,
         )
     }
 }
@@ -335,9 +298,16 @@ internal class EnglishTranscriptStore(
         val limitMs = ((durationSeconds + 2.0) * 1000.0).toLong()
         if (segment.startMs < 0L || segment.endMs < segment.startMs || segment.endMs > limitMs) return false
         if (segment.tokens.size != segment.tokenTimesMs.size) return false
+        val endTimes = segment.tokenEndTimesMs
+        if (endTimes != null && endTimes.size != segment.tokens.size) return false
         var prev = -1L
-        for (t in segment.tokenTimesMs) {
+        for (i in segment.tokenTimesMs.indices) {
+            val t = segment.tokenTimesMs[i]
             if (t < 0L || t < prev || t > limitMs) return false
+            if (endTimes != null) {
+                val e = endTimes[i]
+                if (e < t || e > limitMs) return false
+            }
             prev = t
         }
         return true

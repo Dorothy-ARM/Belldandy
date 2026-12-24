@@ -23,16 +23,14 @@ internal data class EnglishAsrModelManifest(
     val displayName: String,
     val sourceUrl: String,
     val license: String,
-    val contextSize: Int,
-    val encoderFile: String,
-    val decoderFile: String,
-    val joinerFile: String,
-    val tokensFile: String,
+    val packFile: String,
+    val frameShiftMs: Long = 20L,
+    val timeOffsetMs: Long = 30L,
     val files: List<SasayakiModelFile>,
 )
 
 /**
- * Manages pinned English ASR model descriptors and private storage under
+ * Manages pinned Verdandi English ASR model descriptors and private storage under
  * `noBackupFilesDir/BelldandyEnglishAsr/models/`, completely isolated from upstream
  * `Nakuru/` and `SasayakiRuntime/` cleanup paths.
  */
@@ -80,10 +78,20 @@ internal class EnglishTranscriptionResources @Inject constructor(
         )
     }
 
+    /** Reclaims storage from superseded English ASR model directories (such as legacy LibriHeavy ONNX). */
+    suspend fun pruneObsoleteModels(activeManifest: EnglishAsrModelManifest = loadManifest()) = withContext(ioDispatcher) {
+        if (!modelsRoot.isDirectory) return@withContext
+        val activeName = activeManifest.modelId
+        modelsRoot.listFiles()?.forEach { child ->
+            if (child.name != activeName) {
+                runCatching { child.deleteRecursively() }
+            }
+        }
+    }
+
     suspend fun downloadedModelBytes(): Long = withContext(ioDispatcher) {
-        val dir = modelDirectory()
-        if (!dir.isDirectory) return@withContext 0L
-        dir.walkTopDown().filter(File::isFile).sumOf(File::length)
+        if (!modelsRoot.isDirectory) return@withContext 0L
+        modelsRoot.walkTopDown().filter(File::isFile).sumOf(File::length)
     }
 
     suspend fun deleteDownloadedModels(): Boolean = withContext(ioDispatcher) {
@@ -93,7 +101,7 @@ internal class EnglishTranscriptionResources @Inject constructor(
 
     companion object {
         const val ROOT_DIR = "BelldandyEnglishAsr"
-        const val DEFAULT_MODEL_ID = "zipformer-en-libriheavy-20230830-large-punct-case-int8"
-        const val MANIFEST_ASSET = "english/transcription/libriheavy-en-int8-v1.json"
+        const val DEFAULT_MODEL_ID = "verdandi-en-zipfa-v1-q8"
+        const val MANIFEST_ASSET = "english/transcription/verdandi-en-v1-q8.json"
     }
 }

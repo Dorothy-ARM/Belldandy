@@ -33,7 +33,7 @@ internal interface EnglishTranscriptionRepository {
     ): EnglishTranscriptCheckpointState
     suspend fun clearTranscript(root: File)
     suspend fun clearAllBookData(root: File)
-    suspend fun saveMatch(root: File, match: SasayakiMatchData)
+    suspend fun saveMatch(root: File, match: SasayakiMatchData, isFinalPass: Boolean = true)
     suspend fun hasRestorablePreviousSubtitles(root: File): Boolean
     suspend fun restorePreviousMatch(root: File): SasayakiMatchData?
     suspend fun openAlignment(root: File): EnglishTranscriptionAlignmentSession
@@ -92,12 +92,17 @@ internal class AndroidEnglishTranscriptionRepository @Inject constructor(
         store.clearAllBookData(root)
     }
 
-    override suspend fun saveMatch(root: File, match: SasayakiMatchData) = withContext(ioDispatcher) {
+    override suspend fun saveMatch(root: File, match: SasayakiMatchData, isFinalPass: Boolean) = withContext(ioDispatcher) {
         val fp = bookFingerprint(root)
         books.storageLock.withLock {
             try {
                 check(root.isDirectory) { "Book directory no longer exists" }
                 val existing = books.loadSasayakiMatch(root)
+                // Never clobber an existing non-empty match (external SRT or completed prior-engine
+                // transcription) with an incomplete partial match when the user pauses mid-run.
+                if (!isFinalPass && existing != null && existing.matches.isNotEmpty()) {
+                    return@withLock
+                }
                 // Atomically back up any existing external SRT match under storageLock before overwriting.
                 // If backup fails, abort so external subtitles are never lost silently.
                 if (match.source == SasayakiMatchSource.Transcription &&
