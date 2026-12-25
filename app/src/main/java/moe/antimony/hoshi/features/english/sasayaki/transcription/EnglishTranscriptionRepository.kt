@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.english.sasayaki.transcription
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -10,6 +11,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.di.DefaultDispatcher
 import moe.antimony.hoshi.di.IoDispatcher
 import moe.antimony.hoshi.epub.BookRepository
@@ -36,12 +38,155 @@ internal interface EnglishTranscriptionRepository {
     ): EnglishTranscriptCheckpointState
     suspend fun clearTranscript(root: File)
     suspend fun clearAllBookData(root: File)
-    suspend fun saveMatch(root: File, match: SasayakiMatchData, isFinalPass: Boolean = true)
+    suspend fun loadCurrentMatch(root: File): SasayakiMatchData? = null
+    suspend fun saveMatch(root: File, match: SasayakiMatchData, isFinalPass: Boolean = true): Boolean
     suspend fun hasRestorablePreviousSubtitles(root: File): Boolean
     suspend fun restorePreviousMatch(root: File): SasayakiMatchData?
     suspend fun openAlignment(root: File): EnglishTranscriptionAlignmentSession
     suspend fun downloadedModelBytes(): Long
     suspend fun deleteDownloadedModels(): Boolean
+}
+
+internal object EnglishTranscriptionMatchStorage {
+    private const val SASAYAKI_MATCH_FILE_NAME = "sasayaki_match.json"
+    private val matchJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    internal fun readExistingMatchStrict(root: File): SasayakiMatchData? {
+        val file = File(root, SASAYAKI_MATCH_FILE_NAME)
+        if (!file.exists()) return null
+        if (!file.isFile) {
+            throw IOException("Expected regular match file at ${file.absolutePath}")
+        }
+        return matchJson.decodeFromString(SasayakiMatchData.serializer(), file.readText(Charsets.UTF_8))
+    }
+
+    suspend fun saveMatch(
+        books: BookRepository,
+        store: EnglishTranscriptStore,
+        root: File,
+        match: SasayakiMatchData,
+        epubFingerprint: String?,
+        isFinalPass: Boolean,
+    ): Boolean = books.storageLock.withLock {
+        try {
+            check(root.isDirectory) { "Book directory no longer exists" }
+            val existing = readExistingMatchStrict(root)
+            // Never clobber an existing non-empty match (external SRT or completed prior-engine
+            // transcription) with an incomplete partial match when the user pauses mid-run.
+            if (!isFinalPass && existing != null && existing.matches.isNotEmpty()) {
+                return@withLock false
+            }
+            val nextSha = if (match.source == SasayakiMatchSource.Transcription) {
+                store.matchSha256(match)
+            } else {
+                null
+            }
+            var backupToRefresh: SasayakiMatchData? = null
+            if (match.source == SasayakiMatchSource.Transcription && existing != null) {
+                if (existing.source == SasayakiMatchSource.Subtitles && existing.matches.isNotEmpty()) {
+                    // Atomically back up external SRT under storageLock before overwriting.
+                    // If backup fails, abort so external subtitles are never lost silently.
+                    store.savePreviousMatchBackup(
+                        bookRoot = root,
+                        match = existing,
+                        epubFingerprint = epubFingerprint,
+                        replacedMatchSha256 = nextSha,
+                    )
+                } else if (existing.source == SasayakiMatchSource.Transcription) {
+                    val existingBackup = store.loadPreviousMatchBackupEntry(root, expectedEpubFingerprint = epubFingerprint)
+                    if (existingBackup != null) {
+                        val matchesExisting = existingBackup.replacedMatchSha256 == null ||
+                            existingBackup.replacedMatchSha256 == store.matchSha256(existing)
+                        if (matchesExisting) {
+                            backupToRefresh = existingBackup.match
+                        } else {
+                            // Another engine (e.g., Nakuru) replaced sasayaki_match.json; retire stale backup.
+                            runCatching { store.clearPreviousMatchBackup(root) }
+                        }
+                    }
+                }
+            }
+            if (existing != match) {
+                books.saveSasayakiMatch(root, match)
+            }
+            if (backupToRefresh != null && nextSha != null) {
+                store.savePreviousMatchBackup(
+                    bookRoot = root,
+                    match = backupToRefresh,
+                    epubFingerprint = epubFingerprint,
+                    replacedMatchSha256 = nextSha,
+                )
+            }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Storage)
+        }
+    }
+
+    suspend fun hasRestorablePreviousSubtitles(
+        books: BookRepository,
+        store: EnglishTranscriptStore,
+        root: File,
+        epubFingerprint: String?,
+    ): Boolean {
+        val entry = store.loadPreviousMatchBackupEntry(root, expectedEpubFingerprint = epubFingerprint)
+            ?: return false
+        if (entry.match.matches.isEmpty()) return false
+        return books.storageLock.withLock {
+            if (!root.isDirectory) return@withLock false
+            val current = try {
+                readExistingMatchStrict(root)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Transient read error or unreadable match file: never delete a valid backup.
+                return@withLock false
+            }
+            if (current == null) {
+                return@withLock false
+            }
+            val replacedByAnotherSource = current.source != SasayakiMatchSource.Transcription ||
+                (entry.replacedMatchSha256 != null && store.matchSha256(current) != entry.replacedMatchSha256)
+            if (replacedByAnotherSource) {
+                // External subtitles or another transcription engine (e.g. Nakuru) replaced the match.
+                runCatching { store.clearPreviousMatchBackup(root) }
+                return@withLock false
+            }
+            true
+        }
+    }
+
+    suspend fun restorePreviousMatch(
+        books: BookRepository,
+        store: EnglishTranscriptStore,
+        root: File,
+        epubFingerprint: String?,
+    ): SasayakiMatchData? = books.storageLock.withLock {
+        try {
+            if (!root.isDirectory) return@withLock null
+            val current = readExistingMatchStrict(root)
+            val entry = store.loadPreviousMatchBackupEntry(root, expectedEpubFingerprint = epubFingerprint)
+                ?: return@withLock null
+            if (current == null) {
+                return@withLock null
+            }
+            val replacedByAnotherSource = current.source != SasayakiMatchSource.Transcription ||
+                (entry.replacedMatchSha256 != null && store.matchSha256(current) != entry.replacedMatchSha256)
+            if (replacedByAnotherSource) {
+                runCatching { store.clearPreviousMatchBackup(root) }
+                return@withLock null
+            }
+            books.saveSasayakiMatch(root, entry.match)
+            store.clearPreviousMatchBackup(root)
+            entry.match
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Storage)
+        }
+    }
 }
 
 @Singleton
@@ -97,73 +242,38 @@ internal class AndroidEnglishTranscriptionRepository @Inject constructor(
         store.clearAllBookData(root)
     }
 
-    override suspend fun saveMatch(root: File, match: SasayakiMatchData, isFinalPass: Boolean) = withContext(ioDispatcher) {
-        val fp = bookFingerprint(root)
-        books.storageLock.withLock {
-            try {
-                check(root.isDirectory) { "Book directory no longer exists" }
-                val existing = books.loadSasayakiMatch(root)
-                // Never clobber an existing non-empty match (external SRT or completed prior-engine
-                // transcription) with an incomplete partial match when the user pauses mid-run.
-                if (!isFinalPass && existing != null && existing.matches.isNotEmpty()) {
-                    return@withLock
-                }
-                // Atomically back up any existing external SRT match under storageLock before overwriting.
-                // If backup fails, abort so external subtitles are never lost silently.
-                if (match.source == SasayakiMatchSource.Transcription &&
-                    existing != null &&
-                    existing.source == SasayakiMatchSource.Subtitles &&
-                    existing.matches.isNotEmpty()
-                ) {
-                    store.savePreviousMatchBackup(root, existing, epubFingerprint = fp)
-                }
-                if (existing != match) {
-                    books.saveSasayakiMatch(root, match)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Storage)
-            }
-        }
+    override suspend fun loadCurrentMatch(root: File): SasayakiMatchData? = withContext(ioDispatcher) {
+        books.loadSasayakiMatch(root)
     }
 
-    override suspend fun hasRestorablePreviousSubtitles(root: File): Boolean = withContext(ioDispatcher) {
-        val fp = bookFingerprint(root)
-        val backup = store.loadPreviousMatchBackup(root, expectedEpubFingerprint = fp) ?: return@withContext false
-        if (backup.matches.isEmpty()) return@withContext false
-        books.storageLock.withLock {
-            if (!root.isDirectory) return@withLock false
-            val current = books.loadSasayakiMatch(root)
-            if (current != null && current.source != SasayakiMatchSource.Transcription) {
-                // User already imported fresh external subtitles; retire stale backup.
-                runCatching { store.clearPreviousMatchBackup(root) }
-                return@withLock false
-            }
-            current?.source == SasayakiMatchSource.Transcription
+    override suspend fun saveMatch(root: File, match: SasayakiMatchData, isFinalPass: Boolean): Boolean =
+        withContext(ioDispatcher) {
+            EnglishTranscriptionMatchStorage.saveMatch(
+                books = books,
+                store = store,
+                root = root,
+                match = match,
+                epubFingerprint = bookFingerprint(root),
+                isFinalPass = isFinalPass,
+            )
         }
+
+    override suspend fun hasRestorablePreviousSubtitles(root: File): Boolean = withContext(ioDispatcher) {
+        EnglishTranscriptionMatchStorage.hasRestorablePreviousSubtitles(
+            books = books,
+            store = store,
+            root = root,
+            epubFingerprint = bookFingerprint(root),
+        )
     }
 
     override suspend fun restorePreviousMatch(root: File): SasayakiMatchData? = withContext(ioDispatcher) {
-        val fp = bookFingerprint(root)
-        books.storageLock.withLock {
-            try {
-                if (!root.isDirectory) return@withLock null
-                val current = books.loadSasayakiMatch(root)
-                if (current == null || current.source != SasayakiMatchSource.Transcription) {
-                    runCatching { store.clearPreviousMatchBackup(root) }
-                    return@withLock null
-                }
-                val backup = store.loadPreviousMatchBackup(root, expectedEpubFingerprint = fp) ?: return@withLock null
-                books.saveSasayakiMatch(root, backup)
-                store.clearPreviousMatchBackup(root)
-                backup
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Storage)
-            }
-        }
+        EnglishTranscriptionMatchStorage.restorePreviousMatch(
+            books = books,
+            store = store,
+            root = root,
+            epubFingerprint = bookFingerprint(root),
+        )
     }
 
     override suspend fun openAlignment(root: File): EnglishTranscriptionAlignmentSession {

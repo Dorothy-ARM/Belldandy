@@ -14,9 +14,6 @@ import moe.antimony.hoshi.epub.SasayakiMatchSource
  */
 internal class EnglishIncrementalAligner(
     book: EpubBook,
-    @Suppress("UNUSED_PARAMETER") cueBuilder: EnglishAsrCueBuilder = EnglishAsrCueBuilder(),
-    @Suppress("UNUSED_PARAMETER") mutableTailCues: Int = DEFAULT_MUTABLE_TAIL_CUES,
-    @Suppress("UNUSED_PARAMETER") chapterSkipResyncThreshold: Int = DEFAULT_SKIP_RESYNC_CUES,
     checkCancellation: () -> Unit = {},
 ) {
     private val tokenAligner = EnglishTranscriptTokenAligner(book, checkCancellation)
@@ -51,10 +48,5 @@ internal class EnglishIncrementalAligner(
             acousticRefiner = acousticRefiner,
             checkCancellation = checkCancellation,
         )
-    }
-
-    companion object {
-        private const val DEFAULT_MUTABLE_TAIL_CUES = 40
-        private const val DEFAULT_SKIP_RESYNC_CUES = 24
     }
 }

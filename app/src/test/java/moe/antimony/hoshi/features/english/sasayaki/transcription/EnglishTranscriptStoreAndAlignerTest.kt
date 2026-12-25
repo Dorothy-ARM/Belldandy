@@ -61,7 +61,7 @@ class EnglishTranscriptStoreAndAlignerTest {
             assertTrue(state1.committedBytes > 0L)
 
             // Simulate power loss leaving a torn uncommitted JSON line at EOF.
-            val logFile = File(store.bookDirectory(bookRoot), "segments.jsonl")
+            val logFile = File(store.bookDirectory(bookRoot), state1.logFileName)
             logFile.appendText("{\"s\":9999,\"e\":12000,\"broken")
 
             val loaded = store.load(bookRoot)
@@ -167,6 +167,79 @@ class EnglishTranscriptStoreAndAlignerTest {
     }
 
     @Test
+    fun transcriptStoreUsesGenerationLogsAndSupportsDurationOvershoot() {
+        val tempDir = Files.createTempDirectory("en-asr-gen-overshoot-test").toFile()
+        try {
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val bookRoot = File(tempDir, "book-gen").apply { mkdirs() }
+            val segA = EnglishTranscribedSegment(
+                startMs = 0L,
+                endMs = 2_000L,
+                rawStartMs = 100L,
+                rawEndMs = 1_800L,
+                tokens = listOf(" First", "."),
+                tokenTimesMs = listOf(120L, 600L),
+            )
+            // Segment beyond container header duration (100.0s) simulating VBR decoded audio overshoot.
+            val segOvershoot = EnglishTranscribedSegment(
+                startMs = 101_000L,
+                endMs = 104_500L,
+                rawStartMs = 101_200L,
+                rawEndMs = 104_200L,
+                tokens = listOf(" Late", " tail", "."),
+                tokenTimesMs = listOf(101_300L, 102_500L, 104_000L),
+                tokenEndTimesMs = listOf(102_000L, 103_800L, 104_400L),
+            )
+
+            val s1 = store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(segA),
+                previousCommittedBytes = store.prepareLog(bookRoot, null),
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "model-v1",
+                    source = "file:///a.m4b",
+                    durationSeconds = 100.0,
+                    resumeSample = 32_000L,
+                    throughSeconds = 2.0,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = false,
+                ),
+            )
+            assertTrue(s1.logFileName.startsWith("segments-") && s1.logFileName.endsWith(".jsonl"))
+            val firstGenFile = File(store.bookDirectory(bookRoot), s1.logFileName)
+            assertTrue(firstGenFile.isFile)
+
+            // Replace with a brand-new run containing a segment past the container duration header.
+            val s2 = store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(segOvershoot),
+                previousCommittedBytes = store.prepareLog(bookRoot, null),
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "model-v1",
+                    source = "file:///b.mp3",
+                    durationSeconds = 100.0,
+                    resumeSample = 1_672_000L,
+                    throughSeconds = 100.0,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = true,
+                ),
+            )
+            assertTrue(s2.logFileName != s1.logFileName)
+            assertTrue("Superseded generation file must be pruned after state.json commits", !firstGenFile.exists())
+            assertEquals(100.0, s2.durationSeconds, 1e-6)
+            assertEquals(104.5, s2.effectiveDurationSeconds!!, 1e-6)
+
+            val reloaded = store.load(bookRoot)
+            assertNotNull("Checkpoint with decoded duration overshoot must reload cleanly", reloaded)
+            assertEquals(listOf(segOvershoot), reloaded!!.segments)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun incrementalAlignerLocksPrefixMatchesFullResultAndSupportsAnkiAudioExpansion() {
         val sentences = listOf(
             "Dorothy lived in the midst of the great Kansas prairies with Uncle Henry.",
@@ -201,7 +274,7 @@ class EnglishTranscriptStoreAndAlignerTest {
             )
         }
 
-        val aligner = EnglishIncrementalAligner(book, mutableTailCues = 3)
+        val aligner = EnglishIncrementalAligner(book)
         val partial = aligner.alignIncremental(segments.take(6))
         assertEquals(6, partial.matches.size)
         assertEquals(SasayakiMatchSource.Transcription, partial.source)
@@ -279,7 +352,7 @@ class EnglishTranscriptStoreAndAlignerTest {
 
         val ch0Segs = toSegments(ch0Sentences, 0)
         val ch2Segs = toSegments(ch2Sentences, ch0Sentences.size)
-        val aligner = EnglishIncrementalAligner(book, mutableTailCues = 2, chapterSkipResyncThreshold = 6)
+        val aligner = EnglishIncrementalAligner(book)
 
         val afterCh0 = aligner.alignIncremental(ch0Segs)
         assertEquals(ch0Sentences.size, afterCh0.matches.size)

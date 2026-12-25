@@ -36,10 +36,13 @@ internal class EnglishEnergyVadScorer(
     private var ringCursor = 0
     private var sortScratch = DoubleArray(0)
 
+    private val sanitizedInitialNoiseFloorDb: Double? =
+        initialNoiseFloorDb?.takeIf { it.isFinite() }?.coerceAtLeast(SILENCE_FLOOR_DB)
+
     var lastThresholdDb: Double? = null
         private set
 
-    var lastNoiseFloorDb: Double? = initialNoiseFloorDb
+    var lastNoiseFloorDb: Double? = sanitizedInitialNoiseFloorDb
         private set
 
     init {
@@ -69,12 +72,12 @@ internal class EnglishEnergyVadScorer(
         ringCount = 0
         ringCursor = 0
         lastThresholdDb = null
-        lastNoiseFloorDb = initialNoiseFloorDb
+        lastNoiseFloorDb = sanitizedInitialNoiseFloorDb
         seedInitialFloor()
     }
 
     private fun seedInitialFloor() {
-        val seed = initialNoiseFloorDb ?: return
+        val seed = sanitizedInitialNoiseFloorDb ?: return
         ring.fill(seed, 0, initialSeedCount)
         ringCount = initialSeedCount
         ringCursor = initialSeedCount % historyCapacity
@@ -82,7 +85,7 @@ internal class EnglishEnergyVadScorer(
 
     private fun computeThresholdDb(): Double {
         if (ringCount == 0) {
-            val base = initialNoiseFloorDb ?: return minThresholdDb
+            val base = sanitizedInitialNoiseFloorDb ?: return minThresholdDb
             lastNoiseFloorDb = base
             return (base + marginDb).coerceIn(minThresholdDb, maxThresholdDb)
         }
@@ -105,13 +108,14 @@ internal class EnglishEnergyVadScorer(
             if (window.isEmpty()) return SILENCE_FLOOR_DB
             var sumSq = 0.0
             for (v in window) {
+                if (!v.isFinite()) continue
                 val d = v.toDouble()
                 sumSq += d * d
             }
-            if (sumSq <= 0.0) return SILENCE_FLOOR_DB
+            if (!sumSq.isFinite() || sumSq <= 0.0) return SILENCE_FLOOR_DB
             val rms = sqrt(sumSq / window.size)
             val db = 20.0 * log10(rms)
-            return if (db < SILENCE_FLOOR_DB) SILENCE_FLOOR_DB else db
+            return if (!db.isFinite() || db < SILENCE_FLOOR_DB) SILENCE_FLOOR_DB else db
         }
     }
 }

@@ -299,8 +299,9 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
 
                         val decodedEndSeconds = lastSample.toDouble() / TRANSCRIPTION_SAMPLE_RATE
                         val missingSeconds = totalDuration - decodedEndSeconds
-                        val maxAllowedShortfall = (totalDuration * 0.02).coerceIn(15.0, 60.0)
-                        if ((!decodedAnySamples && fromSeconds + 3.0 < totalDuration) ||
+                        val maxAllowedShortfall = maxAllowedDecodeShortfallSeconds(totalDuration)
+                        val noAudioTolerance = minOf(3.0, totalDuration * 0.25)
+                        if ((!decodedAnySamples && fromSeconds + noAudioTolerance < totalDuration) ||
                             missingSeconds > maxAllowedShortfall
                         ) {
                             throw EnglishTranscriptionException(
@@ -395,6 +396,13 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
 
         internal fun threadsForPreset(preset: SasayakiTranscriptionPreset): Int =
             parallelismForPreset(preset, Runtime.getRuntime().availableProcessors()).intraOpThreads
+
+        internal fun maxAllowedDecodeShortfallSeconds(totalDuration: Double): Double {
+            if (!totalDuration.isFinite() || totalDuration <= 0.0) return 0.0
+            val longFileAllowance = (totalDuration * 0.02).coerceIn(15.0, 60.0)
+            val shortFileAllowance = (totalDuration * 0.15).coerceAtLeast(minOf(1.5, totalDuration * 0.25))
+            return minOf(longFileAllowance, shortFileAllowance)
+        }
 
         internal fun parallelismForPreset(
             preset: SasayakiTranscriptionPreset,

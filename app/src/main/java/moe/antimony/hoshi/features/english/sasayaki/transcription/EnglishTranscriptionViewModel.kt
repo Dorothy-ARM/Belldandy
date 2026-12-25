@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -96,6 +97,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
     private var observedRevision = 0L
     private var observedCompletionRevision = 0L
     private var wasRunning = false
+    private var pushedIncrementalMatch = false
     private var loadJob: Job? = null
     private var startJob: Job? = null
     private var loadGeneration = 0
@@ -117,11 +119,16 @@ internal class EnglishTranscriptionViewModel internal constructor(
         wasRunning = ownTask && task.running
         if (ownTask && task.revision > observedRevision) {
             observedRevision = task.revision
-            task.match?.let { onMatchUpdated?.invoke(it) }
+            task.match?.let {
+                pushedIncrementalMatch = task.running
+                onMatchUpdated?.invoke(it)
+            }
         }
         if (completed) {
             observedCompletionRevision = task.completionRevision
-            root?.let(::loadBookState)
+            val revertMatchToPersisted = task.match == null && pushedIncrementalMatch
+            pushedIncrementalMatch = false
+            root?.let { loadBookState(it, revertMatchToPersisted = revertMatchToPersisted) }
         }
         render(task, japaneseRunning)
     }
@@ -145,10 +152,14 @@ internal class EnglishTranscriptionViewModel internal constructor(
             observedRevision = coordinator.state.value.revision
             observedCompletionRevision = coordinator.state.value.completionRevision
             wasRunning = false
+            pushedIncrementalMatch = false
             _uiState.value = EnglishTranscriptionUiState(abiSupported = coordinator.isAbiSupported)
             if (root != null) {
                 loadBookState(root)
-                coordinator.state.value.takeIf { it.root == root && it.running }?.match?.let(onMatchUpdated)
+                coordinator.state.value.takeIf { it.root == root && it.running }?.match?.let {
+                    pushedIncrementalMatch = true
+                    onMatchUpdated(it)
+                }
             }
         }
         if (!hasSelectedMode && matchSource != null) {
@@ -265,8 +276,14 @@ internal class EnglishTranscriptionViewModel internal constructor(
         _uiState.value = _uiState.value.copy(isUpdating = true, error = null, showDeleteModelConfirmation = false)
         scope.launch {
             try {
-                if (coordinator.deleteDownloadedModels()) {
-                    downloadedModelBytes = repository.downloadedModelBytes()
+                val deleteResult = coordinator.deleteDownloadedModels()
+                downloadedModelBytes = repository.downloadedModelBytes()
+                if (deleteResult == EnglishModelDeleteResult.Failed) {
+                    showError(
+                        IOException("Unable to delete downloaded English speech model files."),
+                        EnglishTranscriptionFailureKind.Storage,
+                        "delete_model",
+                    )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -306,7 +323,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
         }
     }
 
-    private fun loadBookState(activeRoot: File) {
+    private fun loadBookState(activeRoot: File, revertMatchToPersisted: Boolean = false) {
         val generation = ++loadGeneration
         loadJob?.cancel()
         _uiState.value = _uiState.value.copy(isLoading = true)
@@ -315,6 +332,11 @@ internal class EnglishTranscriptionViewModel internal constructor(
                 val loaded = repository.loadState(activeRoot)
                 val canRestoreBackup = repository.hasRestorablePreviousSubtitles(activeRoot)
                 val modelBytes = repository.downloadedModelBytes()
+                val persistedMatch = if (revertMatchToPersisted) {
+                    repository.loadCurrentMatch(activeRoot)
+                } else {
+                    null
+                }
                 if (generation == loadGeneration) {
                     transcript = loaded?.let {
                         TranscriptSummary(
@@ -327,6 +349,9 @@ internal class EnglishTranscriptionViewModel internal constructor(
                     }
                     hasPreviousBackup = canRestoreBackup
                     downloadedModelBytes = modelBytes
+                    if (revertMatchToPersisted && persistedMatch != null && root == activeRoot) {
+                        onMatchUpdated?.invoke(persistedMatch)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

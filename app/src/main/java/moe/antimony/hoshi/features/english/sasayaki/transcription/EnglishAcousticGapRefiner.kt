@@ -242,17 +242,19 @@ internal suspend fun localAcousticRefiner(
             val hits = ArrayList<AcousticWordHit>()
             for ((gap, target, windows) in plans) {
                 checkCancellation()
-                val tokens = engine.tokenIds(target.text) ?: continue
-                val (probs, frames) = encodeWindows(windows, engine.vocabSize, manifest.frameShiftMs) { window ->
+                optionalAcousticPass {
+                    val tokens = engine.tokenIds(target.text) ?: return@optionalAcousticPass
+                    val (probs, frames) = encodeWindows(windows, engine.vocabSize, manifest.frameShiftMs) { window ->
+                        checkCancellation()
+                        val pcm = context.readWindow(uri, window, checkCancellation)
+                        engine.encodePcmToLogProbs(pcm, checkCancellation)
+                    } ?: return@optionalAcousticPass
                     checkCancellation()
-                    val pcm = context.readWindow(uri, window, checkCancellation)
-                    engine.encodePcmToLogProbs(pcm, checkCancellation)
-                } ?: continue
-                checkCancellation()
-                val result = engine.forceAlign(probs, frames, tokens) ?: continue
-                checkCancellation()
-                val words = target.aggregate(result, windows.first().originSec, manifest.frameShiftMs, manifest.timeOffsetMs)
-                hits.addAll(gap.confirmed(target, words))
+                    val result = engine.forceAlign(probs, frames, tokens) ?: return@optionalAcousticPass
+                    checkCancellation()
+                    val words = target.aggregate(result, windows.first().originSec, manifest.frameShiftMs, manifest.timeOffsetMs)
+                    hits.addAll(gap.confirmed(target, words))
+                }
             }
             hits
         }

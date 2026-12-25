@@ -36,6 +36,12 @@ import moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionPreset
 import moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionStage
 import moe.antimony.hoshi.ui.UiText
 
+internal enum class EnglishModelDeleteResult {
+    Deleted,
+    Busy,
+    Failed,
+}
+
 internal data class EnglishTranscriptionTaskState(
     val root: File? = null,
     val stage: SasayakiTranscriptionStage = SasayakiTranscriptionStage.Idle,
@@ -88,8 +94,13 @@ internal class EnglishTranscriptionCoordinator internal constructor(
         clock = clock,
     )
 
+    private data class ActiveTask(
+        val root: File,
+        val job: Job,
+    )
+
     private val gate = Mutex()
-    @Volatile private var task: Job? = null
+    @Volatile private var activeTask: ActiveTask? = null
     @Volatile private var downloadApproval: CompletableDeferred<Unit>? = null
     private val mutableState = MutableStateFlow(EnglishTranscriptionTaskState())
     val state = mutableState.asStateFlow()
@@ -97,25 +108,31 @@ internal class EnglishTranscriptionCoordinator internal constructor(
     val isAbiSupported: Boolean get() = backend.isAbiSupported
     val modelId: String get() = backend.modelId
 
+    private val hasActiveTask: Boolean
+        get() = activeTask?.job?.isCompleted == false
+
     suspend fun start(
         root: File,
         source: String,
         preset: SasayakiTranscriptionPreset = SasayakiTranscriptionPreset.Balanced,
     ): Boolean = gate.withLock {
-        if (task?.isCompleted == false || isJapaneseRunning()) return false
+        if (hasActiveTask || isJapaneseRunning()) return false
         val deleted = AtomicBoolean(false)
+        val deletionJob = Job()
         val entered = AtomicBoolean(false)
         val job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
             entered.set(true)
-            run(root, source, deleted, preset)
+            run(root, source, deleted, deletionJob, preset)
         }
         val registration = try {
             workRegistry.register(root) {
                 deleted.set(true)
+                deletionJob.cancel()
                 job.cancelAndJoin()
                 runCatching { repository.clearAllBookData(root) }
             }
         } catch (error: Exception) {
+            deletionJob.cancel()
             job.cancel()
             mutableState.value = EnglishTranscriptionTaskState(
                 root = root,
@@ -125,7 +142,8 @@ internal class EnglishTranscriptionCoordinator internal constructor(
             )
             return false
         }
-        task = job
+        val handle = ActiveTask(root, job)
+        activeTask = handle
         mutableState.value = EnglishTranscriptionTaskState(
             root = root,
             stage = SasayakiTranscriptionStage.Preparing,
@@ -134,8 +152,19 @@ internal class EnglishTranscriptionCoordinator internal constructor(
         )
         job.invokeOnCompletion {
             registration.close()
-            if (!entered.get() && task === job) {
-                mutableState.update { it.copy(stage = SasayakiTranscriptionStage.Idle) }
+            deletionJob.cancel()
+            val wasCurrent = activeTask === handle
+            if (wasCurrent) {
+                activeTask = null
+            }
+            if (!entered.get() && wasCurrent) {
+                mutableState.update { current ->
+                    if (current.root == root && current.running) {
+                        current.copy(stage = SasayakiTranscriptionStage.Idle)
+                    } else {
+                        current
+                    }
+                }
             }
         }
         job.start()
@@ -143,9 +172,19 @@ internal class EnglishTranscriptionCoordinator internal constructor(
     }
 
     fun pause(root: File) {
-        if (mutableState.value.root != root || !mutableState.value.running) return
-        mutableState.update { it.copy(stage = SasayakiTranscriptionStage.Pausing) }
-        task?.cancel()
+        var shouldCancel = false
+        mutableState.update { current ->
+            if (current.root == root && current.running) {
+                shouldCancel = true
+                current.copy(stage = SasayakiTranscriptionStage.Pausing)
+            } else {
+                shouldCancel = false
+                current
+            }
+        }
+        if (shouldCancel) {
+            activeTask?.takeIf { it.root == root }?.job?.cancel()
+        }
     }
 
     fun confirmDownload(root: File) {
@@ -155,7 +194,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
     }
 
     suspend fun clear(root: File): Boolean = gate.withLock {
-        if (task?.isCompleted == false) return false
+        if (hasActiveTask) return false
         repository.clearTranscript(root)
         if (mutableState.value.root == root) {
             mutableState.update { it.copy(through = 0.0, duration = 0.0, hasTranscript = false, error = null) }
@@ -164,28 +203,39 @@ internal class EnglishTranscriptionCoordinator internal constructor(
     }
 
     suspend fun restorePreviousMatch(root: File): SasayakiMatchData? = gate.withLock {
-        if (task?.isCompleted == false) return null
+        if (hasActiveTask) return null
         repository.restorePreviousMatch(root)
     }
 
-    suspend fun deleteDownloadedModels(): Boolean = gate.withLock {
-        if (task?.isCompleted == false) return false
-        repository.deleteDownloadedModels()
+    suspend fun deleteDownloadedModels(): EnglishModelDeleteResult = gate.withLock {
+        if (hasActiveTask) return EnglishModelDeleteResult.Busy
+        if (repository.deleteDownloadedModels()) {
+            EnglishModelDeleteResult.Deleted
+        } else {
+            EnglishModelDeleteResult.Failed
+        }
     }
 
     private suspend fun run(
         root: File,
         source: String,
         deleted: AtomicBoolean,
+        deletionJob: Job,
         preset: SasayakiTranscriptionPreset,
     ) = coroutineScope {
         var duration = 0.0
+        var effectiveDuration = 0.0
         var through = 0.0
         var resumeSample = 0L
         var vadNoiseFloorDb: Double? = null
+        var logFileName = EnglishTranscriptCheckpointState.DEFAULT_LOG_FILE
         var committedBytes = 0L
         var logPrepared = false
         var resumeBaseState: EnglishTranscriptCheckpointState? = null
+        var lastCommittedResumeSample = -1L
+        var lastCommittedThrough = -1.0
+        var lastCommittedVadNoiseFloorDb: Double? = null
+        var lastCommittedComplete: Boolean? = null
         var epubFingerprint: String? = null
         var checkpointNeeded = false
         var hasSavedTranscript = false
@@ -208,13 +258,17 @@ internal class EnglishTranscriptionCoordinator internal constructor(
             }
             try {
                 suspend fun session() = alignment ?: repository.openAlignment(root).also { alignment = it }
-                val matched = if (finalPass) {
-                    // Checkpoint writes are NonCancellable, but deletion must interrupt the acoustic pass.
-                    withContext(taskJob) {
-                        if (deleted.get()) throw CancellationException()
+                // Final pass is interrupted by pause OR deletion; incremental pause-cleanup alignment
+                // finishes across pause but is immediately interrupted if the book is deleted.
+                val cancelScopeJob = if (finalPass) taskJob else deletionJob
+                val matched = withContext(cancelScopeJob) {
+                    if (deleted.get()) throw CancellationException()
+                    if (finalPass) {
                         session().alignFinal(snapshot, audioSource = source)
+                    } else {
+                        session().alignIncremental(snapshot)
                     }
-                } else session().alignIncremental(snapshot)
+                }
                 if (deleted.get()) return
                 alignedSegmentCount = snapshot.size
                 if (finalPass) {
@@ -283,6 +337,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                 committedBytes = repository.prepareLog(root, resumeBaseState)
                 logPrepared = true
             }
+            val boundedThrough = through.coerceIn(0.0, duration)
             val committed = repository.commitBatch(
                 root = root,
                 appendedSegments = uncommittedSegments.toList(),
@@ -292,15 +347,23 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                     source = source,
                     durationSeconds = duration,
                     resumeSample = resumeSample,
-                    throughSeconds = through.coerceIn(0.0, duration),
+                    throughSeconds = boundedThrough,
                     committedSegments = segments.size,
                     committedBytes = 0L,
                     complete = isComplete,
                     epubFingerprint = epubFingerprint,
                     vadNoiseFloorDb = vadNoiseFloorDb,
+                    logFileName = logFileName,
+                    effectiveDurationSeconds = effectiveDuration.takeIf { it > duration },
                 ),
             )
             committedBytes = committed.committedBytes
+            logFileName = committed.logFileName
+            effectiveDuration = maxOf(effectiveDuration, committed.effectiveLimitSeconds)
+            lastCommittedResumeSample = committed.resumeSample
+            lastCommittedThrough = committed.throughSeconds
+            lastCommittedVadNoiseFloorDb = committed.vadNoiseFloorDb
+            lastCommittedComplete = committed.complete
             uncommittedSegments.clear()
         }
 
@@ -312,6 +375,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
             } catch (err: Exception) {
                 throw err.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.AudioSource)
             }
+            effectiveDuration = duration
 
             failureStage = "load_checkpoint"
             epubFingerprint = runCatching { repository.bookFingerprint(root) }.getOrNull()
@@ -331,11 +395,17 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                 through = saved.throughSeconds
                 resumeSample = saved.resumeSample
                 vadNoiseFloorDb = saved.state.vadNoiseFloorDb
+                logFileName = saved.state.logFileName
+                effectiveDuration = maxOf(duration, saved.state.effectiveLimitSeconds)
+                lastCommittedResumeSample = saved.resumeSample
+                lastCommittedThrough = saved.throughSeconds
+                lastCommittedVadNoiseFloorDb = saved.state.vadNoiseFloorDb
+                lastCommittedComplete = saved.isComplete
                 segments.addAll(saved.segments)
                 resumeBaseState = saved.state
                 hasSavedTranscript = true
             } else {
-                // Defer resetting segments.jsonl until the first real batch commits, so cancelling
+                // Defer replacing generation logs until the first real batch commits, so cancelling
                 // download or failing initialization never destroys an earlier book/audio checkpoint.
                 resumeBaseState = null
             }
@@ -394,11 +464,19 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                         if (batch.segments.isNotEmpty()) {
                             segments.addAll(batch.segments)
                             uncommittedSegments.addAll(batch.segments)
+                            val maxSegSec = batch.segments.maxOf { seg ->
+                                maxOf(
+                                    seg.endMs,
+                                    seg.tokenTimesMs.maxOrNull() ?: 0L,
+                                    seg.tokenEndTimesMs?.maxOrNull() ?: 0L,
+                                ) / 1000.0
+                            }
+                            effectiveDuration = maxOf(effectiveDuration, maxSegSec)
                         }
                         if (batch.resumeSample >= resumeSample) {
                             resumeSample = batch.resumeSample
                         }
-                        batch.vadNoiseFloorDb?.let { vadNoiseFloorDb = it }
+                        batch.vadNoiseFloorDb?.takeIf(Double::isFinite)?.let { vadNoiseFloorDb = it }
                         through = batch.throughSeconds.coerceIn(through, duration)
                         checkpointNeeded = true
                         val now = clock.nowNanos()
@@ -461,8 +539,12 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                     }
                     mutableState.update { it.copy(stage = SasayakiTranscriptionStage.Aligning) }
                     try {
+                        val boundedThrough = through.coerceIn(0.0, duration)
                         val needsCheckpointWrite = uncommittedSegments.isNotEmpty() ||
-                            resumeBaseState?.complete != completed
+                            resumeSample != lastCommittedResumeSample ||
+                            boundedThrough != lastCommittedThrough ||
+                            vadNoiseFloorDb != lastCommittedVadNoiseFloorDb ||
+                            lastCommittedComplete != completed
                         if (needsCheckpointWrite) {
                             persistCheckpoint(isComplete = completed)
                         }
@@ -481,8 +563,12 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                 }
                 result?.takeUnless { deleted.get() }?.let { match ->
                     try {
-                        repository.saveMatch(root, match, isFinalPass = completed)
+                        val persisted = repository.saveMatch(root, match, isFinalPass = completed)
+                        if (!persisted) {
+                            result = null
+                        }
                     } catch (failure: Exception) {
+                        result = null
                         error = reportEnglishTranscriptionFailure(
                             "transcription_match_save",
                             failure,

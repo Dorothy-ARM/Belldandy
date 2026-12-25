@@ -8,10 +8,6 @@ internal object EnglishAsrConstants {
     const val ENCODER_FRAME_MS = FRAME_SHIFT_MS * SUBSAMPLING_FACTOR
     const val FEATURE_DIM = 80
     const val VAD_WINDOW_SAMPLES = 512
-    const val DECODER_CONTEXT_SIZE = 2
-
-    /** Matches sherpa-onnx PadSequence value: ln(1e-10). */
-    const val FEATURE_PAD_VALUE = -23.025851f
 }
 
 internal class EnglishPcmChunk(

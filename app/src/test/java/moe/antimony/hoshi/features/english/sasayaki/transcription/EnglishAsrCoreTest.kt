@@ -178,35 +178,41 @@ class EnglishAsrCoreTest {
     }
 
     @Test
-    fun cueBuilderProtectsEnglishAbbreviationsDecimalsAndSplitsLongGaps() {
-        val builder = EnglishAsrCueBuilder()
-        val seg = EnglishTranscribedSegment(
-            startMs = 0L,
-            endMs = 9_000L,
-            rawStartMs = 500L,
-            rawEndMs = 8_500L,
-            tokens = listOf(
-                " Mr", ".", " Dursley", " met", " J", ".", " K", ".", " Rowling", " at", " 3", ".", "14", ".", "”",
-                " Hello", "!",
-            ),
-            tokenTimesMs = listOf(
-                600L, 700L, 900L, 1200L, 1500L, 1600L, 1800L, 1900L, 2100L, 2500L, 2800L, 2900L, 3000L, 3300L, 3400L,
-                5500L, 6000L,
-            ),
-        )
-        val cues = builder.build(listOf(seg))
-        assertEquals(2, cues.size)
-        assertEquals("Mr. Dursley met J. K. Rowling at 3.14.”", cues[0].text)
-        assertEquals(500L, cues[0].startMs)
-        assertEquals("Hello!", cues[1].text)
-        assertTrue(cues[0].endMs <= cues[1].startMs)
-        assertTrue(cues[1].endMs <= 9_000L)
+    fun energyVadSanitizesNonFinitePcmAndNoiseFloorSeed() {
+        val scorer = EnglishEnergyVadScorer(initialNoiseFloorDb = Double.NaN)
+        assertNull(scorer.lastNoiseFloorDb)
 
-        // Verify abbreviation helper directly.
-        assertTrue(EnglishAsrCueBuilder.isAbbreviationDot("Mrs."))
-        assertTrue(EnglishAsrCueBuilder.isAbbreviationDot("of No."))
-        assertTrue(EnglishAsrCueBuilder.isAbbreviationDot("J."))
-        assertFalse(EnglishAsrCueBuilder.isAbbreviationDot("normal."))
+        val dirtyWindow = FloatArray(EnglishAsrConstants.VAD_WINDOW_SAMPLES) { i ->
+            when {
+                i % 7 == 0 -> Float.NaN
+                i % 11 == 0 -> Float.POSITIVE_INFINITY
+                i % 13 == 0 -> Float.NEGATIVE_INFINITY
+                else -> 0.0f
+            }
+        }
+        assertEquals(EnglishEnergyVadScorer.SILENCE_FLOOR_DB, EnglishEnergyVadScorer.windowDb(dirtyWindow), 1e-6)
+        val probs = scorer.score(listOf(dirtyWindow))
+        assertEquals(1, probs.size)
+        assertTrue(probs[0].isFinite())
+        assertTrue(scorer.lastNoiseFloorDb!!.isFinite())
+        assertTrue(scorer.lastThresholdDb!!.isFinite())
+    }
+
+    @Test
+    fun decodeShortfallThresholdRejectsEarlyTruncationOnShortAndLongAudio() {
+        // Short 12s clip truncated at 1s (missing 11s) must exceed allowed shortfall (~1.8s).
+        val short12 = EnglishZipformerTranscriptionBackend.maxAllowedDecodeShortfallSeconds(12.0)
+        assertEquals(1.8, short12, 1e-6)
+        assertTrue("11s shortfall on a 12s clip must be rejected", 11.0 > short12)
+
+        // Very short 2s clip allows at most 0.5s shortfall.
+        assertEquals(0.5, EnglishZipformerTranscriptionBackend.maxAllowedDecodeShortfallSeconds(2.0), 1e-6)
+
+        // 60s clip allows 9.0s shortfall; 100s clip hits 15.0s; 1-hour book caps at 60.0s.
+        assertEquals(9.0, EnglishZipformerTranscriptionBackend.maxAllowedDecodeShortfallSeconds(60.0), 1e-6)
+        assertEquals(15.0, EnglishZipformerTranscriptionBackend.maxAllowedDecodeShortfallSeconds(100.0), 1e-6)
+        assertEquals(15.0, EnglishZipformerTranscriptionBackend.maxAllowedDecodeShortfallSeconds(500.0), 1e-6)
+        assertEquals(60.0, EnglishZipformerTranscriptionBackend.maxAllowedDecodeShortfallSeconds(3600.0), 1e-6)
     }
 
     @Test
