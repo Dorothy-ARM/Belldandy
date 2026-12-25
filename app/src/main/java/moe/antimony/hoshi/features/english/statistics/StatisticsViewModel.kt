@@ -270,11 +270,12 @@ internal class StatisticsViewModel internal constructor(
         scope.launch {
             try {
                 val entries = books.associate { book ->
-                    val hints = (book.titleHints + book.title).map(String::trim).filter(String::isNotEmpty).distinct()
+                    val hints = book.titleHints.map(String::trim).filter(String::isNotEmpty).distinct()
                     book.folder to StatisticsLanguageOverrideEntry(
                         languageId = languageId,
                         titleHint = hints.firstOrNull(),
                         titleHints = hints,
+                        bookId = book.bookId,
                     )
                 }
                 repository.setBookLanguageOverridesIfAbsent(entries)

@@ -3,7 +3,9 @@ package moe.antimony.hoshi.features.english.statistics
 import java.nio.file.Files
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
@@ -215,6 +217,92 @@ class StatisticsLanguageResolverTest {
             val sep25Jp = filterStatisticsDaysByLanguage(snap2.days, "ja").first { it.date == LocalDate.parse("2026-09-25") }
             assertEquals(55_800, sep25Jp.totalCharacters)
             assertTrue(unclassifiedBooksInDays(snap2.days).isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun untitledBookManualOverrideAppliesViaBookIdAndDoesNotLeakToReusedFolder() = runBlocking {
+        val tempDir = Files.createTempDirectory("en-stats-untitled-override").toFile()
+        try {
+            val books = BookRepository(tempDir)
+            val profiles = ProfileRepository(tempDir, ioDispatcher = Dispatchers.IO)
+            val syncStorage = SyncStorage(tempDir, books, Dispatchers.IO)
+            val overridesStore = StatisticsLanguageOverridesStore(tempDir, Dispatchers.IO)
+            val repo = AndroidStatisticsRepository(
+                statisticsStore = books.statisticsStore,
+                ioDispatcher = Dispatchers.IO,
+                syncStorage = syncStorage,
+                profileRepository = profiles,
+                languageOverridesStore = overridesStore,
+            )
+
+            val untitledRoot = books.createBookDirectory("folder-untitled")
+            books.saveMetadata(
+                untitledRoot,
+                BookMetadata(id = "untitled-1", title = "", folder = "folder-untitled", lastAccess = 0.0, bookLanguage = null),
+            )
+            books.statisticsStore.importHistory(
+                untitledRoot,
+                listOf(ReadingStatistics("", "2026-12-23", charactersRead = 500, readingTime = 120.0)),
+            )
+
+            val loaded = requireNotNull(repo.loadBookStatistics("folder-untitled"))
+            assertTrue(loaded.titleHints.isEmpty())
+            assertEquals("untitled-1", loaded.bookId)
+            assertEquals(StatisticsUnknownLanguageId, loaded.languageId)
+
+            // Setting an override through the book VM must not pollute titleHints with the fallback folder name.
+            val bookVm = StatisticsBookViewModel(repo, this)
+            bookVm.load("folder-untitled")
+            withTimeout(5_000L) { bookVm.uiState.first { !it.isLoading && it.book != null } }
+            bookVm.setLanguageOverride("en")
+            withTimeout(5_000L) { bookVm.uiState.first { !it.isSaving && it.book?.languageId == "en" } }
+            val storedEntry = requireNotNull(overridesStore.entryForFolder("folder-untitled"))
+            assertTrue(storedEntry.effectiveTitleHints().isEmpty())
+            assertEquals("untitled-1", storedEntry.bookId)
+
+            val afterOverride = requireNotNull(repo.loadBookStatistics("folder-untitled"))
+            assertEquals("en", afterOverride.languageId)
+            assertEquals(StatisticsLanguageSource.UserOverride, afterOverride.languageSource)
+
+            // Same book keeps its override even if later renamed, while a different book reusing the folder does not.
+            val renamedSame = resolveStatisticsBookLanguage(
+                metadata = BookMetadata(id = "untitled-1", title = "", renamedTitle = "My Notes", lastAccess = 0.0, bookLanguage = null),
+                profileLanguagesById = emptyMap(),
+                manualOverride = storedEntry,
+            )
+            assertEquals("en", renamedSame.languageId)
+            assertEquals(StatisticsLanguageSource.UserOverride, renamedSame.source)
+
+            val differentUntitledReused = resolveStatisticsBookLanguage(
+                metadata = BookMetadata(id = "other-2", title = "", lastAccess = 0.0, bookLanguage = null),
+                profileLanguagesById = emptyMap(),
+                manualOverride = storedEntry,
+            )
+            assertEquals(StatisticsUnknownLanguageId, differentUntitledReused.languageId)
+            assertEquals(StatisticsLanguageSource.Unknown, differentUntitledReused.source)
+
+            // Bulk-assigning unclassified untitled books preserves empty titleHints + bookId too.
+            repo.setBookLanguageOverride("folder-untitled", null)
+            val snapBeforeBulk = repo.loadSnapshot()
+            val unclassified = unclassifiedBooksInDays(snapBeforeBulk.days).single()
+            assertTrue(unclassified.titleHints.isEmpty())
+            assertEquals("untitled-1", unclassified.bookId)
+            repo.setBookLanguageOverridesIfAbsent(
+                mapOf(
+                    unclassified.folder to StatisticsLanguageOverrideEntry(
+                        languageId = "ja",
+                        titleHint = null,
+                        titleHints = emptyList(),
+                        bookId = unclassified.bookId,
+                    ),
+                ),
+            )
+            val afterBulk = requireNotNull(repo.loadBookStatistics("folder-untitled"))
+            assertEquals("ja", afterBulk.languageId)
+            assertEquals(StatisticsLanguageSource.UserOverride, afterBulk.languageSource)
         } finally {
             tempDir.deleteRecursively()
         }

@@ -2692,4 +2692,30 @@ test('English multi-dictionary deduplication preserves media numbering, refuses 
     const mergedA = JSON.parse(nonContiguous.singleGlossaries).A;
     assert.match(mergedA, /first A block/);
     assert.match(mergedA, /extra A block/);
+
+    // Under budget and without a direct budget, non-contiguous A, B, A must STILL retain both A blocks in singleGlossaries.A
+    // and preserve sequential media numbering across dictionaries.
+    window.lookupEntries = [{
+        expression: 'have',
+        glossaries: [
+            { dictionary: 'A', content: JSON.stringify({ tag: 'div', content: ['first A block ', { tag: 'img', path: 'a1.png' }] }), definitionTags: 'v' },
+            { dictionary: 'B', content: JSON.stringify({ tag: 'div', content: ['middle B ', { tag: 'img', path: 'b.png' }] }), definitionTags: 'v' },
+            { dictionary: 'A', content: JSON.stringify({ tag: 'div', content: ['extra A block ', { tag: 'img', path: 'a2.png' }] }), definitionTags: 'n' },
+        ],
+    }];
+    for (const inputs of [
+        { aggregate: true, singles: true, sense: true, directBudget: 98304, firstDictionary: 'A', dictionaryOrder: ['A', 'B'] },
+        { aggregate: true, singles: true, sense: true },
+        null,
+    ]) {
+        const res = context.ankiGlossaries(0, null, false, inputs);
+        const singles = JSON.parse(res.singleGlossaries);
+        assert.match(singles.A, /first A block/);
+        assert.match(singles.A, /extra A block/);
+        assert.match(singles.A, /hoshi_dict_0\.png/);
+        assert.match(singles.A, /hoshi_dict_2\.png/);
+        assert.match(singles.B, /middle B/);
+        assert.match(singles.B, /hoshi_dict_1\.png/);
+        assert.equal(JSON.parse(res.dictionaryMedia).length, 3);
+    }
 });

@@ -69,6 +69,7 @@ internal data class UnclassifiedStatisticsBook(
     val folder: String,
     val title: String,
     val titleHints: List<String> = emptyList(),
+    val bookId: String? = null,
 )
 
 internal data class StatisticsBookContribution(

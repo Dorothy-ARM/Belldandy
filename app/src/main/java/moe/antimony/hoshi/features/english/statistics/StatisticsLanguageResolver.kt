@@ -33,7 +33,7 @@ internal fun resolveStatisticsBookLanguage(
 ): StatisticsLanguageResolution {
     if (manualOverride != null &&
         isValidStatisticsOverrideLanguageId(manualOverride.languageId) &&
-        matchesTitleHints(metadata, manualOverride.effectiveTitleHints())
+        matchesOverride(metadata, manualOverride)
     ) {
         return StatisticsLanguageResolution(
             languageId = manualOverride.languageId,
@@ -119,15 +119,22 @@ internal fun inferLanguageFromTitle(rawTitle: String?): String? {
     }
 }
 
-private fun matchesTitleHints(metadata: BookMetadata, titleHints: List<String>): Boolean {
-    if (titleHints.isEmpty()) return true
-    val candidates = listOfNotNull(
-        metadata.title?.trim()?.takeIf { it.isNotEmpty() },
-        metadata.renamedTitle?.trim()?.takeIf { it.isNotEmpty() },
-    )
-    // A reused folder with no title must not blindly inherit a titled book's manual override.
-    if (candidates.isEmpty()) return false
-    return candidates.any { candidate -> titleHints.any { hint -> candidate == hint } }
+private fun matchesOverride(metadata: BookMetadata, override: StatisticsLanguageOverrideEntry): Boolean {
+    val titleHints = override.effectiveTitleHints()
+    if (titleHints.isNotEmpty()) {
+        val candidates = listOfNotNull(
+            metadata.title?.trim()?.takeIf { it.isNotEmpty() },
+            metadata.renamedTitle?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        // A reused folder with no title must not blindly inherit a titled book's manual override.
+        if (candidates.isEmpty()) return false
+        return candidates.any { candidate -> titleHints.any { hint -> candidate == hint } }
+    }
+    val expectedBookId = override.bookId?.trim()?.takeIf { it.isNotEmpty() }
+    if (expectedBookId != null) {
+        return metadata.id == expectedBookId
+    }
+    return true
 }
 
 private fun isJapaneseKana(ch: Char): Boolean {

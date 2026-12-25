@@ -11,6 +11,7 @@
     const EnglishWordInternalDelimiters = '\'’‘ʼ`-‐‑';
     const EnglishLetterPattern = /[A-Za-z\u00AA\u00B5\u00BA\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02AF\u1E00-\u1EFF]/;
     const EnglishWordCharPattern = /[A-Za-z0-9\u00AA\u00B5\u00BA\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02AF\u1E00-\u1EFF]/;
+    const CombiningMarkPattern = /\p{M}/u;
     const HonorificTitlePattern = /\b(?:Mr|Mrs|Ms|Mx|Dr|Prof|Rev|Capt|Lt|Gen|Col|Sgt|Hon|St)$/;
     const HonorificFollowPattern = /^(?:\s+(?:(?:and|or|&)\s+)?[A-Z]|,\s+(?:(?:and|or|&)\s+)?[A-Z])/;
     const NeverSentenceEndAbbrevPattern = /\b(?:e\.g|i\.e)$/i;
@@ -80,9 +81,16 @@
         return out;
     }
 
+    function isCombiningMark(char) {
+        return !!char && CombiningMarkPattern.test(char);
+    }
+
     function isWordInternalDelimiter(text, offset, char, selection, context) {
         if (!EnglishWordInternalDelimiters.includes(char)) return false;
-        const prev = prevContext(text, offset, selection, context);
+        let prev = prevContext(text, offset, selection, context);
+        while (prev && isCombiningMark(prev.char)) {
+            prev = prevContext(prev.node?.textContent ?? text, prev.offset, selection, prev.node ? { node: prev.node, container: context?.container } : null);
+        }
         const next = nextContext(text, offset, selection, context);
         return isEnglishWordChar(prev?.char) && isEnglishWordChar(next?.char);
     }
@@ -151,11 +159,59 @@
                 const element = context?.node?.parentElement;
                 const whitespace = element && window.getComputedStyle?.(element)?.whiteSpace;
                 if (whitespace?.startsWith('pre') || whitespace === 'break-spaces') return true;
-                let left = char === '\n' && text[offset - 1] === '\r' ? offset - 2 : offset - 1;
-                let right = char === '\r' && text[offset + 1] === '\n' ? offset + 2 : offset + 1;
-                while (text[left] === ' ' || text[left] === '\t') left--;
-                while (text[right] === ' ' || text[right] === '\t') right++;
-                return text[left] === '\n' || text[left] === '\r' || text[right] === '\n' || text[right] === '\r';
+                const hasAdjacentLineBreak = (stepFn, startOffset, startNode, startText) => {
+                    let curNode = startNode;
+                    let curText = startText;
+                    let curOffset = startOffset;
+                    while (true) {
+                        const adjacent = stepFn(
+                            curText,
+                            curOffset,
+                            selection,
+                            curNode ? { node: curNode, container: context?.container } : null,
+                        );
+                        if (!adjacent) return false;
+                        if (adjacent.char === '\n' || adjacent.char === '\r') return true;
+                        if (adjacent.char !== ' ' && adjacent.char !== '\t') return false;
+                        curNode = adjacent.node;
+                        curText = adjacent.node?.textContent ?? curText;
+                        curOffset = adjacent.offset;
+                    }
+                };
+                let leftOffset = offset;
+                let leftNode = context?.node ?? null;
+                let leftText = text;
+                if (char === '\n') {
+                    const immediateLeft = prevContext(
+                        leftText,
+                        leftOffset,
+                        selection,
+                        leftNode ? { node: leftNode, container: context?.container } : null,
+                    );
+                    if (immediateLeft?.char === '\r') {
+                        leftNode = immediateLeft.node;
+                        leftText = immediateLeft.node?.textContent ?? leftText;
+                        leftOffset = immediateLeft.offset;
+                    }
+                }
+                let rightOffset = offset;
+                let rightNode = context?.node ?? null;
+                let rightText = text;
+                if (char === '\r') {
+                    const immediateRight = nextContext(
+                        rightText,
+                        rightOffset,
+                        selection,
+                        rightNode ? { node: rightNode, container: context?.container } : null,
+                    );
+                    if (immediateRight?.char === '\n') {
+                        rightNode = immediateRight.node;
+                        rightText = immediateRight.node?.textContent ?? rightText;
+                        rightOffset = immediateRight.offset;
+                    }
+                }
+                return hasAdjacentLineBreak(prevContext, leftOffset, leftNode, leftText) ||
+                    hasAdjacentLineBreak(nextContext, rightOffset, rightNode, rightText);
             }
             if (char === '.') {
                 const prev = prevContext(text, offset, selection, context);
@@ -207,9 +263,11 @@
             if (!text || !nextChar) return text;
             const chars = Array.from(text);
             const lastChar = chars[chars.length - 1];
+            const lastIsWord = isEnglishWordChar(lastChar) || isCombiningMark(lastChar);
+            const nextIsWord = isEnglishWordChar(nextChar) || isCombiningMark(nextChar);
             const cutMidWord =
-                (isEnglishWordChar(lastChar) && (isEnglishWordChar(nextChar) || EnglishWordInternalDelimiters.includes(nextChar))) ||
-                (EnglishWordInternalDelimiters.includes(lastChar) && isEnglishWordChar(nextChar));
+                (lastIsWord && (nextIsWord || EnglishWordInternalDelimiters.includes(nextChar))) ||
+                (EnglishWordInternalDelimiters.includes(lastChar) && nextIsWord);
             if (!cutMidWord) return text;
             const trimmed = text.replace(/\s+\S+$/, '');
             return trimmed.length > 0 && trimmed.length < text.length ? trimmed : text;

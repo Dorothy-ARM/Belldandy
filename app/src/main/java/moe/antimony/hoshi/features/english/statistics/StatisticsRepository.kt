@@ -59,7 +59,12 @@ internal interface StatisticsRepository {
     suspend fun deleteSessions(folder: String, ids: Collection<String>)
     suspend fun loadArchiveSummary(): StatisticsArchiveSummary
     suspend fun clearArchive()
-    suspend fun setBookLanguageOverride(folder: String, languageId: String?, titleHints: List<String> = emptyList()) {}
+    suspend fun setBookLanguageOverride(
+        folder: String,
+        languageId: String?,
+        titleHints: List<String> = emptyList(),
+        bookId: String? = null,
+    ) {}
     suspend fun setBookLanguageOverridesIfAbsent(entries: Map<String, StatisticsLanguageOverrideEntry>) {}
 }
 
@@ -71,6 +76,7 @@ internal data class StatisticsBookRecords(
     val languageId: String? = null,
     val languageSource: StatisticsLanguageSource = StatisticsLanguageSource.Unknown,
     val titleHints: List<String> = emptyList(),
+    val bookId: String? = null,
 )
 
 internal data class StatisticsSnapshot(
@@ -200,6 +206,7 @@ internal class AndroidStatisticsRepository(
                 languageId = resolved.languageId,
                 languageSource = resolved.source,
                 titleHints = bookTitleHints(book.metadata),
+                bookId = book.metadata.id,
             )
         }
 
@@ -219,8 +226,13 @@ internal class AndroidStatisticsRepository(
     override suspend fun loadArchiveSummary(): StatisticsArchiveSummary = statisticsStore.loadArchiveSummary()
     override suspend fun clearArchive() = statisticsStore.clearArchive()
 
-    override suspend fun setBookLanguageOverride(folder: String, languageId: String?, titleHints: List<String>) {
-        languageOverridesStore?.setOverride(folder, languageId, titleHints)
+    override suspend fun setBookLanguageOverride(
+        folder: String,
+        languageId: String?,
+        titleHints: List<String>,
+        bookId: String?,
+    ) {
+        languageOverridesStore?.setOverride(folder, languageId, titleHints, bookId)
     }
 
     override suspend fun setBookLanguageOverridesIfAbsent(entries: Map<String, StatisticsLanguageOverrideEntry>) {

@@ -215,8 +215,8 @@ internal class StatisticsBookViewModel internal constructor(
 
     fun setLanguageOverride(languageId: String?) {
         val book = _uiState.value.book ?: return
-        val hints = (book.titleHints + book.title).map(String::trim).filter(String::isNotEmpty).distinct()
-        mutate { folder -> repository.setBookLanguageOverride(folder, languageId, hints) }
+        val hints = book.titleHints.map(String::trim).filter(String::isNotEmpty).distinct()
+        mutate { folder -> repository.setBookLanguageOverride(folder, languageId, hints, book.bookId) }
     }
 
     fun dismissError() = _uiState.update { it.copy(error = null) }

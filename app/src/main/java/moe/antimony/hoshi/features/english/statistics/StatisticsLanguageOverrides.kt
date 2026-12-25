@@ -26,6 +26,7 @@ internal data class StatisticsLanguageOverrideEntry(
     val languageId: String,
     val titleHint: String? = null,
     val titleHints: List<String> = emptyList(),
+    val bookId: String? = null,
 ) {
     fun effectiveTitleHints(): List<String> =
         (listOfNotNull(titleHint) + titleHints)
@@ -67,6 +68,7 @@ internal class StatisticsLanguageOverridesStore @Inject constructor(
         folder: String,
         languageId: String?,
         titleHints: List<String> = emptyList(),
+        bookId: String? = null,
     ) = withContext(ioDispatcher) {
         mutex.withLock {
             val currentMap = ensureLoadedBeforeWriteLocked()
@@ -78,11 +80,13 @@ internal class StatisticsLanguageOverridesStore @Inject constructor(
                     "Unsupported statistics override language: $languageId"
                 }
                 val cleanedHints = titleHints.map(String::trim).filter(String::isNotEmpty).distinct()
+                val cleanedBookId = bookId?.trim()?.takeIf { it.isNotEmpty() }
                 currentMap + (
                     key to StatisticsLanguageOverrideEntry(
                         languageId = languageId,
                         titleHint = cleanedHints.firstOrNull(),
                         titleHints = cleanedHints,
+                        bookId = cleanedBookId,
                     )
                 )
             }
@@ -104,10 +108,12 @@ internal class StatisticsLanguageOverridesStore @Inject constructor(
                 val key = normalizeFolderKey(folder)
                 if (key !in next && isValidStatisticsOverrideLanguageId(entry.languageId)) {
                     val cleanedHints = entry.effectiveTitleHints()
+                    val cleanedBookId = entry.bookId?.trim()?.takeIf { it.isNotEmpty() }
                     next[key] = StatisticsLanguageOverrideEntry(
                         languageId = entry.languageId,
                         titleHint = cleanedHints.firstOrNull(),
                         titleHints = cleanedHints,
+                        bookId = cleanedBookId,
                     )
                 }
             }

@@ -393,6 +393,72 @@ class EnglishSasayakiCueAudioRangeResolverTest {
     }
 
     @Test
+    fun exactEnglishTargetDoesNotSwallowNonContiguousExactSubstringNextCue() {
+        val target = SasayakiMatch(
+            id = "a",
+            startTime = 10.0,
+            endTime = 12.0,
+            text = "Her favourite colour",
+            chapterIndex = 0,
+            start = 0,
+            length = "herfavouritecolour".length,
+        )
+        val distantRed = SasayakiMatch(
+            id = "b",
+            startTime = 14.0,
+            endTime = 15.0,
+            text = "Red.",
+            chapterIndex = 0,
+            start = "herfavouritecolourwasreddish".length,
+            length = 3,
+        )
+        val matchData = SasayakiMatchData(matches = listOf(target, distantRed), unmatched = 0)
+
+        val range = EnglishSasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = target,
+            sentence = "Her favourite colour was reddish.",
+            delay = 0.0,
+        )
+
+        assertEquals(10.0, range.startTime, 0.0001)
+        assertEquals(12.0, range.endTime, 0.0001)
+    }
+
+    @Test
+    fun exactEnglishTargetDoesNotSwallowNonContiguousExactSubstringPrevCue() {
+        val distantRed = SasayakiMatch(
+            id = "a",
+            startTime = 5.0,
+            endTime = 6.0,
+            text = "Red.",
+            chapterIndex = 0,
+            start = 0,
+            length = 3,
+        )
+        val target = SasayakiMatch(
+            id = "b",
+            startTime = 20.0,
+            endTime = 22.0,
+            text = "was her favourite colour.",
+            chapterIndex = 0,
+            start = 20,
+            length = "washerfavouritecolour".length,
+        )
+        val matchData = SasayakiMatchData(matches = listOf(distantRed, target), unmatched = 0)
+
+        val range = EnglishSasayakiCueAudioRangeResolver.resolve(
+            matchData = matchData,
+            cue = target,
+            sentence = "Reddish brown was her favourite colour.",
+            delay = 0.0,
+        )
+
+        assertEquals(20.0, range.startTime, 0.0001)
+        assertEquals(22.0, range.endTime, 0.0001)
+    }
+
+    @Test
     fun pureEnglishQuoteInsideJapaneseBookStaysOnExactResolverWithoutFuzzyExpansion() {
         val jp1 = SasayakiMatch("j1", 0.0, 2.0, "少女は看板の文字を読み上げた。", 0, 0, 14)
         val jp2 = SasayakiMatch("j2", 2.0, 4.0, "そこには英語でこう書かれていた。", 0, 14, 15)

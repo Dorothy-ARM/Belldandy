@@ -99,6 +99,7 @@ internal fun unclassifiedBooksInDays(days: List<StatisticsDayAggregate>): List<U
                     folder = contribution.folder,
                     title = contribution.title,
                     titleHints = contribution.titleHints,
+                    bookId = contribution.bookId,
                 )
             }
         }

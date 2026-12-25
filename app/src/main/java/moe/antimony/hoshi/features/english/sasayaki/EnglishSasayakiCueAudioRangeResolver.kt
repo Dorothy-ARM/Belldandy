@@ -83,6 +83,8 @@ internal object EnglishSasayakiCueAudioRangeResolver {
             return cue.audioRange()
         }
 
+        val hasBookOffsets = cues.any { it.start > 0 }
+
         var bestStart = index
         var bestEnd = index
         var bestScore = -1
@@ -102,13 +104,14 @@ internal object EnglishSasayakiCueAudioRangeResolver {
                 val previousText = normalizeCueForExpansion(prevCue.text, isEnglishSubtitle)
                 if (previousText.isEmpty()) break
                 val contiguous = isBookContiguous(prevCue, curCue)
-                val exactAllowed = !usedFuzzyBack || contiguous
+                val requireContiguous = isEnglishSubtitle && (usedFuzzyBack || hasBookOffsets)
+                val exactAllowed = !requireContiguous || contiguous
                 val exactFound = if (exactAllowed && sentenceStart >= previousText.length) {
                     filteredSentence.lastIndexOf(previousText, sentenceStart - previousText.length)
                 } else {
                     -1
                 }
-                if (exactFound >= 0 && (!usedFuzzyBack || sentenceStart - (exactFound + previousText.length) <= maxBookCoordinateGap)) {
+                if (exactFound >= 0 && (!isEnglishSubtitle || sentenceStart - (exactFound + previousText.length) <= maxBookCoordinateGap)) {
                     sentenceStart = exactFound
                     matchedChars += previousText.length
                     start -= 1
@@ -136,13 +139,14 @@ internal object EnglishSasayakiCueAudioRangeResolver {
                 val nextText = normalizeCueForExpansion(nextCue.text, isEnglishSubtitle)
                 if (nextText.isEmpty()) break
                 val contiguous = isBookContiguous(curCue, nextCue)
-                val exactAllowed = !usedFuzzyForward || contiguous
+                val requireContiguous = isEnglishSubtitle && (usedFuzzyForward || hasBookOffsets)
+                val exactAllowed = !requireContiguous || contiguous
                 val exactFound = if (exactAllowed && sentenceEnd <= filteredSentence.length - nextText.length) {
                     filteredSentence.indexOf(nextText, sentenceEnd)
                 } else {
                     -1
                 }
-                if (exactFound >= 0 && (!usedFuzzyForward || exactFound - sentenceEnd <= maxBookCoordinateGap)) {
+                if (exactFound >= 0 && (!isEnglishSubtitle || exactFound - sentenceEnd <= maxBookCoordinateGap)) {
                     sentenceEnd = exactFound + nextText.length
                     matchedChars += nextText.length
                     end += 1

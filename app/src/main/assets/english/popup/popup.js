@@ -1155,58 +1155,48 @@ function constructSingleGlossaryHtml(entryIndex, onlyDictionary = null, cache = 
     }
 
     const entry = window.lookupEntries[entryIndex];
-    const glossaries = {};
-
-    let lastDict = null;
-    let currentGlossary = '';
-    let prevTags = null;
-    const flush = () => {
-        if (!lastDict) {
-            return;
-        }
-
-        let html = `<div style="text-align: left;" class="yomitan-glossary"><ol>${currentGlossary}</ol>`;
-        const css = window.dictionaryStyles?.[lastDict] ?? '';
-        if (css) {
-            const formatted = ankiDefinitionCss(css, lastDict, cache, currentGlossary);
-            if (formatted) html += `<style>${escapeStyleContent(formatted)}</style>`;
-        }
-        if (window.compactGlossariesAnki) {
-            html += `<style>${COMPACT_GLOSSARIES_ANKI}</style>`;
-        }
-        html += `</div>`;
-
-        glossaries[lastDict] = html;
-        currentGlossary = '';
-    };
+    const buckets = new Map();
 
     entry.glossaries.forEach(g => {
         const dictName = g.dictionary;
         if (onlyDictionary && dictName !== onlyDictionary) return;
-        const dictChanged = lastDict !== dictName;
-        if (dictChanged) {
-            flush();
-            lastDict = dictName;
-            prevTags = null;
+        let bucket = buckets.get(dictName);
+        const isFirstForDict = !bucket;
+        if (!bucket) {
+            bucket = { items: '', prevTags: null };
+            buckets.set(dictName, bucket);
         }
 
         const content = ankiDefinitionBody(g, cache, exportOptions);
         const parsedTags = parseTags(g.definitionTags).filter(tag => !NUMERIC_TAG.test(tag));
         const posTags = [...new Set(parsedTags.filter(isPartOfSpeech))].sort();
         const currentTags = JSON.stringify(posTags);
-        const filteredTags = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(prevTags !== null && prevTags === currentTags));
+        const filteredTags = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(bucket.prevTags !== null && bucket.prevTags === currentTags));
         const tags = filteredTags.length > 0 ? filteredTags.join(', ') : '';
         let label = '';
-        if (dictChanged) {
+        if (isFirstForDict) {
             label = tags ? `(${tags}, ${dictName})` : `(${dictName})`;
         } else {
             label = tags ? `(${tags})` : '';
         }
-        currentGlossary += `<li data-dictionary="${escapeHtml(dictName)}"><i>${escapeHtml(label)}</i> <span>${content}</span></li>`
-        prevTags = currentTags;
+        bucket.items += `<li data-dictionary="${escapeHtml(dictName)}"><i>${escapeHtml(label)}</i> <span>${content}</span></li>`;
+        bucket.prevTags = currentTags;
     });
 
-    flush();
+    const glossaries = {};
+    for (const [dictName, bucket] of buckets.entries()) {
+        let html = `<div style="text-align: left;" class="yomitan-glossary"><ol>${bucket.items}</ol>`;
+        const css = window.dictionaryStyles?.[dictName] ?? '';
+        if (css) {
+            const formatted = ankiDefinitionCss(css, dictName, cache, bucket.items);
+            if (formatted) html += `<style>${escapeStyleContent(formatted)}</style>`;
+        }
+        if (window.compactGlossariesAnki) {
+            html += `<style>${COMPACT_GLOSSARIES_ANKI}</style>`;
+        }
+        html += `</div>`;
+        glossaries[dictName] = html;
+    }
     return glossaries;
 }
 

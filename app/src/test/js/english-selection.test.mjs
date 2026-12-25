@@ -1468,3 +1468,45 @@ test('English sentence extraction handles quotes, ellipses, meridiem/country abb
     assert.equal(afterQuoted.sentence, 'He left.');
     assert.equal(afterQuoted.sentenceOffset, 3);
 });
+
+test('English selection handles NFD combining marks across hyphens/apostrophes and split-node blank lines', () => {
+    for (const [text, tapWord, expectedStart] of [
+        ['cafe\u0301-style', 'style', 'cafe\u0301-style'],
+        ['cafe\u0301’s sign', 's sign', 'cafe\u0301’s sign'],
+    ]) {
+        const { selection, textNode } = loadSelection(text);
+        selection.configure({ language: 'en' });
+        const hit = { node: textNode, offset: text.indexOf(tapWord), container: textNode.parentElement };
+        const start = selection.findWordStart(hit);
+        assert.equal(start.offset, 0, `word start for ${text}`);
+        assert.equal(text.slice(start.offset), expectedStart);
+    }
+
+    // Blank line split across adjacent text nodes must stay a hard paragraph break.
+    for (const [leftText, rightText] of [
+        ['First paragraph\n', '\nSecond paragraph.'],
+        ['First paragraph\r\n', '\r\nSecond paragraph.'],
+        ['First paragraph\n ', '\t\nSecond paragraph.'],
+    ]) {
+        const { document, selection, textNode } = loadSelection(leftText);
+        const paragraph = textNode.parentElement;
+        const n1 = { nodeType: 3, textContent: leftText, parentElement: paragraph };
+        const n2 = { nodeType: 3, textContent: rightText, parentElement: paragraph };
+        document.createTreeWalker = () => treeWalker([n1, n2]);
+        selection.configure({ language: 'en' });
+        const result = selection.getSentenceContext(n2, rightText.indexOf('Second'));
+        assert.equal(result.sentence, 'Second paragraph.', `${JSON.stringify(leftText)} + ${JSON.stringify(rightText)}`);
+        assert.equal(result.sentenceOffset, 0);
+    }
+
+    // Single CRLF soft wrap split across adjacent text nodes still joins with a single space.
+    const { document, selection, textNode } = loadSelection('First line\r');
+    const paragraph = textNode.parentElement;
+    const s1 = { nodeType: 3, textContent: 'First line\r', parentElement: paragraph };
+    const s2 = { nodeType: 3, textContent: '\ncontinues here.', parentElement: paragraph };
+    document.createTreeWalker = () => treeWalker([s1, s2]);
+    selection.configure({ language: 'en' });
+    const joined = selection.getSentenceContext(s2, s2.textContent.indexOf('continues'));
+    assert.equal(joined.sentence, 'First line continues here.');
+    assert.equal(joined.sentenceOffset, 'First line '.length);
+});
