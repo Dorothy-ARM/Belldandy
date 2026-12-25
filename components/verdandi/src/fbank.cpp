@@ -135,15 +135,17 @@ int32_t compute_kaldi_fbank(
     float power[kFftSize / 2];
 
     for (int32_t f = 0; f < num_frames; ++f) {
-        const float* src = pcm + f * kFrameShift;
+        const float* src = pcm + static_cast<size_t>(f) * kFrameShift;
         float mean = 0.0f;
         for (int i = 0; i < kFrameLength; ++i) {
-            mean += src[i];
+            const float sample = std::isfinite(src[i]) ? src[i] : 0.0f;
+            frame[i] = sample;
+            mean += sample;
         }
         mean /= static_cast<float>(kFrameLength);
 
         for (int i = 0; i < kFrameLength; ++i) {
-            frame[i] = src[i] - mean;
+            frame[i] -= mean;
         }
         // Pre-emphasis 0.97 backwards in-place
         for (int i = kFrameLength - 1; i > 0; --i) {
@@ -175,7 +177,8 @@ int32_t compute_kaldi_fbank(
             for (int k = 0; k < count; ++k) {
                 sum += power[first + k] * w[k];
             }
-            dst[b] = std::log(std::max(sum, 1.1920929e-7f));
+            const float safe_sum = std::isfinite(sum) ? std::max(sum, 1.1920929e-7f) : 1.1920929e-7f;
+            dst[b] = std::log(safe_sum);
         }
     }
     return num_frames;

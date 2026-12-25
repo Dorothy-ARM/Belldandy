@@ -16,7 +16,7 @@ namespace verdandi {
 // Fast 4-wide NEON exp(x) accurate to < 2e-7 relative error across [-87, 88].
 static inline float32x4_t vexpq_f32_fast(float32x4_t x) {
     const float32x4_t lo = vdupq_n_f32(-87.33654475f);
-    const float32x4_t hi = vdupq_n_f32(88.37626266f);
+    const float32x4_t hi = vdupq_n_f32(88.0f);
     x = vminq_f32(vmaxq_f32(x, lo), hi);
 
     const float32x4_t log2e = vdupq_n_f32(1.4426950408889634f);

@@ -167,12 +167,16 @@ int32_t ctc_force_align_fp32(
     std::vector<float> max_cache;
     if (out_llr != nullptr) {
         max_cache.resize(static_cast<size_t>(num_frames));
-        for (int32_t t = 0; t < num_frames; ++t) {
-            const float* row = log_probs + static_cast<size_t>(t) * vocab_size;
-            float mx = row[0];
-            for (int32_t v = 1; v < vocab_size; ++v) {
-                if (row[v] > mx) mx = row[v];
-            }
+    }
+    for (int32_t t = 0; t < num_frames; ++t) {
+        const float* row = log_probs + static_cast<size_t>(t) * vocab_size;
+        if (!std::isfinite(row[0])) return -1;
+        float mx = row[0];
+        for (int32_t v = 1; v < vocab_size; ++v) {
+            if (!std::isfinite(row[v])) return -1;
+            if (row[v] > mx) mx = row[v];
+        }
+        if (out_llr != nullptr) {
             max_cache[t] = mx;
         }
     }

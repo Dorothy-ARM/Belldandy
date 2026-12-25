@@ -74,12 +74,12 @@ All public symbols are declared in [`include/verdandi.h`](include/verdandi.h):
 
 ## Building & Running Host Tests
 
-Verdandi builds automatically for Android `arm64-v8a` via Gradle (`app/build.gradle.kts` externalNativeBuild). To build and run the standalone C++20 host test suite on Linux / macOS / Windows:
+Verdandi builds automatically for Android (`arm64-v8a` / `x86_64` in debug, selected `releaseAbi` in release) via the `BuildVerdandiTask` Gradle task in [`app/build.gradle.kts`](../../app/build.gradle.kts). To build and run the standalone C++20 host test suite on Linux / macOS / Windows:
 
 ```bash
 cmake -S components/verdandi -B build-verdandi -DVERDANDI_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build build-verdandi --target test_verdandi
-./build-verdandi/test_verdandi
+./build-verdandi/test_verdandi <golden_fixture.bin> <fp32.pack> <q8.pack>
 ```
 
 To verify zero SME/SME2 leakage and exact ISA isolation on an Android `arm64-v8a` release build, inspect the compiled objects and `libverdandi.so` with `llvm-objdump` (expect `smmla` only in `gemm_arm64_i8mm.cpp.o`, `sdot` only in `gemm_arm64_dotprod.cpp.o` / `i8mm`, and zero `smstart`/`smstop`/`fmopa` instructions across the entire `.so`).

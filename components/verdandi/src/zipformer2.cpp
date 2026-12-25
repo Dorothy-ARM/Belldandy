@@ -95,7 +95,7 @@ void apply_bias_norm_inplace(float* X, int32_t T, int32_t D, const BiasNormWeigh
             float diff = row[d] - b[d];
             sum_sq += diff * diff;
         }
-        float rms_inv = scale / std::sqrt(sum_sq * inv_d);
+        float rms_inv = scale / std::sqrt(std::max(sum_sq * inv_d, 1e-12f));
         for (int32_t d = 0; d < D; ++d) {
             row[d] *= rms_inv;
         }

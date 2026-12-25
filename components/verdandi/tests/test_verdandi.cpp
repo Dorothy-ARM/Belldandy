@@ -129,7 +129,7 @@ int main(int argc, char** argv) {
     std::vector<float> fbank(static_cast<size_t>(nf) * 80);
     verdandi_compute_fbank(g.pcm.data(), static_cast<int32_t>(g.num_samples), fbank.data(), nf);
     float fbank_err = max_abs_diff(fbank, g.fbank);
-    std::printf("[1/5] Kaldi Fbank max_abs_err = %.3e\n", fbank_err);
+    std::printf("[1/7] Kaldi Fbank max_abs_err = %.3e\n", fbank_err);
     if (fbank_err > 1e-4f) {
         std::fprintf(stderr, "FAIL: fbank max_abs_err too high: %.3e\n", fbank_err);
         return 1;
@@ -155,7 +155,7 @@ int main(int argc, char** argv) {
     double cos_fp32 = cosine_sim(lp_fp32, g.log_probs);
     float err_fp32 = max_abs_diff(lp_fp32, g.log_probs);
     std::string text_fp32 = greedy_decode(h_fp32, lp_fp32.data(), t_out_fp32, static_cast<int32_t>(g.vocab));
-    std::printf("[2/5] FP32 Pack: cos=%.7f max_err=%.3e time=%.1fms (%.1fx RT)\n",
+    std::printf("[2/7] FP32 Pack: cos=%.7f max_err=%.3e time=%.1fms (%.1fx RT)\n",
                 cos_fp32, err_fp32, ms_fp32, (g.num_samples / 16.0) / ms_fp32);
     std::printf("      ONNX ref text : [%s]\n", ref_text.c_str());
     std::printf("      FP32 C++ text : [%s]\n", text_fp32.c_str());
@@ -193,7 +193,7 @@ int main(int argc, char** argv) {
     double cos_q8 = cosine_sim(lp_q8, g.log_probs);
     float err_q8 = max_abs_diff(lp_q8, g.log_probs);
     std::string text_q8 = greedy_decode(h_q8, lp_q8.data(), t_out_q8, static_cast<int32_t>(g.vocab));
-    std::printf("[3/5] Q8   Pack: cos=%.7f max_err=%.3e time=%.1fms (%.1fx RT, quantized=%d)\n",
+    std::printf("[3/7] Q8   Pack: cos=%.7f max_err=%.3e time=%.1fms (%.1fx RT, quantized=%d)\n",
                 cos_q8, err_q8, ms_q8, (g.num_samples / 16.0) / ms_q8, verdandi_is_quantized(h_q8));
     std::printf("      Q8   C++ text : [%s]\n", text_q8.c_str());
     if (!std::isfinite(err_q8) || cos_q8 < 0.995 || text_q8 != ref_text) {
@@ -247,7 +247,7 @@ int main(int argc, char** argv) {
     mean_true_f /= llr_f.size();
     mean_true_u /= llr_u.size();
     mean_wrong /= llr_w.size();
-    std::printf("[4/5] CTC Forced Align: ok_u8=%d, true_LLR(fp32)=%.3f, true_LLR(u8)=%.3f, wrong_book_LLR=%.3f, span=[%d..%d]\n",
+    std::printf("[4/7] CTC Forced Align: ok_u8=%d, true_LLR(fp32)=%.3f, true_LLR(u8)=%.3f, wrong_book_LLR=%.3f, span=[%d..%d]\n",
                 ok_u, mean_true_f, mean_true_u, mean_wrong, st_u.front(), en_u.back());
     if (ok_u != 1 || mean_true_u < -0.5 || mean_wrong > -3.0) {
         std::fprintf(stderr, "FAIL: CTC alignment discrimination failed!\n");
@@ -274,7 +274,7 @@ int main(int argc, char** argv) {
     th2.join();
     float diff_mt1 = max_abs_diff(lp_t1, lp_q8);
     float diff_mt2 = max_abs_diff(lp_t2, lp_q8);
-    std::printf("[5/5] Multi-thread determinism: ret=(%d,%d) diff=(%.3e, %.3e)\n", ret_t1, ret_t2, diff_mt1, diff_mt2);
+    std::printf("[5/7] Multi-thread determinism: ret=(%d,%d) diff=(%.3e, %.3e)\n", ret_t1, ret_t2, diff_mt1, diff_mt2);
     if (ret_t1 != static_cast<int32_t>(g.t_out) || ret_t2 != static_cast<int32_t>(g.t_out) ||
         diff_mt1 != 0.0f || diff_mt2 != 0.0f) {
         std::fprintf(stderr, "FAIL: Multi-thread output mismatch!\n");
@@ -282,6 +282,73 @@ int main(int argc, char** argv) {
     }
 
     verdandi_destroy(h_q8);
-    std::printf("ALL 5 VERDANDI HOST TESTS PASSED!\n");
+
+    // 6. Concurrent verdandi_create / verdandi_destroy across threads (guards static CRC init)
+    {
+        constexpr int kThreads = 4;
+        std::vector<int32_t> vocab_sizes(kThreads, -1);
+        std::vector<std::thread> loaders;
+        loaders.reserve(kThreads);
+        for (int i = 0; i < kThreads; ++i) {
+            loaders.emplace_back([&, i]() {
+                verdandi_handle* h = verdandi_create(argv[3]);
+                if (h != nullptr) {
+                    vocab_sizes[i] = verdandi_vocab_size(h);
+                    verdandi_destroy(h);
+                }
+            });
+        }
+        for (auto& th : loaders) th.join();
+        for (int i = 0; i < kThreads; ++i) {
+            if (vocab_sizes[i] != static_cast<int32_t>(g.vocab)) {
+                std::fprintf(stderr, "FAIL: concurrent verdandi_create thread %d got vocab=%d\n", i, vocab_sizes[i]);
+                return 1;
+            }
+        }
+        std::printf("[6/7] Concurrent create/destroy across %d threads: OK\n", kThreads);
+    }
+
+    // 7. Non-finite PCM sanitization and NaN CTC alignment rejection
+    {
+        verdandi_handle* h_edge = verdandi_create(argv[3]);
+        if (!h_edge) {
+            std::fprintf(stderr, "FAIL: verdandi_create(edge) failed: %s\n", verdandi_error());
+            return 1;
+        }
+        std::vector<float> bad_pcm(3200, 0.0f);
+        bad_pcm[10] = std::numeric_limits<float>::quiet_NaN();
+        bad_pcm[250] = std::numeric_limits<float>::infinity();
+        bad_pcm[900] = -std::numeric_limits<float>::infinity();
+        const int32_t nf_bad = verdandi_compute_fbank(bad_pcm.data(), static_cast<int32_t>(bad_pcm.size()), nullptr, 0);
+        const int32_t tout_bad = verdandi_output_frames(nf_bad);
+        std::vector<float> lp_bad(static_cast<size_t>(tout_bad) * g.vocab, 0.0f);
+        const int32_t actual_bad = verdandi_encode_pcm(
+            h_edge, bad_pcm.data(), static_cast<int32_t>(bad_pcm.size()), lp_bad.data(), tout_bad);
+        if (actual_bad != tout_bad) {
+            std::fprintf(stderr, "FAIL: bad_pcm encode returned %d expected %d\n", actual_bad, tout_bad);
+            verdandi_destroy(h_edge);
+            return 1;
+        }
+        for (float v : lp_bad) {
+            if (!std::isfinite(v)) {
+                std::fprintf(stderr, "FAIL: non-finite log_prob emitted from sanitized PCM\n");
+                verdandi_destroy(h_edge);
+                return 1;
+            }
+        }
+        verdandi_destroy(h_edge);
+
+        float nan_lp[2] = {0.0f, std::numeric_limits<float>::quiet_NaN()};
+        int32_t tok1[1] = {1};
+        int32_t s1[1] = {0}, e1[1] = {0};
+        float llr1[1] = {0.0f};
+        if (verdandi_ctc_force_align(nan_lp, 1, 2, tok1, 1, 0, s1, e1, llr1) != -1) {
+            std::fprintf(stderr, "FAIL: NaN log_probs were not rejected by verdandi_ctc_force_align\n");
+            return 1;
+        }
+        std::printf("[7/7] Non-finite PCM sanitization & NaN CTC rejection: OK\n");
+    }
+
+    std::printf("ALL 7 VERDANDI HOST TESTS PASSED!\n");
     return 0;
 }
