@@ -47,13 +47,18 @@ internal class VerdandiEngine private constructor(
         segment: EnglishSpeechSegment,
         checkCancellation: () -> Unit,
     ): EnglishDecodedSegment {
+        val (logProbs, numFrames) = encodePcmToLogProbs(segment.samples, checkCancellation)
+            ?: return EnglishDecodedSegment.Empty
+        return decodeCtcLogProbsToWords(logProbs, numFrames, vocab, frameShiftMs, timeOffsetMs)
+    }
+
+    fun encodePcmToLogProbs(samples: FloatArray, checkCancellation: () -> Unit): Pair<FloatArray, Int>? {
         checkCancellation()
-        val samples = segment.samples
-        if (samples.size < MIN_PCM_SAMPLES) return EnglishDecodedSegment.Empty
+        if (samples.size < MIN_PCM_SAMPLES) return null
 
         val numFbankFrames = 1 + (samples.size - FBANK_FRAME_LENGTH) / FBANK_FRAME_SHIFT
         val expectedOut = (numFbankFrames - 7) / 2
-        if (expectedOut <= 0) return EnglishDecodedSegment.Empty
+        if (expectedOut <= 0) return null
 
         val vocabSize = vocab.size
         val logProbs = FloatArray(expectedOut * vocabSize)
@@ -71,19 +76,20 @@ internal class VerdandiEngine private constructor(
             val detail = api.verdandi_error().ifBlank { "unknown native encoder error" }
             throw IOException("Verdandi encode failed: $detail")
         }
-        if (actualOut == 0) return EnglishDecodedSegment.Empty
+        if (actualOut == 0) return null
 
         decodedSegments.incrementAndGet()
         decodedFrames.addAndGet(actualOut.toLong())
         encodeNanos.addAndGet(elapsedNs)
 
-        return decodeCtcLogProbsToWords(
-            logProbs = logProbs,
-            numFrames = actualOut,
-            vocab = vocab,
-            frameShiftMs = frameShiftMs,
-            timeOffsetMs = timeOffsetMs,
-        )
+        return logProbs to actualOut
+    }
+
+    fun tokenIds(text: String): IntArray? = IntArray(text.length) { i ->
+        val piece = text[i].toString()
+        val id = vocab.indexOfFirst { it == piece || (piece == " " && it == SPACE_PIECE) }
+        if (id <= 0) return null
+        id
     }
 
     fun forceAlign(

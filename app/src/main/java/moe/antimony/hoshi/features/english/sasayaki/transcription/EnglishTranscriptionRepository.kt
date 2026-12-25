@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.english.sasayaki.transcription
 
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -14,10 +16,11 @@ import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.SasayakiMatchData
 import moe.antimony.hoshi.epub.SasayakiMatchSource
+import moe.antimony.hoshi.features.sasayaki.transcription.SasayakiRuntimeRepository
 
 internal interface EnglishTranscriptionAlignmentSession {
     suspend fun alignIncremental(segments: List<EnglishTranscribedSegment>): SasayakiMatchData
-    suspend fun alignFinal(segments: List<EnglishTranscribedSegment>): SasayakiMatchData
+    suspend fun alignFinal(segments: List<EnglishTranscribedSegment>, audioSource: String? = null): SasayakiMatchData
 }
 
 internal interface EnglishTranscriptionRepository {
@@ -43,6 +46,8 @@ internal interface EnglishTranscriptionRepository {
 
 @Singleton
 internal class AndroidEnglishTranscriptionRepository @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+    private val runtime: SasayakiRuntimeRepository,
     private val resources: EnglishTranscriptionResources,
     private val books: BookRepository,
     private val parser: EpubBookParser,
@@ -176,10 +181,14 @@ internal class AndroidEnglishTranscriptionRepository @Inject constructor(
                     aligner.alignIncremental(segments) { ctx.ensureActive() }
                 }
 
-            override suspend fun alignFinal(segments: List<EnglishTranscribedSegment>): SasayakiMatchData =
-                withContext(defaultDispatcher) {
+            override suspend fun alignFinal(
+                segments: List<EnglishTranscribedSegment>,
+                audioSource: String?,
+            ): SasayakiMatchData =
+                withContext(ioDispatcher) {
                     val ctx = currentCoroutineContext()
-                    aligner.alignFinal(segments) { ctx.ensureActive() }
+                    val refiner = audioSource?.let { localAcousticRefiner(context, it, resources, runtime) }
+                    aligner.alignFinal(segments, refiner) { ctx.ensureActive() }
                 }
         }
     }

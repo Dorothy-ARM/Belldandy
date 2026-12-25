@@ -68,7 +68,9 @@ internal interface VerdandiNative : Library {
         private var cached: VerdandiNative? = null
 
         fun load(): VerdandiNative = cached ?: synchronized(this) {
-            cached ?: Native.load("verdandi", VerdandiNative::class.java).also { cached = it }
+            cached ?: Native.load(
+                "verdandi", VerdandiNative::class.java, mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"),
+            ).also { cached = it }
         }
     }
 }

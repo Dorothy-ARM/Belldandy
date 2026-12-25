@@ -115,6 +115,7 @@ internal class EnglishTranscriptTokenAligner(
     fun align(
         segments: List<EnglishTranscribedSegment>,
         finalPass: Boolean,
+        acousticRefiner: EnglishAcousticGapRefiner? = null,
         checkCancellation: () -> Unit = {},
     ): SasayakiMatchData {
         checkCancellation()
@@ -128,8 +129,9 @@ internal class EnglishTranscriptTokenAligner(
         }
 
         val anchors = findGlobalAnchors(speechWords, checkCancellation)
+        val refiner = acousticRefiner.takeIf { finalPass }
         if (anchors.isEmpty()) {
-            val fallback = tryShortBookAlignment(segments.size, speechWords, checkCancellation)
+            val fallback = tryShortBookAlignment(segments.size, speechWords, refiner, checkCancellation)
             if (fallback != null) return fallback
             return SasayakiMatchData(emptyList(), 0, SasayakiMatchSource.Transcription)
         }
@@ -243,12 +245,13 @@ internal class EnglishTranscriptTokenAligner(
             return SasayakiMatchData(emptyList(), 0, SasayakiMatchSource.Transcription)
         }
 
-        return emitMatches(timings, segments.size, speechWords, checkCancellation)
+        return finishAlignment(timings, segments.size, speechWords, refiner, checkCancellation)
     }
 
     private fun tryShortBookAlignment(
         segmentCount: Int,
         speechWords: List<SpeechWord>,
+        refiner: EnglishAcousticGapRefiner?,
         checkCancellation: () -> Unit,
     ): SasayakiMatchData? {
         // Tiny synthetic/test books (< 250 words) where every 3-gram might repeat or speech is short.
@@ -271,7 +274,88 @@ internal class EnglishTranscriptTokenAligner(
         if (exactCount < minRequired || exactCount * 3 < min(speechWords.size, bookWords.size)) {
             return null
         }
-        return emitMatches(timings, segmentCount, speechWords, checkCancellation)
+        return finishAlignment(timings, segmentCount, speechWords, refiner, checkCancellation)
+    }
+
+    private fun finishAlignment(
+        timings: Array<WordTiming?>,
+        segmentCount: Int,
+        speech: List<SpeechWord>,
+        refiner: EnglishAcousticGapRefiner?,
+        checkCancellation: () -> Unit,
+    ): SasayakiMatchData {
+        if (refiner != null) {
+            val refined = optionalAcousticPass {
+                val plans = planAcousticGaps(acousticGaps(timings, checkCancellation), checkCancellation)
+                if (plans.isEmpty()) return@optionalAcousticPass null
+                val hits = refiner.refine(plans, checkCancellation).associateBy { it.bookIndex }
+                checkCancellation()
+                if (hits.isEmpty()) return@optionalAcousticPass null
+                val updated = timings.copyOf()
+                val rejected = BooleanArray(timings.size)
+                for (plan in plans) {
+                    checkCancellation()
+                    val ranges = plan.target.ranges.filter {
+                        timings[it.bookIndex] == null || isolatedFunctionAnchor(timings, it.bookIndex)
+                    }
+                    if (ranges.none { it.bookIndex in hits }) continue
+                    for (range in ranges) {
+                        val index = range.bookIndex
+                        val hit = hits[index]
+                        if (hit == null) {
+                            if (timings[index] == null) rejected[index] = true else updated[index] = null
+                            continue
+                        }
+                        // VAD may have skipped the entire utterance. Do not claim an adjacent ASR segment.
+                        val word = SpeechWord(bookWords[index].norm, hit.startSec, hit.endSec, hit.startSec, hit.endSec, -1)
+                        updated[index] = WordTiming(word)
+                    }
+                }
+                emitMatches(updated, segmentCount, speech, checkCancellation, rejected)
+            }
+            checkCancellation()
+            if (refined != null && refined.matches.isNotEmpty()) return refined
+        }
+        return emitMatches(timings, segmentCount, speech, checkCancellation)
+    }
+
+    private fun isolatedFunctionAnchor(timings: Array<WordTiming?>, index: Int): Boolean =
+        timings[index]?.exact == true && bookWords[index].norm in functionWords &&
+            timings.getOrNull(index - 1)?.exact != true && timings.getOrNull(index + 1)?.exact != true
+
+    private fun acousticGaps(timings: Array<WordTiming?>, checkCancellation: () -> Unit): List<AcousticGapCandidate> {
+        val visible = bookUnits.associate { it.chapterIndex to it.chapterVisible }
+        val gaps = ArrayList<AcousticGapCandidate>()
+        var left = -1
+        for (right in timings.indices) {
+            if (right % 256 == 0) checkCancellation()
+            val anchor = timings[right] ?: continue
+            if (!anchor.exact || isolatedFunctionAnchor(timings, right)) continue
+            val prev = left
+            left = right
+            if (prev < 0 || right - prev !in 2..MAX_GAP_WORDS) continue
+            val start = timings[prev]!!.endSec
+            if (anchor.startSec - start !in 0.45..24.0) continue
+            val chapter = bookWords[prev].chapterIndex
+            if (chapter != bookWords[right].chapterIndex) continue
+            val interior = prev + 1 until right
+            var untimedCount = 0
+            var missingContent = false
+            for (index in interior) {
+                if (timings[index] != null) continue
+                untimedCount++
+                val key = bookWords[index].norm
+                if (key !in functionWords && key !in dialogueTagWords) missingContent = true
+            }
+            if (!missingContent) continue
+            val text = visible.getValue(chapter)
+            val words = interior.map { i ->
+                val word = bookWords[i]
+                text.substring(word.visStart, word.visEnd)
+            }
+            gaps.add(AcousticGapCandidate(prev + 1, words, start, anchor.startSec, untimedCount))
+        }
+        return gaps
     }
 
     private fun passesCoherenceGate(
@@ -820,6 +904,7 @@ internal class EnglishTranscriptTokenAligner(
         segmentCount: Int,
         speech: List<SpeechWord>,
         checkCancellation: () -> Unit,
+        rejected: BooleanArray? = null,
     ): SasayakiMatchData {
         val rawMatches = ArrayList<Cue>(bookUnits.size)
         for (uIdx in bookUnits.indices) {
@@ -841,6 +926,7 @@ internal class EnglishTranscriptTokenAligner(
                 var gapRun = 0
                 var scan = cursor
                 while (scan < unit.wordEnd) {
+                    if (rejected?.get(scan) == true) break
                     val t = timings[scan]
                     if (t != null) {
                         if (gapRun > MAX_INTERIOR_OMITTED_WORDS ||
@@ -884,6 +970,7 @@ internal class EnglishTranscriptTokenAligner(
                 // across a clause/quote boundary back into the subtitle.
                 val canSnapHead = firstTimed > unit.wordStart &&
                     firstTimed - unit.wordStart <= EDGE_SNAP_WORDS &&
+                    (unit.wordStart until firstTimed).none { rejected?.get(it) == true } &&
                     !startsWithDialogueTag(unit.wordStart, firstTimed)
                 val emitStartWord = if (canSnapHead) unit.wordStart else firstTimed
 
@@ -972,6 +1059,7 @@ internal class EnglishTranscriptTokenAligner(
         val matched = BooleanArray(segmentCount)
         for (cue in out) for (w in cue.from until cue.to) {
             val timing = timings[w] ?: continue
+            if (timing.first.segIndex < 0) continue
             for (segment in timing.first.segIndex..timing.last.segIndex) matched[segment] = true
         }
         return SasayakiMatchData(
@@ -1521,13 +1609,13 @@ internal class EnglishTranscriptTokenAligner(
 
         private fun matchKey(word: String) = variants[word] ?: word
 
-        private val functionWords = setOf(
+        internal val functionWords = setOf(
             "the", "a", "an", "to", "of", "in", "and", "or", "it", "is", "was", "he", "she", "i",
             "at", "on", "as", "for", "by", "but", "with", "from", "that", "be", "are", "were", "had",
             "his", "her", "they", "we", "you", "its", "has", "have", "him", "their", "my", "me",
         )
 
-        private val dialogueTagWords = setOf(
+        internal val dialogueTagWords = setOf(
             "said", "asked", "replied", "answered", "whispered", "snapped", "shouted",
             "muttered", "murmured", "yelled", "cried", "called", "added", "continued",
             "exclaimed", "groaned", "sighed", "grunted", "barked", "roared", "hissed",

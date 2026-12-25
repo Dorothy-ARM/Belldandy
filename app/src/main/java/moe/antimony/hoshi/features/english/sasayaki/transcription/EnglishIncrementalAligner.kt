@@ -38,6 +38,7 @@ internal class EnglishIncrementalAligner(
 
     fun alignFinal(
         segments: List<EnglishTranscribedSegment>,
+        acousticRefiner: EnglishAcousticGapRefiner? = null,
         checkCancellation: () -> Unit = {},
     ): SasayakiMatchData {
         checkCancellation()
@@ -47,6 +48,7 @@ internal class EnglishIncrementalAligner(
         return tokenAligner.align(
             segments = segments,
             finalPass = true,
+            acousticRefiner = acousticRefiner,
             checkCancellation = checkCancellation,
         )
     }

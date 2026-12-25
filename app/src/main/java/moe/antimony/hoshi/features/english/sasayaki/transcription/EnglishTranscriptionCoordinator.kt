@@ -144,7 +144,6 @@ internal class EnglishTranscriptionCoordinator internal constructor(
 
     fun pause(root: File) {
         if (mutableState.value.root != root || !mutableState.value.running) return
-        if (mutableState.value.stage == SasayakiTranscriptionStage.Aligning) return
         mutableState.update { it.copy(stage = SasayakiTranscriptionStage.Pausing) }
         task?.cancel()
     }
@@ -200,6 +199,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
         var alignment: EnglishTranscriptionAlignmentSession? = null
         var alignedSegmentCount = -1
         val alignRequests = Channel<List<EnglishTranscribedSegment>>(Channel.CONFLATED)
+        val taskJob = currentCoroutineContext()[Job]!!
 
         suspend fun align(snapshot: List<EnglishTranscribedSegment>, finalPass: Boolean) {
             if (finalPass) {
@@ -207,8 +207,14 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                 result = null
             }
             try {
-                val active = alignment ?: repository.openAlignment(root).also { alignment = it }
-                val matched = if (finalPass) active.alignFinal(snapshot) else active.alignIncremental(snapshot)
+                suspend fun session() = alignment ?: repository.openAlignment(root).also { alignment = it }
+                val matched = if (finalPass) {
+                    // Checkpoint writes are NonCancellable, but deletion must interrupt the acoustic pass.
+                    withContext(taskJob) {
+                        if (deleted.get()) throw CancellationException()
+                        session().alignFinal(snapshot, audioSource = source)
+                    }
+                } else session().alignIncremental(snapshot)
                 if (deleted.get()) return
                 alignedSegmentCount = snapshot.size
                 if (finalPass) {
@@ -463,6 +469,8 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                         if (!deleted.get() && (completed || (segments.isNotEmpty() && alignedSegmentCount != segments.size))) {
                             align(segments, finalPass = completed)
                         }
+                    } catch (_: CancellationException) {
+                        result = null
                     } catch (failure: Exception) {
                         error = reportEnglishTranscriptionFailure(
                             "transcription_finalize",

@@ -6,6 +6,7 @@ import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -73,6 +74,7 @@ class EnglishTranscriptionCoordinatorTest {
             assertTrue(done.hasTranscript)
             assertNotNull(done.match)
             assertEquals(SasayakiMatchSource.Transcription, done.match!!.source)
+            assertEquals(listOf("file:///book.m4b"), repo.finalSources)
             assertEquals(1, savedMatches.size)
             assertTrue(repo.hasRestorablePreviousSubtitles(bookRoot))
 
@@ -464,9 +466,10 @@ class EnglishTranscriptionCoordinatorTest {
         private var currentMatch: SasayakiMatchData?,
         private val savedMatches: MutableList<SasayakiMatchData>,
         private val fingerprint: String? = "test-fp",
-        private val alignFinalOverride: ((List<EnglishTranscribedSegment>) -> SasayakiMatchData)? = null,
+        private val alignFinalOverride: (suspend (List<EnglishTranscribedSegment>) -> SasayakiMatchData)? = null,
         private val failCommitWhenComplete: Boolean = false,
     ) : EnglishTranscriptionRepository {
+        val finalSources = mutableListOf<String?>()
         var prepareLogCalls: Int = 0
             private set
         var clearAllBookDataCalls: Int = 0
@@ -538,8 +541,10 @@ class EnglishTranscriptionCoordinatorTest {
         override suspend fun deleteDownloadedModels(): Boolean = true
         override suspend fun openAlignment(root: File) = object : EnglishTranscriptionAlignmentSession {
             override suspend fun alignIncremental(segments: List<EnglishTranscribedSegment>) = buildMatch(segments)
-            override suspend fun alignFinal(segments: List<EnglishTranscribedSegment>) =
-                alignFinalOverride?.invoke(segments) ?: buildMatch(segments)
+            override suspend fun alignFinal(segments: List<EnglishTranscribedSegment>, audioSource: String?): SasayakiMatchData {
+                finalSources.add(audioSource)
+                return alignFinalOverride?.invoke(segments) ?: buildMatch(segments)
+            }
             private fun buildMatch(segments: List<EnglishTranscribedSegment>) = SasayakiMatchData(
                 matches = segments.mapIndexed { idx, s ->
                     SasayakiMatch("0-${idx * 10}", s.rawStartMs / 1000.0, s.rawEndMs / 1000.0, s.text.trim(), 0, idx * 10, 10)
@@ -648,9 +653,49 @@ class EnglishTranscriptionCoordinatorTest {
             assertEquals(SasayakiTranscriptionStage.Idle, done.stage)
             assertNull(done.error)
             assertEquals(0, repo.prepareLogCalls)
+            assertEquals(listOf("file:///book.m4b"), repo.finalSources)
             assertEquals(1, savedMatches.size)
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deletionInterruptsFinalAlignmentInsideNonCancellableCleanup() = checkFinalCancellation(delete = true)
+
+    @Test
+    fun pauseInterruptsFinalAlignmentAndKeepsCompleteTranscript() = checkFinalCancellation(delete = false)
+
+    private fun checkFinalCancellation(delete: Boolean) = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val temp = Files.createTempDirectory("en-delete-final").toFile()
+        try {
+            val root = File(temp, "book").apply { mkdirs() }
+            val registry = BookWorkRegistry()
+            val writes = mutableListOf<SasayakiMatchData>()
+            var stopped = false
+            val repo = FakeEnglishRepo(EnglishTranscriptStore(File(temp, "log")), null, writes,
+                alignFinalOverride = {
+                    try { awaitCancellation() } finally { stopped = true }
+                },
+            )
+            val coordinator = EnglishTranscriptionCoordinator(
+                FakeEnglishBackend(0), repo, registry, { false }, this, dispatcher,
+            )
+            assertTrue(coordinator.start(root, "content://local/audio"))
+            advanceUntilIdle()
+            assertEquals(listOf("content://local/audio"), repo.finalSources)
+            assertEquals(SasayakiTranscriptionStage.Aligning, coordinator.state.value.stage)
+            if (delete) registry.delete(root) {} else coordinator.pause(root)
+            advanceUntilIdle()
+            assertTrue(stopped)
+            assertTrue(writes.isEmpty())
+            assertNull(coordinator.state.value.error)
+            assertFalse(coordinator.state.value.running)
+            assertEquals(if (delete) 1 else 0, repo.clearAllBookDataCalls)
+            assertEquals(!delete, repo.loadTranscript(root)?.isComplete == true)
+        } finally {
+            temp.deleteRecursively()
         }
     }
 
