@@ -62,12 +62,14 @@ internal class EnglishTranscriptTokenAligner(
     )
 
     private data class WordTiming(
-        val startSec: Double,
-        val endSec: Double,
-        val exact: Boolean,
-        val segRawStartSec: Double,
-        val segRawEndSec: Double,
+        val first: SpeechWord,
+        val last: SpeechWord = first,
+        val exact: Boolean = true,
+        val startSec: Double = first.startSec,
+        val endSec: Double = last.endSec,
     )
+
+    private data class Cue(val match: SasayakiMatch, val from: Int, val to: Int, val exact: Int, val timed: Int)
 
     private data class Anchor(
         val speech: Int,
@@ -127,32 +129,17 @@ internal class EnglishTranscriptTokenAligner(
 
         val anchors = findGlobalAnchors(speechWords, checkCancellation)
         if (anchors.isEmpty()) {
-            val fallback = tryShortBookAlignment(speechWords, checkCancellation)
+            val fallback = tryShortBookAlignment(segments.size, speechWords, checkCancellation)
             if (fallback != null) return fallback
-            return SasayakiMatchData(emptyList(), countNonEmptySegments(segments), SasayakiMatchSource.Transcription)
+            return SasayakiMatchData(emptyList(), 0, SasayakiMatchSource.Transcription)
         }
 
         val timings = arrayOfNulls<WordTiming>(bookWords.size)
-        val matchedSpeechMask = BooleanArray(speechWords.size)
 
-        // Seed exact anchor word hits first.
+        // Anchor the start only. Overlapping n-grams can disagree on the last word
+        // across an omitted clause. The intervening diff owns those words.
         for (anchor in anchors) {
-            val maxSpan = min(3, min(speechWords.size - anchor.speech, bookWords.size - anchor.book))
-            for (k in 0 until maxSpan) {
-                val sIdx = anchor.speech + k
-                val bIdx = anchor.book + k
-                if (speechWords[sIdx].norm == bookWords[bIdx].norm) {
-                    val sw = speechWords[sIdx]
-                    timings[bIdx] = WordTiming(
-                        startSec = sw.startSec,
-                        endSec = sw.endSec,
-                        exact = true,
-                        segRawStartSec = sw.segRawStartSec,
-                        segRawEndSec = sw.segRawEndSec,
-                    )
-                    matchedSpeechMask[sIdx] = true
-                }
-            }
+            timings[anchor.book] = WordTiming(speechWords[anchor.speech])
         }
 
         // Align head before first anchor (bounded to local chapter opening / intro tail).
@@ -167,7 +154,6 @@ internal class EnglishTranscriptTokenAligner(
                 bStart = headBookStart,
                 bEnd = firstAnchor.book,
                 timings = timings,
-                matchedSpeechMask = matchedSpeechMask,
                 checkCancellation = checkCancellation,
             )
         }
@@ -196,7 +182,6 @@ internal class EnglishTranscriptTokenAligner(
                     bStart = bStart,
                     bEnd = bEnd,
                     timings = timings,
-                    matchedSpeechMask = matchedSpeechMask,
                     checkCancellation = checkCancellation,
                 )
             } else {
@@ -211,7 +196,6 @@ internal class EnglishTranscriptTokenAligner(
                         bStart = bStart,
                         bEnd = min(bEnd, bStart + headLen),
                         timings = timings,
-                        matchedSpeechMask = matchedSpeechMask,
                         checkCancellation = checkCancellation,
                     )
                 }
@@ -224,7 +208,6 @@ internal class EnglishTranscriptTokenAligner(
                         bStart = bEnd - tailLen,
                         bEnd = bEnd,
                         timings = timings,
-                        matchedSpeechMask = matchedSpeechMask,
                         checkCancellation = checkCancellation,
                     )
                 }
@@ -247,7 +230,6 @@ internal class EnglishTranscriptTokenAligner(
                 bStart = tailBookStart,
                 bEnd = tailBookEnd,
                 timings = timings,
-                matchedSpeechMask = matchedSpeechMask,
                 checkCancellation = checkCancellation,
             )
         }
@@ -258,30 +240,20 @@ internal class EnglishTranscriptTokenAligner(
             if (t?.exact == true) exactBookWords += 1
         }
         if (!passesCoherenceGate(exactBookWords, speechWords.size, bookWords.size, finalPass)) {
-            return SasayakiMatchData(emptyList(), countNonEmptySegments(segments), SasayakiMatchSource.Transcription)
+            return SasayakiMatchData(emptyList(), 0, SasayakiMatchSource.Transcription)
         }
 
-        val matches = emitMatches(timings, checkCancellation)
-        if (matches.isEmpty()) {
-            return SasayakiMatchData(emptyList(), countNonEmptySegments(segments), SasayakiMatchSource.Transcription)
-        }
-
-        val unmatchedSegments = countUnmatchedSegments(segments, speechWords, matchedSpeechMask)
-        return SasayakiMatchData(
-            matches = matches,
-            unmatched = unmatchedSegments,
-            source = SasayakiMatchSource.Transcription,
-        )
+        return emitMatches(timings, segments.size, speechWords, checkCancellation)
     }
 
     private fun tryShortBookAlignment(
+        segmentCount: Int,
         speechWords: List<SpeechWord>,
         checkCancellation: () -> Unit,
     ): SasayakiMatchData? {
         // Tiny synthetic/test books (< 250 words) where every 3-gram might repeat or speech is short.
         if (bookWords.size > 250 || speechWords.size > 300) return null
         val timings = arrayOfNulls<WordTiming>(bookWords.size)
-        val matchedSpeechMask = BooleanArray(speechWords.size)
         alignSpan(
             speechWords = speechWords,
             sStart = 0,
@@ -289,7 +261,6 @@ internal class EnglishTranscriptTokenAligner(
             bStart = 0,
             bEnd = bookWords.size,
             timings = timings,
-            matchedSpeechMask = matchedSpeechMask,
             checkCancellation = checkCancellation,
         )
         var exactCount = 0
@@ -300,9 +271,7 @@ internal class EnglishTranscriptTokenAligner(
         if (exactCount < minRequired || exactCount * 3 < min(speechWords.size, bookWords.size)) {
             return null
         }
-        val matches = emitMatches(timings, checkCancellation)
-        if (matches.isEmpty()) return null
-        return SasayakiMatchData(matches = matches, unmatched = 0, source = SasayakiMatchSource.Transcription)
+        return emitMatches(timings, segmentCount, speechWords, checkCancellation)
     }
 
     private fun passesCoherenceGate(
@@ -439,7 +408,6 @@ internal class EnglishTranscriptTokenAligner(
         bStart: Int,
         bEnd: Int,
         timings: Array<WordTiming?>,
-        matchedSpeechMask: BooleanArray,
         checkCancellation: () -> Unit,
     ) {
         val n = sEnd - sStart
@@ -458,14 +426,7 @@ internal class EnglishTranscriptTokenAligner(
             if (allSame) {
                 for (k in 0 until n) {
                     val sw = speechWords[sStart + k]
-                    timings[bStart + k] = WordTiming(
-                        startSec = sw.startSec,
-                        endSec = sw.endSec,
-                        exact = true,
-                        segRawStartSec = sw.segRawStartSec,
-                        segRawEndSec = sw.segRawEndSec,
-                    )
-                    matchedSpeechMask[sStart + k] = true
+                    timings[bStart + k] = WordTiming(sw)
                 }
                 return
             }
@@ -476,9 +437,11 @@ internal class EnglishTranscriptTokenAligner(
         if (pairs == null) {
             // Span edit distance exceeded budget (e.g. heavily abridged section): fall back to
             // greedy forward exact matching within a narrow diagonal band.
-            greedyBandAlign(speechWords, sStart, sEnd, bStart, bEnd, timings, matchedSpeechMask)
+            greedyBandAlign(speechWords, sStart, sEnd, bStart, bEnd, timings)
             return
         }
+
+        preferContiguousRuns(pairs, speechWords, sStart, bStart, bEnd)
 
         // Apply exact matches first and record substitution hunks between exact matches.
         var prevS = sStart - 1
@@ -487,14 +450,7 @@ internal class EnglishTranscriptTokenAligner(
             val sIdx = sStart + (pairs[p] ushr 32).toInt()
             val bIdx = bStart + (pairs[p] and 0xFFFF_FFFFL).toInt()
             val sw = speechWords[sIdx]
-            timings[bIdx] = WordTiming(
-                startSec = sw.startSec,
-                endSec = sw.endSec,
-                exact = true,
-                segRawStartSec = sw.segRawStartSec,
-                segRawEndSec = sw.segRawEndSec,
-            )
-            matchedSpeechMask[sIdx] = true
+            timings[bIdx] = WordTiming(sw)
 
             fillSubstitutionHunk(
                 speechWords = speechWords,
@@ -503,7 +459,6 @@ internal class EnglishTranscriptTokenAligner(
                 bFrom = prevB + 1,
                 bTo = bIdx,
                 timings = timings,
-                matchedSpeechMask = matchedSpeechMask,
             )
             prevS = sIdx
             prevB = bIdx
@@ -517,18 +472,47 @@ internal class EnglishTranscriptTokenAligner(
             bFrom = prevB + 1,
             bTo = bEnd,
             timings = timings,
-            matchedSpeechMask = matchedSpeechMask,
         )
     }
 
-    /**
-     * Maps short substitution hunks (`sCount > 0 && bCount > 0`) — such as ASR misspellings
-     * (`Faldemore` -> `Voldemort`, `Petruny` -> `Petunia`) or UK/US wording variants
-     * (`sherbet lemon` <-> `lemon drop`) — linearly across the spoken hunk duration.
-     *
-     * Crucially, when `sCount == 0` (the audiobook omitted a narrator tag or clause), nothing is
-     * filled so unvoiced passages are NOT falsely hallucinated into the timeline.
-     */
+    private fun sentenceBreak(b: Int) = bookWords[b].startsBlock || bookWords[b - 1].endsSentence
+
+    private fun pause(left: SpeechWord, right: SpeechWord): Boolean {
+        val threshold = if (left.segIndex == right.segIndex) 0.55 else 0.40
+        return right.startSec - left.endSec >= threshold - 1e-9
+    }
+
+    // Myers can match a repeated word to an earlier, unspoken dialogue tag.
+    // Slide it only within the gap between its two neighbours, never across a hit.
+    private fun preferContiguousRuns(
+        pairs: LongArray,
+        speech: List<SpeechWord>,
+        sStart: Int,
+        bStart: Int,
+        bEnd: Int,
+    ) {
+        fun run(s: Int, b: Int, step: Int): Int {
+            for (k in 1..8) {
+                val i = s + k * step
+                val j = b + k * step
+                if (i !in speech.indices || j !in bookWords.indices ||
+                    sentenceBreak(max(j, j - step)) || speech[i].norm != bookWords[j].norm
+                ) return k - 1
+            }
+            return 8
+        }
+        for (p in pairs.indices.reversed()) {
+            val s = sStart + (pairs[p] ushr 32).toInt()
+            val b = bStart + pairs[p].toInt()
+            val next = if (p == pairs.lastIndex) bEnd else bStart + pairs[p + 1].toInt()
+            val candidate = next - 1
+            if (candidate <= b || bookWords[b].norm != bookWords[candidate].norm) continue
+            if (run(s, candidate, 1) > run(s, b, -1)) {
+                pairs[p] = ((s - sStart).toLong() shl 32) or (candidate - bStart).toLong()
+            }
+        }
+    }
+
     private fun fillSubstitutionHunk(
         speechWords: List<SpeechWord>,
         sFrom: Int,
@@ -536,44 +520,192 @@ internal class EnglishTranscriptTokenAligner(
         bFrom: Int,
         bTo: Int,
         timings: Array<WordTiming?>,
-        matchedSpeechMask: BooleanArray,
     ) {
         val sCount = sTo - sFrom
         val bCount = bTo - bFrom
         if (sCount <= 0 || bCount <= 0) return
-        if (bCount > MAX_SUBSTITUTION_WORDS || sCount > MAX_SUBSTITUTION_WORDS) return
-        // Reject wildly unbalanced hunks (e.g. 1 spoken filler word vs 10 omitted narration words).
-        if (bCount > max(3, sCount * 3) || sCount > max(3, bCount * 3)) return
-        // For multi-word hunks (>3 words), require character-bigram similarity so unrelated
-        // music/noise hallucinations between anchors cannot falsely populate unvoiced book text.
-        if (bCount > 3 || sCount > 3) {
-            if (hunkBigramDice(speechWords, sFrom, sTo, bFrom, bTo) < MIN_LONG_HUNK_SIMILARITY) {
-                return
+        val first = speechWords[sFrom]
+        val last = speechWords[sTo - 1]
+        val duration = last.endSec - first.startSec
+        val size = max(sCount, bCount)
+        val smaller = min(sCount, bCount)
+        if (size > MAX_SUBSTITUTION_WORDS || size > smaller * 3) {
+            rescueLocalWords(speechWords, sFrom, sTo, bFrom, bTo, timings)
+            return
+        }
+        val pauses = (sFrom + 1 until sTo).filter { pause(speechWords[it - 1], speechWords[it]) }
+        val breaks = (bFrom + 1 until bTo).filter { sentenceBreak(it) }
+        val continuous = pauses.isEmpty() && breaks.isEmpty()
+        val expandingTag = bCount > sCount && (bFrom until bTo).any { bookWords[it].norm in dialogueTagWords }
+        val supported = when {
+            size <= 3 && sCount == bCount -> true
+            expandingTag -> hunkSimilarity(speechWords, sFrom, sTo, bFrom, bTo) >= MIN_JOIN_SIMILARITY
+            smaller == 1 -> hunkSimilarity(speechWords, sFrom, sTo, bFrom, bTo, local = true) >= MIN_JOIN_SIMILARITY
+            size <= 3 && duration >= 0.12 * bCount -> true
+            else -> hunkSimilarity(speechWords, sFrom, sTo, bFrom, bTo) >= MIN_LONG_HUNK_SIMILARITY
+        }
+        if (!continuous || !supported || duration !in 0.0..max(4.0, bCount * 1.4)) {
+            if (smaller > 1 && (!continuous || !expandingTag)) {
+                val split = findLocalSplit(speechWords, sFrom, sTo, bFrom, bTo, pauses, breaks, supported)
+                if (split != null) {
+                    fillSubstitutionHunk(speechWords, sFrom, split.speech, bFrom, split.book, timings)
+                    fillSubstitutionHunk(speechWords, split.speech, sTo, split.book, bTo, timings)
+                    return
+                }
+            }
+            rescueLocalWords(speechWords, sFrom, sTo, bFrom, bTo, timings)
+            return
+        }
+        for (k in 0 until bCount) {
+            timings[bFrom + k] = if (sCount == bCount) {
+                WordTiming(speechWords[sFrom + k], exact = false)
+            } else {
+                WordTiming(
+                    first, last, exact = false,
+                    startSec = first.startSec + duration * k / bCount,
+                    endSec = first.startSec + duration * (k + 1) / bCount,
+                )
+            }
+        }
+    }
+
+    // Cut on a pause or sentence break before allocating time. Without a boundary,
+    // require independent spelling evidence on both sides of a rejected hunk.
+    private fun findLocalSplit(
+        speech: List<SpeechWord>,
+        sFrom: Int,
+        sTo: Int,
+        bFrom: Int,
+        bTo: Int,
+        pauses: List<Int>,
+        breaks: List<Int>,
+        supported: Boolean,
+    ): Anchor? {
+        val continuous = pauses.isEmpty() && breaks.isEmpty()
+        val speechCuts = pauses.ifEmpty { (sFrom + 1 until sTo).toList() }
+        val bookCuts = breaks.ifEmpty { (bFrom + 1 until bTo).toList() }
+        var best: Anchor? = null
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (i in speechCuts) for (j in bookCuts) {
+            val left = hunkSimilarity(speech, sFrom, i, bFrom, j, local = true)
+            val right = hunkSimilarity(speech, i, sTo, j, bTo, local = true)
+            if (continuous && min(left, right) < 0.15) continue
+            if (!supported && (pauses.isEmpty() || breaks.isEmpty()) && left + right < 0.5) continue
+            val balance = abs((i - sFrom).toDouble() / (sTo - sFrom) - (j - bFrom).toDouble() / (bTo - bFrom))
+            val score = left + right - balance
+            if (score > bestScore) {
+                bestScore = score
+                best = Anchor(i, j)
+            }
+        }
+        return best
+    }
+
+    private data class LocalHit(val s: Int, val b: Int, val ds: Int, val db: Int, val similarity: Double)
+
+    // Bounded weighted subsequence. Skips carry no timing. A joined word must stay
+    // on one side of a speech pause and inside a single publication clause.
+    private fun rescueLocalWords(
+        speech: List<SpeechWord>,
+        sFrom: Int,
+        sTo: Int,
+        bFrom: Int,
+        bTo: Int,
+        timings: Array<WordTiming?>,
+    ) {
+        val n = sTo - sFrom
+        val m = bTo - bFrom
+        if (max(n, m) > EDGE_WINDOW_WORDS) return
+        val score = Array(n + 1) { DoubleArray(m + 1) }
+        val hits = Array(n + 1) { arrayOfNulls<LocalHit>(m + 1) }
+        for (i in 1..n) for (j in 1..m) {
+            val s = sFrom + i - 1
+            val b = bFrom + j - 1
+            score[i][j] = max(score[i - 1][j], score[i][j - 1])
+            fun consider(ds: Int, db: Int, spoken: String, written: String) {
+                val similarity = editSimilarity(spoken, written)
+                if (similarity < MIN_JOIN_SIMILARITY || (min(spoken.length, written.length) < 3 && similarity < 0.65)) return
+                val continues = i < n && j < m && !sentenceBreak(b + 1) &&
+                    editSimilarity(speech[s + 1].norm, bookWords[b + 1].norm) >= 0.65
+                val value = score[i - ds][j - db] + similarity - MIN_JOIN_SIMILARITY + if (continues) 0.15 else 0.0
+                if (value > score[i][j]) {
+                    score[i][j] = value
+                    hits[i][j] = LocalHit(s + 1 - ds, b + 1 - db, ds, db, similarity)
+                }
+            }
+            val spoken = speech[s].norm
+            val written = bookWords[b].norm
+            consider(1, 1, spoken, written)
+            if (i > 1 && !pause(speech[s - 1], speech[s])) {
+                consider(2, 1, speech[s - 1].norm + spoken, written)
+            }
+            if (j > 1 && !sentenceBreak(b) && !bookWords[b - 1].endsClause) {
+                consider(1, 2, spoken, bookWords[b - 1].norm + written)
             }
         }
 
-        val firstSw = speechWords[sFrom]
-        val lastSw = speechWords[sTo - 1]
-        val hunkStart = firstSw.startSec
-        val hunkEnd = max(hunkStart + 0.04, lastSw.endSec)
-        val totalDur = hunkEnd - hunkStart
-        // Do not stretch a short substitution across a multi-second silence/music gap.
-        if (totalDur > max(4.0, bCount * 1.4)) return
-
-        for (s in sFrom until sTo) matchedSpeechMask[s] = true
-        for (k in 0 until bCount) {
-            val bIdx = bFrom + k
-            if (timings[bIdx] != null) continue
-            val wStart = hunkStart + totalDur * k / bCount
-            val wEnd = hunkStart + totalDur * (k + 1) / bCount
-            timings[bIdx] = WordTiming(
-                startSec = wStart,
-                endSec = max(wStart + 0.02, wEnd),
-                exact = false,
-                segRawStartSec = firstSw.segRawStartSec,
-                segRawEndSec = lastSw.segRawEndSec,
-            )
+        var i = n
+        var j = m
+        val path = ArrayList<LocalHit>()
+        while (i > 0 && j > 0) {
+            val hit = hits[i][j]
+            if (hit != null) {
+                path.add(hit)
+                i -= hit.ds
+                j -= hit.db
+            } else if (score[i][j] == score[i - 1][j]) {
+                i--
+            } else {
+                j--
+            }
         }
+        fun supports(left: LocalHit, right: LocalHit): Boolean {
+            val gap = left.b + left.db
+            return left.s + left.ds == right.s && right.b - gap in 0..1 &&
+                speech[right.s].startSec - speech[right.s - 1].endSec <= 1.2 &&
+                (gap == right.b || bookWords[gap].norm in functionWords) &&
+                (gap..right.b).none { sentenceBreak(it) } &&
+                left.similarity + right.similarity >= 1.2
+        }
+        for ((k, hit) in path.withIndex()) {
+            val paired = (k > 0 && supports(hit, path[k - 1])) ||
+                (k < path.lastIndex && supports(path[k + 1], hit))
+            val edge = (hit.s == sFrom && hit.b == bFrom) ||
+                (hit.s + hit.ds == sTo && hit.b + hit.db == bTo)
+            if (!paired) {
+                val minimum = when {
+                    edge && m > 1 && max(n, m) <= MAX_SUBSTITUTION_WORDS -> MIN_JOIN_SIMILARITY
+                    edge -> 0.65
+                    else -> 0.8
+                }
+                if (hit.similarity < minimum ||
+                    (hit.b until hit.b + hit.db).all { bookWords[it].norm in functionWords }
+                ) continue
+            }
+            val timing = WordTiming(speech[hit.s], speech[hit.s + hit.ds - 1], exact = false)
+            for (b in hit.b until hit.b + hit.db) timings[b] = timing
+        }
+    }
+
+    private fun editSimilarity(a: String, b: String, orderedLetters: Boolean = false): Double {
+        val length = max(a.length, b.length)
+        if (length > 32 || min(a.length, b.length) * 2 < length) return 0.0
+        // For noisy joined fragments, count a replacement as a deletion plus an
+        // insertion. Normalizing by both lengths then scores the common subsequence.
+        val subsequence = orderedLetters && min(a.length, b.length) >= 4
+        val row = IntArray(b.length + 1) { it }
+        for (i in a.indices) {
+            var diagonal = row[0]
+            row[0] = i + 1
+            for (j in b.indices) {
+                val old = row[j + 1]
+                row[j + 1] = if (a[i] == b[j]) diagonal else {
+                    1 + minOf(if (subsequence) diagonal + 1 else diagonal, old, row[j])
+                }
+                diagonal = old
+            }
+        }
+        return 1.0 - row.last().toDouble() / (if (subsequence) a.length + b.length else length)
     }
 
     /**
@@ -667,7 +799,6 @@ internal class EnglishTranscriptTokenAligner(
         bStart: Int,
         bEnd: Int,
         timings: Array<WordTiming?>,
-        matchedSpeechMask: BooleanArray,
     ) {
         var bCursor = bStart
         for (s in sStart until sEnd) {
@@ -676,14 +807,7 @@ internal class EnglishTranscriptTokenAligner(
             for (b in bCursor until limit) {
                 if (bookWords[b].norm == norm) {
                     val sw = speechWords[s]
-                    timings[b] = WordTiming(
-                        startSec = sw.startSec,
-                        endSec = sw.endSec,
-                        exact = true,
-                        segRawStartSec = sw.segRawStartSec,
-                        segRawEndSec = sw.segRawEndSec,
-                    )
-                    matchedSpeechMask[s] = true
+                    timings[b] = WordTiming(sw)
                     bCursor = b + 1
                     break
                 }
@@ -693,9 +817,11 @@ internal class EnglishTranscriptTokenAligner(
 
     private fun emitMatches(
         timings: Array<WordTiming?>,
+        segmentCount: Int,
+        speech: List<SpeechWord>,
         checkCancellation: () -> Unit,
-    ): List<SasayakiMatch> {
-        val rawMatches = ArrayList<SasayakiMatch>(bookUnits.size)
+    ): SasayakiMatchData {
+        val rawMatches = ArrayList<Cue>(bookUnits.size)
         for (uIdx in bookUnits.indices) {
             if ((uIdx and 255) == 0) checkCancellation()
             val unit = bookUnits[uIdx]
@@ -717,7 +843,9 @@ internal class EnglishTranscriptTokenAligner(
                 while (scan < unit.wordEnd) {
                     val t = timings[scan]
                     if (t != null) {
-                        if (gapRun > MAX_INTERIOR_OMITTED_WORDS) break
+                        if (gapRun > MAX_INTERIOR_OMITTED_WORDS ||
+                            (gapRun > 0 && startsWithDialogueTag(scan - gapRun, scan))
+                        ) break
                         gapRun = 0
                         lastTimed = scan
                         timedCount += 1
@@ -729,17 +857,26 @@ internal class EnglishTranscriptTokenAligner(
                 }
                 cursor = lastTimed + 1
 
-                val spanStartLimit = if (firstTimed == unit.wordStart) unit.wordStart else firstTimed
                 val spanEndLimit = if (scan >= unit.wordEnd) unit.wordEnd else lastTimed + 1
-                val subLen = spanEndLimit - spanStartLimit
+                val subLen = spanEndLimit - firstTimed
                 if (timedCount == 0 || subLen <= 0) continue
+
+                if (timedCount == 1 && bookWords[firstTimed].norm in functionWords) continue
+                val firstT = timings[firstTimed]!!
+                val lastT = timings[lastTimed]!!
+                if (unitLen <= 6 && startsWithDialogueTag(unit.wordStart, unit.wordEnd) &&
+                    !bookWords[unit.wordStart].endsClause
+                ) {
+                    if (timedCount < 2) continue
+                    if (exactCount == 0 && (timedCount < unitLen || lastT.endSec - firstT.startSec < 0.40 - 1e-9)) continue
+                }
 
                 // Require either an exact word hit inside the sub-span OR strong substitution support
                 // anchored by nearby exact matches (recovers short proper-noun / UK-US utterances
                 // while refusing unanchored noise).
                 if (exactCount == 0) {
                     if (timedCount * 2 < subLen) continue
-                    if (!hasLocalExactSupport(timings, spanStartLimit, spanEndLimit)) continue
+                    if (!hasLocalExactSupport(timings, firstTimed, spanEndLimit)) continue
                 }
 
                 // Snap only tiny non-tag edge drops (<= 1-2 words) to sentence boundaries;
@@ -757,18 +894,15 @@ internal class EnglishTranscriptTokenAligner(
                     !startsWithDialogueTag(lastTimed + 1, spanEndLimit)
                 val emitEndWord = if (canSnapTail) spanEndLimit else lastTimed + 1
 
-                val firstT = timings[firstTimed]!!
-                val lastT = timings[lastTimed]!!
-
                 val leadIn = if (emitStartWord == unit.wordStart) CUE_LEAD_IN_SEC else 0.06
                 var startSec = max(0.0, firstT.startSec - leadIn)
-                if (firstT.segRawStartSec in 0.0..firstT.startSec && firstT.startSec - firstT.segRawStartSec <= 0.35) {
-                    startSec = min(startSec, firstT.segRawStartSec)
+                val rawStart = firstT.first.segRawStartSec
+                if (rawStart in 0.0..firstT.startSec && firstT.startSec - rawStart <= 0.35) {
+                    startSec = min(startSec, rawStart)
                 }
                 var endSec = max(startSec + MIN_CUE_DURATION_SEC, lastT.endSec + CUE_TAIL_PAD_SEC)
-                if (lastT.segRawEndSec > lastT.endSec && lastT.segRawEndSec - lastT.endSec <= 0.35) {
-                    endSec = max(endSec, lastT.segRawEndSec)
-                }
+                val rawEnd = lastT.last.segRawEndSec
+                if (rawEnd - lastT.endSec in 0.0..0.35) endSec = max(endSec, rawEnd)
 
                 val wordCount = emitEndWord - emitStartWord
                 val maxReasonableDur = max(4.0, 2.5 + wordCount * 1.1)
@@ -795,47 +929,61 @@ internal class EnglishTranscriptTokenAligner(
                 )
                 if (cleanText.isEmpty()) continue
 
-                rawMatches.add(
-                    SasayakiMatch(
-                        id = "${unit.chapterIndex}-$matchStart",
-                        startTime = startSec,
-                        endTime = endSec,
-                        text = cleanText,
-                        chapterIndex = unit.chapterIndex,
-                        start = matchStart,
-                        length = matchLength,
-                    ),
+                val match = SasayakiMatch(
+                    id = "${unit.chapterIndex}-$matchStart",
+                    startTime = startSec,
+                    endTime = endSec,
+                    text = cleanText,
+                    chapterIndex = unit.chapterIndex,
+                    start = matchStart,
+                    length = matchLength,
                 )
+                rawMatches.add(Cue(match, firstTimed, lastTimed + 1, exactCount, timedCount))
             }
         }
 
-        if (rawMatches.isEmpty()) return emptyList()
-        rawMatches.sortWith(compareBy<SasayakiMatch> { it.startTime }.thenBy { it.chapterIndex }.thenBy { it.start })
-
-        // Enforce strictly non-overlapping, smooth cue transitions.
-        val out = ArrayList<SasayakiMatch>(rawMatches.size)
-        for (match in rawMatches) {
-            var cur = match
-            if (out.isNotEmpty()) {
+        rawMatches.sortBy { it.match.startTime }
+        val out = ArrayList<Cue>(rawMatches.size)
+        candidates@ for (cue in rawMatches) {
+            val cur = cue.match
+            var start = cur.startTime
+            val end = max(cur.endTime, Math.nextUp(start + MIN_CUE_DURATION_SEC))
+            if (!readable(cur, start, end)) continue
+            while (out.isNotEmpty() && out.last().match.endTime > start) {
                 val prev = out.last()
-                if (cur.startTime < prev.endTime) {
-                    val midpoint = (prev.endTime + cur.startTime) * 0.5
-                    val clampedPrevEnd = when {
-                        cur.startTime > prev.startTime + 0.08 -> cur.startTime
-                        midpoint > prev.startTime + 0.04 -> midpoint
-                        else -> prev.endTime
-                    }
-                    out[out.lastIndex] = prev.copy(endTime = clampedPrevEnd)
-                    if (cur.startTime < clampedPrevEnd) {
-                        val newStart = clampedPrevEnd
-                        val newEnd = max(newStart + 0.04, cur.endTime)
-                        cur = cur.copy(startTime = newStart, endTime = newEnd)
-                    }
+                val minimum = max(MIN_CUE_DURATION_SEC, prev.match.text.length / MAX_CHARS_PER_SECOND)
+                val cut = max(start, Math.nextUp(prev.match.startTime + minimum))
+                val stronger = prev.exact > cue.exact || (prev.exact == cue.exact && prev.timed > cue.timed)
+                // A short interjection may yield a little time to a better-supported line.
+                val allowance = if (stronger || prev.timed > 1) MAX_OVERLAP_TRIM_SEC else 0.0
+                val latest = timings[cue.from]!!.startSec + allowance
+                if (cut <= min(prev.match.endTime, latest) &&
+                    readable(prev.match, prev.match.startTime, cut) && readable(cur, cut, end)
+                ) {
+                    out[out.lastIndex] = prev.copy(match = prev.match.copy(endTime = cut))
+                    start = cut
+                    break
                 }
+                if (stronger) continue@candidates
+                out.removeAt(out.lastIndex)
             }
-            out.add(cur)
+            out.add(cue.copy(match = cur.copy(startTime = start, endTime = end)))
         }
-        return out
+        val matched = BooleanArray(segmentCount)
+        for (cue in out) for (w in cue.from until cue.to) {
+            val timing = timings[w] ?: continue
+            for (segment in timing.first.segIndex..timing.last.segIndex) matched[segment] = true
+        }
+        return SasayakiMatchData(
+            matches = out.map { it.match },
+            unmatched = countUnmatchedSegments(speech, matched),
+            source = SasayakiMatchSource.Transcription,
+        )
+    }
+
+    private fun readable(match: SasayakiMatch, start: Double, end: Double): Boolean {
+        val duration = end - start
+        return duration >= MIN_CUE_DURATION_SEC && match.text.length / duration <= MAX_CHARS_PER_SECOND
     }
 
     private fun startsWithDialogueTag(fromWord: Int, toWord: Int): Boolean {
@@ -846,12 +994,13 @@ internal class EnglishTranscriptTokenAligner(
         return false
     }
 
-    private fun hunkBigramDice(
+    private fun hunkSimilarity(
         speechWords: List<SpeechWord>,
         sFrom: Int,
         sTo: Int,
         bFrom: Int,
         bTo: Int,
+        local: Boolean = false,
     ): Double {
         val sText = buildString { for (i in sFrom until sTo) append(speechWords[i].norm) }
         val bText = buildString { for (i in bFrom until bTo) append(bookWords[i].norm) }
@@ -875,7 +1024,8 @@ internal class EnglishTranscriptTokenAligner(
                 counts[key] = rem - 1
             }
         }
-        return (2.0 * overlap) / (sBigrams + bBigrams)
+        val dice = (2.0 * overlap) / (sBigrams + bBigrams)
+        return if (local) max(dice, editSimilarity(sText, bText, orderedLetters = true)) else dice
     }
 
     private fun hasLocalExactSupport(
@@ -1097,7 +1247,7 @@ internal class EnglishTranscriptTokenAligner(
             }
             out.add(
                 BookWord(
-                    norm = norm,
+                    norm = matchKey(norm),
                     chapterIndex = chapterIndex,
                     matchStart = rMStart[w],
                     matchEnd = rMEnd[w],
@@ -1220,7 +1370,7 @@ internal class EnglishTranscriptTokenAligner(
                 val endSec = max(startSec + 0.04, min(segEndSec, endMs / 1000.0))
                 out.add(
                     SpeechWord(
-                        norm = norm,
+                        norm = matchKey(norm),
                         startSec = startSec,
                         endSec = endSec,
                         segRawStartSec = rawStartSec,
@@ -1302,24 +1452,15 @@ internal class EnglishTranscriptTokenAligner(
         return true
     }
 
-    private fun countNonEmptySegments(segments: List<EnglishTranscribedSegment>): Int =
-        segments.count { it.tokens.isNotEmpty() }
-
-    private fun countUnmatchedSegments(
-        segments: List<EnglishTranscribedSegment>,
-        speechWords: List<SpeechWord>,
-        matchedSpeechMask: BooleanArray,
-    ): Int {
-        val matchedSeg = BooleanArray(segments.size)
-        val hasWords = BooleanArray(segments.size)
-        for (i in speechWords.indices) {
-            val sIdx = speechWords[i].segIndex
-            hasWords[sIdx] = true
-            if (matchedSpeechMask[i]) matchedSeg[sIdx] = true
-        }
+    private fun countUnmatchedSegments(speech: List<SpeechWord>, matched: BooleanArray): Int {
+        val first = matched.indexOfFirst { it }
+        val last = matched.indexOfLast { it }
+        var previous = -1
         var unmatched = 0
-        for (i in segments.indices) {
-            if (hasWords[i] && !matchedSeg[i]) unmatched += 1
+        for (word in speech) {
+            val i = word.segIndex
+            if (i != previous && i > first && i < last && !matched[i]) unmatched++
+            previous = i
         }
         return unmatched
     }
@@ -1332,6 +1473,7 @@ internal class EnglishTranscriptTokenAligner(
         private const val SKIP_ASYMMETRY_FLOOR = 64
         private const val SKIP_ASYMMETRY_RATIO = 4
         private const val MAX_SUBSTITUTION_WORDS = 12
+        private const val MIN_JOIN_SIMILARITY = 0.45
         private const val MIN_LONG_HUNK_SIMILARITY = 0.25
         private const val EDGE_SNAP_WORDS = 2
         private const val MAX_INTERIOR_OMITTED_WORDS = 3
@@ -1340,13 +1482,57 @@ internal class EnglishTranscriptTokenAligner(
         private const val CUE_LEAD_IN_SEC = 0.08
         private const val CUE_TAIL_PAD_SEC = 0.12
         private const val MIN_CUE_DURATION_SEC = 0.28
+        private const val MAX_OVERLAP_TRIM_SEC = 0.12
+        private const val MAX_CHARS_PER_SECOND = 50.0
+        private val variants = buildMap {
+            listOf(
+                "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+                "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+                "nineteen", "twenty",
+            ).forEachIndexed { n, word -> put(n.toString(), word) }
+            put("mister", "mr")
+            put("missus", "mrs")
+            put("jewellery", "jewelry")
+            put("marvellous", "marvelous")
+            put("pyjamas", "pajamas")
+            put("travelling", "traveling")
+            put("travelled", "traveled")
+            val ourWords = listOf(
+                "neighbour", "colour", "honour", "humour", "labour", "favour", "flavour",
+                "rumour", "odour", "harbour", "armour", "parlour", "behaviour",
+            )
+            for (word in ourWords) {
+                for (suffix in listOf("", "s", "ed", "ing")) put(word + suffix, word.replace("our", "or") + suffix)
+            }
+            for (suffix in listOf("", "s", "ed", "ing")) put("smoulder" + suffix, "smolder" + suffix)
+            for ((uk, us) in mapOf(
+                "moustache" to "mustache", "favourite" to "favorite", "grey" to "gray", "blonde" to "blond",
+                "defence" to "defense", "offence" to "offense", "licence" to "license", "practise" to "practice",
+                "centre" to "center", "theatre" to "theater", "metre" to "meter",
+                "catalogue" to "catalog", "dialogue" to "dialog",
+            )) {
+                put(uk, us)
+                put(uk + "s", us + "s")
+            }
+            for (stem in listOf("reali", "recogni", "apologi", "organi")) {
+                for (suffix in listOf("e", "ed", "es", "ing")) put(stem + "s" + suffix, stem + "z" + suffix)
+            }
+        }
+
+        private fun matchKey(word: String) = variants[word] ?: word
+
+        private val functionWords = setOf(
+            "the", "a", "an", "to", "of", "in", "and", "or", "it", "is", "was", "he", "she", "i",
+            "at", "on", "as", "for", "by", "but", "with", "from", "that", "be", "are", "were", "had",
+            "his", "her", "they", "we", "you", "its", "has", "have", "him", "their", "my", "me",
+        )
 
         private val dialogueTagWords = setOf(
             "said", "asked", "replied", "answered", "whispered", "snapped", "shouted",
             "muttered", "murmured", "yelled", "cried", "called", "added", "continued",
             "exclaimed", "groaned", "sighed", "grunted", "barked", "roared", "hissed",
             "laughed", "chuckled", "breathed", "gasped", "stammered", "interrupted",
-            "he", "she", "they",
+            "finished", "saying",
         )
 
         private val dotAbbreviations = setOf(

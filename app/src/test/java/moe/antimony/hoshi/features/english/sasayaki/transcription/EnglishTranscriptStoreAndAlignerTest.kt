@@ -426,4 +426,287 @@ class EnglishTranscriptStoreAndAlignerTest {
         val wrongResult = EnglishTranscriptTokenAligner(wrongBook).align(segments, finalPass = true)
         assertTrue("Wrong book must yield empty matches, got ${wrongResult.matches.size}", wrongResult.matches.isEmpty())
     }
+
+    private fun speech(ms: Long, phrase: String, step: Long = 250, duration: Long = 180): EnglishTranscribedSegment {
+        val tokens = phrase.split(' ').map { " $it" }
+        val starts = tokens.indices.map { ms + it * step }
+        val ends = starts.map { it + duration }
+        return EnglishTranscribedSegment(ms, ends.last(), ms, ends.last(), tokens, starts, ends)
+    }
+
+    private fun replay(text: String, vararg rows: EnglishTranscribedSegment): SasayakiMatchData {
+        val paragraphs = text.lines().joinToString("") { "<p>$it</p>" }
+        val chapter = EpubChapter("x", "x.xhtml", "application/xhtml+xml", "<html><body>$paragraphs</body></html>")
+        val book = EpubBook(title = "Fixture", language = "en", chapters = listOf(chapter))
+        return EnglishTranscriptTokenAligner(book).align(rows.toList(), finalPass = true)
+    }
+
+    @Test
+    fun spellingKeysSupplyExactAnchorsAndRetainOriginalTextAndOffsets() {
+        val publication = listOf(
+            "Mister missus moustache neighbours colours coloured colouring favourites honoured",
+            "humour labour favour flavour rumour odour harbour armour parlour behaviour",
+            "grey defence offence licence practise centres theatres metres travelling travelled",
+            "marvellous pyjamas catalogue dialogue jewellery smouldering realised recognises apologised organise blonde",
+        )
+        val transcript = listOf(
+            "mr mrs mustache neighbors colors colored coloring favorites honored",
+            "humor labor favor flavor rumor odor harbor armor parlor behavior",
+            "gray defense offense license practice centers theaters meters traveling traveled",
+            "marvelous pajamas catalog dialog jewelry smoldering realized recognizes apologized organize blond",
+        )
+        val rows = transcript.mapIndexed { i, line -> speech(1000L + 4000L * i, line) }
+        val cues = replay(publication.joinToString("\n"), *rows.toTypedArray()).matches
+        assertEquals(publication, cues.map { it.text })
+        var offset = 0
+        for ((i, line) in publication.withIndex()) {
+            assertEquals(offset, cues[i].start)
+            assertEquals(line.count(Char::isLetter), cues[i].length)
+            offset += cues[i].length
+            assertEquals(line, replay(line, rows[i]).matches.single().text)
+        }
+        assertTrue(replay("A doctor arrived early.", speech(0, "a dr arrived early")).matches.isEmpty())
+    }
+
+    @Test
+    fun titlesAfterSilenceKeepSpeechStarts() {
+        val cues = replay(
+            "Someone painted a fake mustache. Mrs. Dursley bought fresh apples.",
+            speech(100800, "someone painted a fake"), speech(101818, "moustache", duration = 640),
+            speech(103954, "missus dursley bought fresh apples"),
+        ).matches
+        assertEquals(2, cues.size)
+        assertTrue(cues.first().endTime < 102.7)
+        assertEquals(103.874, cues.last().startTime, 0.001)
+        val second = replay(
+            "They polished brass bells or signs.\nMr. Dursley opened both windows.",
+            speech(289000, "they polished brass bells poor si"), speech(292332, "i"),
+            speech(294434, "mister dursley opened both windows"),
+        ).matches.last()
+        assertEquals(294.354, second.startTime, 0.001)
+    }
+
+    @Test
+    fun unequalReplacementAcrossSentencesKeepsTheSecondNamesOnset() {
+        val cues = replay(
+            "The red badge belongs to Albus Dumbledore. Albus Dumbledore visited our sunny island today.",
+            speech(992500, "the red badge belongs to albus dumbldo"),
+            speech(996406, "alberst dumble door visitid our sunny island today"),
+        ).matches
+        assertEquals(2, cues.size)
+        assertTrue(cues.first().endTime < 994.6)
+        assertTrue(cues.last().text.startsWith("Albus Dumbledore"))
+        assertEquals(996.326, cues.last().startTime, 0.001)
+    }
+
+    @Test
+    fun singleRecognitionErrorCannotTimeAnUnspokenTag() {
+        val cues = replay(
+            "Can we sail tomorrow? Harry whispered. Why wait another week?",
+            speech(1000, "can we sail tomorrow"), speech(3000, "wy wait another week", step = 140, duration = 100),
+        ).matches
+        assertEquals(listOf("Can we sail tomorrow?", "Why wait another week?"), cues.map { it.text })
+        assertEquals(2.92, cues.last().startTime, 0.001)
+    }
+
+    @Test
+    fun repeatedPronounStaysWithTheLongerSpokenRun() {
+        val cues = replay(
+            "Was the route clear? he finished breathlessly. He tried to get past a barricade. " +
+                "A year earlier he tried to get past a fence.",
+            speech(1000, "was the route clear"), speech(3000, "he tried to get past a barricade", step = 120, duration = 90),
+        ).matches
+        assertEquals(listOf("Was the route clear?", "He tried to get past a barricade."), cues.map { it.text })
+        assertEquals(2.92, cues.last().startTime, 0.001)
+    }
+
+    @Test
+    fun isolatedArticleAfterLongGapCannotFormACue() {
+        val data = replay(
+            "Orange lanterns floated away. The old railway bridge disappeared beneath rising water. Six boats came home.",
+            speech(1000, "orange lanterns floated away"), speech(17000, "the", duration = 140),
+            speech(21000, "six boats came home"),
+        )
+        assertEquals(listOf("Orange lanterns floated away.", "Six boats came home."), data.matches.map { it.text })
+        assertEquals(1, data.unmatched)
+    }
+
+    @Test
+    fun localRescueSkipsNarrationAndRecoversSplitDialogue() {
+        val cues = replay(
+            "The courier left yesterday. A quiet woman was saying something in the far corner. Look at the address! Open the blue envelope.",
+            speech(1000, "the courier left yesterday"), speech(3000, "her purden"),
+            speech(5014, "ooka dres", step = 620, duration = 210), speech(8000, "open the blue envelope"),
+        ).matches
+        assertEquals(listOf("The courier left yesterday.", "Look at the address!", "Open the blue envelope."), cues.map { it.text })
+        assertEquals(4.934, cues[1].startTime, 0.001)
+        assertTrue(cues[1].endTime < 6.1)
+    }
+
+    @Test
+    fun localNamePairBeatsEarlierLookalikeAcrossAnOmission() {
+        val cues = replay(
+            "Only three entries remain. Dean Thomas carried a stack of faded red folders across the room to another table. " +
+                "Turpin, Lisa, please enter the hall.",
+            speech(1000, "only three entries remain"), speech(3514, "tarpe", duration = 440),
+            speech(4792, "lesa please enter the hall"),
+        ).matches
+        assertEquals(listOf("Only three entries remain.", "Turpin, Lisa, please enter the hall."), cues.map { it.text })
+        assertEquals(3.434, cues.last().startTime, 0.001)
+    }
+
+    @Test
+    fun rescuesJoinedAndSplitWordsOnlyWithinContinuousSpeech() {
+        val text = "Four lamps turned green. Said Professor McGonagall. Moon light! Sunflower! Someone closed the shutters."
+        val cues = replay(
+            text, speech(1000, "four lamps turned green"), speech(3000, "moonlight", duration = 400),
+            speech(5000, "sun flower"), speech(7000, "someone closed the shutters"),
+        ).matches
+        assertEquals(listOf("Four lamps turned green.", "Moon light!", "Sunflower!", "Someone closed the shutters."), cues.map { it.text })
+        assertEquals(2.92, cues[1].startTime, 0.001)
+        assertEquals(4.92, cues[2].startTime, 0.001)
+        assertEquals(5.55, cues[2].endTime, 0.001)
+    }
+
+    @Test
+    fun overlapResolutionEnforcesDurationAndSpeedWithoutMovingNextDialogue() {
+        val cues = replay(
+            "Here come the runners. Wait! Go! The final race begins. Extraordinary circumstances! A bell rings out.",
+            speech(1000, "here come the runners"), speech(3000, "wait go", step = 100, duration = 80),
+            speech(3200, "the final race begins"), speech(6000, "extraordinary circumstances", step = 170, duration = 200),
+            speech(6350, "a bell rings out"),
+        ).matches
+        assertTrue(cues.any { it.text == "The final race begins." && kotlin.math.abs(it.startTime - 3.12) < 0.001 })
+        assertEquals("A bell rings out.", cues.last().text)
+        assertTrue(cues.zipWithNext().all { (a, b) -> a.endTime <= b.startTime })
+        for (cue in cues) {
+            val seconds = cue.endTime - cue.startTime
+            assertTrue(cue.text, seconds >= 0.28)
+            assertTrue(cue.text, cue.text.length / seconds <= 50.0)
+        }
+    }
+
+    @Test
+    fun unmatchedCountsOnlyNonemptyInteriorSegmentsEvenForShortBooks() {
+        val credits = speech(0, "audible studios presents")
+        val noise = speech(10000, "zzz")
+        val silence = speech(11000, "...")
+        val closing = speech(800000, "production cast credits")
+        val data = replay(
+            "Several trains arrived early. Red flags marked exits.",
+            closing, speech(2000, "several trains arrived early"), silence, noise,
+            speech(20000, "red flags marked exits"), credits,
+        )
+        assertEquals(2, data.matches.size)
+        assertEquals(1, data.unmatched)
+        val short = replay("Red blue. Lime gold.", credits, speech(2000, "red blue"), noise, speech(20000, "lime gold"), closing)
+        assertEquals(2, short.matches.size)
+        assertEquals(1, short.unmatched)
+    }
+
+    @Test
+    fun joinedWordsRespectExactPauseThresholds() {
+        val book = "The clocks stopped ticking. Northbound! Every train departed late."
+        fun hasJoinedWord(vararg words: EnglishTranscribedSegment) = replay(
+            book, speech(0, "the clocks stopped ticking"), *words, speech(5000, "every train departed late"),
+        ).matches.any { it.text == "Northbound!" }
+
+        assertTrue(hasJoinedWord(speech(2000, "north bound", step = 749, duration = 200)))
+        assertTrue(!hasJoinedWord(speech(2000, "north bound", step = 750, duration = 200)))
+        val north = speech(2000, "north", duration = 200)
+        assertTrue(hasJoinedWord(north, speech(2599, "bound")))
+        assertTrue(!hasJoinedWord(north, speech(2600, "bound")))
+    }
+
+    @Test
+    fun twoMisspellingsKeepTheirOwnTimesAcrossAPause() {
+        val cues = replay(
+            "We ordered fresh peaches. Plums arrived the next morning.",
+            speech(1000, "we ordered fresh"), speech(2000, "peachs", duration = 400),
+            speech(3900, "plumsz arrived the next morning"),
+        ).matches
+        assertEquals(2, cues.size)
+        assertEquals(2.52, cues.first().endTime, 0.001)
+        assertEquals(3.82, cues.last().startTime, 0.001)
+    }
+
+    @Test
+    fun shortSpokenCueCanUsePaddingWithoutDelayingNextWord() {
+        val cues = replay(
+            "The gate swung open. Go! Follow the green arrows.",
+            speech(1000, "the gate swung open"), speech(3000, "go"), speech(3250, "follow the green arrows"),
+        ).matches
+        assertEquals(3, cues.size)
+        assertEquals("Go!", cues[1].text)
+        assertTrue(cues[1].endTime - cues[1].startTime >= 0.28)
+        assertTrue(cues[1].endTime <= cues[2].startTime && cues[2].startTime <= 3.25)
+    }
+
+    @Test
+    fun rapidInterruptionPreservesLongerLineAndSplitsOnlyWhenBothFit() {
+        val line = "Bright copper lanterns guided every sailor safely into the harbour."
+        val words = speech(1000, line, step = 120, duration = 300)
+        val earliestCut = 920L + line.length * 20L
+        fun interrupt(at: Long) = replay("$line Stop!", words, speech(at, "stop", duration = 460)).matches
+
+        val both = interrupt(earliestCut - 60)
+        assertEquals(listOf(line, "Stop!"), both.map { it.text })
+        assertEquals(both.first().endTime, both.last().startTime, 0.0001)
+        assertTrue(both.first().endTime - both.first().startTime >= line.length / 50.0)
+        assertTrue(both.last().endTime - both.last().startTime >= 0.28)
+        assertEquals(line, interrupt(earliestCut - 230).single().text)
+    }
+
+    @Test
+    fun smallNumbersMatchSpokenFormsWithoutChangingEpubSpellingOrOffsets() {
+        val names = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen " +
+            "fifteen sixteen seventeen eighteen nineteen twenty"
+        for ((number, name) in names.split(' ').withIndex()) {
+            val cue = replay("$number wand", speech(1000, "$name wand")).matches.single()
+            assertEquals("$number wand", cue.text)
+            assertEquals(number.toString().length + 4, cue.length)
+        }
+        val cues = replay("1 wand. Two more.", speech(1000, "one wand"), speech(3000, "two more")).matches
+        assertEquals(5, cues.last().start)
+        assertTrue(replay("01 wand", speech(1000, "one wand")).matches.isEmpty())
+    }
+
+    @Test
+    fun continuousShortSubstitutionsCanSpanSegmentsAndContainReportingVerbs() {
+        val cues = replay(
+            "We opened the door. Dumbledore sighed. Morning traffic jam! Our new celebrity. Everyone looked around slowly.",
+            speech(1000, "we opened the door"), speech(3000, "dumble door"), speech(3650, "sight"),
+            speech(5000, "ran jane", step = 390), speech(7000, "anuse librity", step = 400),
+            speech(9000, "everyone looked around slowly"),
+        ).matches
+        assertEquals(
+            listOf(
+                "We opened the door.", "Dumbledore sighed.", "Morning traffic jam!",
+                "Our new celebrity.", "Everyone looked around slowly.",
+            ),
+            cues.map { it.text },
+        )
+        assertEquals(2.92, cues[1].startTime, 0.001)
+        assertEquals(3.95, cues[1].endTime, 0.001)
+    }
+
+    @Test
+    fun voicedReplySurvivesWithoutItsUnspokenTag() {
+        val cues = replay(
+            "Please close the gate. “Sorry,” said Harry. The train moved away.",
+            speech(1000, "please close the gate"), speech(3000, "sorry"), speech(5000, "the train moved away"),
+        ).matches
+        assertEquals(listOf("Please close the gate.", "“Sorry,”", "The train moved away."), cues.map { it.text })
+    }
+
+    @Test
+    fun fullySubstitutedTagNeedsFourHundredMillisecondsOfActualSpeech() {
+        fun lines(duration: Long) = replay(
+            "The rain stopped falling. Ronan sighed. The children went outside.",
+            speech(0, "the rain stopped falling"), speech(3000, "ronen sight", step = 200, duration = duration),
+            speech(5000, "the children went outside"),
+        ).matches.map { it.text }
+        assertTrue("Ronan sighed." !in lines(199))
+        assertTrue("Ronan sighed." in lines(200))
+    }
 }
