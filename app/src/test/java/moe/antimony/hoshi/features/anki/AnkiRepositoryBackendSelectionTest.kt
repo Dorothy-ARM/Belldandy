@@ -1826,6 +1826,39 @@ class AnkiRepositoryBackendSelectionTest {
         }
     }
 
+    @Test fun updateFormatSettingsUsesSingleProfileReadWithoutExtraProfileSettingsFetch() = runBlocking {
+        var profileSettingsCollections = 0
+        var atomicLanguageCalls = 0
+        val settingsRepo = object : AnkiSettingsRepository {
+            private val state = MutableStateFlow(AnkiSettings())
+            override val settings: Flow<AnkiSettings> = state
+            override val profileSettings: Flow<AnkiProfileSettings> = kotlinx.coroutines.flow.flow {
+                profileSettingsCollections += 1
+                emit(AnkiProfileSettings("default", state.value, "ja"))
+            }
+            override suspend fun update(transform: (AnkiSettings) -> AnkiSettings) {
+                state.value = transform(state.value)
+            }
+            override suspend fun updateIfCurrentWithLanguage(
+                profileId: String,
+                transform: (AnkiSettings, String) -> AnkiSettings,
+            ): Boolean {
+                atomicLanguageCalls += 1
+                state.value = transform(state.value, "ja")
+                return true
+            }
+        }
+        val repo = repository(settingsRepository = settingsRepo)
+        var observedLanguage = ""
+        repo.updateFormatSettings("default") { current, language ->
+            observedLanguage = language
+            current.copy(allowDupes = true)
+        }
+        assertEquals(0, profileSettingsCollections)
+        assertEquals(1, atomicLanguageCalls)
+        assertEquals("ja", observedLanguage)
+    }
+
     private fun repository(
         backend: AnkiBackend = RecordingBackend(),
         settingsRepository: AnkiSettingsRepository = InMemoryAnkiSettingsRepository(),

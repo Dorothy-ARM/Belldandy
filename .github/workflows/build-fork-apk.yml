@@ -122,7 +122,10 @@ jobs:
           persist-credentials: false
 
       - name: Check original Japanese paths against HSA
-        run: python3 tools/verify_hsa.py
+        run: |
+          set -euo pipefail
+          python3 tools/verify_hsa.py
+          python3 tools/build-transcription-audio.py --check
 
       - name: Initialize required submodules and apply English patch
         shell: bash
@@ -294,7 +297,10 @@ jobs:
           persist-credentials: false
 
       - name: Check original Japanese paths against HSA
-        run: python3 tools/verify_hsa.py
+        run: |
+          set -euo pipefail
+          python3 tools/verify_hsa.py
+          python3 tools/build-transcription-audio.py --check
 
       - name: Initialize required submodules and apply English patch
         shell: bash
@@ -424,6 +430,7 @@ jobs:
           COMMIT_SHA: ${{ steps.meta.outputs.commit_sha }}
           APK_FILENAME: ${{ steps.meta.outputs.apk_filename }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          HOSHI_GOOGLE_CLIENT_ID_RELEASE: ${{ secrets.HOSHI_GOOGLE_CLIENT_ID_RELEASE }}
         shell: bash
         run: |
           set -euo pipefail
@@ -636,6 +643,10 @@ jobs:
             done
             if printf '%s\n' "${apk_entries}" | grep -q "libonnxruntime\.so"; then
               echo "Unexpected legacy libonnxruntime.so found in APK" >&2
+              exit 1
+            fi
+            if printf '%s\n' "${apk_entries}" | grep -q "libhoshiaudio_jni\.so"; then
+              echo "Unexpected bundled FFmpeg libhoshiaudio_jni.so found in APK" >&2
               exit 1
             fi
           fi

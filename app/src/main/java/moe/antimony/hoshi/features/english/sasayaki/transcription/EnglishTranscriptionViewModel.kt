@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import moe.antimony.hoshi.R
@@ -76,7 +77,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
     ) : this(
         coordinator = coordinator,
         repository = repository,
-        japaneseRunningFlow = japaneseCoordinator.state.map { it.running },
+        japaneseRunningFlow = japaneseCoordinator.state.map { it.running }.distinctUntilChanged(),
         isJapaneseRunning = { japaneseCoordinator.state.value.running },
         coroutineScope = null,
     )

@@ -54,6 +54,7 @@ import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.audio.withLocalizedSourceNames
 import moe.antimony.hoshi.features.audio.WordAudioPlayer
 import moe.antimony.hoshi.features.anki.AnkiViewModel
+import moe.antimony.hoshi.features.anki.englishPopupSettings
 import moe.antimony.hoshi.features.anki.withAnkiMiningContext
 import moe.antimony.hoshi.features.anki.ProfileAnkiOperationErrorDialog
 import moe.antimony.hoshi.features.anki.AnkiMiningContext
@@ -211,6 +212,11 @@ private fun ProcessTextLookupOverlay(
     val noAudioFoundText = stringResource(R.string.audio_no_audio_found)
     val audioLoadingText = stringResource(R.string.loading)
     val popupAudioSettings = (popupSettings?.audioSettings ?: AudioSettings()).withLocalizedSourceNames()
+    val popupAnkiSettingsKey: Any = if (contentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
+        ankiUiState.englishPopupSettings
+    } else {
+        ankiUiState.popupSettings
+    }
     val readerPopupIframeDocument = remember(
         popupAudioSettings,
         popupSettings?.dictionaryStyles,
@@ -221,7 +227,7 @@ private fun ProcessTextLookupOverlay(
         readerSettings.popupReducedMotionScrollPercent,
         readerSettings.popupReducedMotionSwipeThreshold,
         readerSettings.popupScale,
-        ankiUiState,
+        popupAnkiSettingsKey,
         fontFaceCss,
         noAudioFoundText,
         audioLoadingText,

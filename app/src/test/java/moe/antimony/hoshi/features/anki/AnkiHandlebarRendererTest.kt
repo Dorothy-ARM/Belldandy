@@ -32,6 +32,38 @@ class AnkiHandlebarRendererTest {
     }
 
     @Test
+    fun selectionOrSensePreviewMatchesMiningWithoutEnglishSenseMarkerForCrossLanguageLookup() {
+        val valuesFromJapanesePopup = mapOf(
+            "{expression}" to "猫",
+            PopupSelectionToken to "domestic cat",
+        )
+        val preview = EnglishAnkiHandlebarRenderer.previewValues(
+            values = valuesFromJapanesePopup,
+            fallback = "{expression}",
+        ) { error("no dictionary read") }
+        val payload = EnglishAnkiMiningPayload(expression = "猫", popupSelectionText = "domestic cat")
+        for (token in listOf("{selection-or-sense}", "{selection-or-sense-brief}", "{selection-or-sense-no-dictionary}")) {
+            assertEquals(
+                "domestic cat",
+                EnglishAnkiHandlebarRenderer.previewKey(token, preview),
+            )
+            assertEquals(
+                EnglishAnkiHandlebarRenderer.render(token, payload, AnkiMiningContext(""), popupSelectionTextFallback = "{expression}"),
+                EnglishAnkiHandlebarRenderer.previewKey(token, preview),
+            )
+        }
+        val emptySelectionValues = mapOf("{expression}" to "猫", PopupSelectionToken to "")
+        val emptyPreview = EnglishAnkiHandlebarRenderer.previewValues(
+            values = emptySelectionValues,
+            fallback = "{expression}",
+        ) { error("no dictionary read") }
+        assertEquals(
+            "猫|",
+            EnglishAnkiHandlebarRenderer.previewKey("{expression}|{selection-or-sense}", emptyPreview),
+        )
+    }
+
+    @Test
     fun duplicatePreviewResolvesBothFallbacksAndSkipsUnavailableMediaKeys() {
         val raw = """{"phoneticTranscriptions":"neko","singleGlossaries":"{\"Dict\":\"cat\"}"}"""
         val values = mapOf(

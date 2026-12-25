@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import subprocess
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 JAVA = "app/src/main/java/moe/antimony/hoshi/"
@@ -51,6 +52,51 @@ def source(path):
     return (ROOT / path).read_text(encoding="utf8")
 
 
+def verify_resources_xml(upstream_xml: str, current_xml: str) -> None:
+    """Ensure every upstream <string> and <plurals> resource (attributes, quantities, text) is untouched."""
+    def parse_resources(xml_text: str) -> dict[tuple[str, str], str]:
+        root = ET.fromstring(xml_text)
+        items: dict[tuple[str, str], str] = {}
+        for child in root:
+            if child.tag not in ("string", "plurals"):
+                continue
+            name = child.attrib.get("name")
+            if not name:
+                continue
+            items[(child.tag, name)] = ET.tostring(child, encoding="unicode").strip()
+        return items
+
+    upstream_items = parse_resources(upstream_xml)
+    current_items = parse_resources(current_xml)
+    missing_or_changed = [
+        f"<{tag} name=\"{name}\">"
+        for (tag, name), canonical in upstream_items.items()
+        if current_items.get((tag, name)) != canonical
+    ]
+    if missing_or_changed:
+        raise ValueError("Modified or removed upstream string/plurals resources:\n" + "\n".join(missing_or_changed))
+
+
+def verify_hoshidicts_patches(root: Path = ROOT) -> None:
+    """Verify native C++ patches only dispatch English and never modify Japanese/zh/ko sources."""
+    english_patch = (root / "patches/hoshidicts-english.patch").read_text(encoding="utf8")
+    touched = re.findall(r"^\+\+\+ b/(.+)$", english_patch, re.M)
+    if not touched:
+        raise ValueError("patches/hoshidicts-english.patch has no patched files")
+    non_en = [p for p in touched if not p.startswith("src/language/en/")]
+    if non_en:
+        raise ValueError("patches/hoshidicts-english.patch touches non-English files:\n" + "\n".join(non_en))
+
+    dispatch_patch = (root / "patches/lookup-dispatch.patch").read_text(encoding="utf8")
+    dispatch_files = set(re.findall(r"^\+\+\+ b/(.+)$", dispatch_patch, re.M))
+    allowed_dispatch = {"CMakeLists.txt", "include/hoshidicts/lookup.hpp", "src/lookup.cpp"}
+    unexpected_dispatch = dispatch_files - allowed_dispatch
+    if unexpected_dispatch:
+        raise ValueError("patches/lookup-dispatch.patch touches unexpected files:\n" + "\n".join(sorted(unexpected_dispatch)))
+    if '+  if (language_.id() == "en") {\n+    return lookup_english(' not in dispatch_patch:
+        raise ValueError("patches/lookup-dispatch.patch must guard English lookup behind language_.id() == \"en\"")
+
+
 def verify():
     ref = source("tools/hsa-base.txt").strip()
     if not re.fullmatch(r"[0-9a-f]{40}", ref):
@@ -72,13 +118,12 @@ def verify():
             if source(path) == expected:
                 continue
         if path in ("app/src/main/res/values/strings.xml", "app/src/main/res/values-zh-rCN/strings.xml"):
-            upstream = git("show", ref + ":" + path)
-            entries = dict(re.findall(r'<string name="([^"]+)"[^>]*>(.*?)</string>', source(path), re.S))
-            if all(entries.get(k) == v for k, v in re.findall(r'<string name="([^"]+)"[^>]*>(.*?)</string>', upstream, re.S)):
-                continue
+            verify_resources_xml(git("show", ref + ":" + path), source(path))
+            continue
         errors.append(path)
     if errors:
         raise ValueError("Unexpected HSA differences:\n" + "\n".join(errors))
+    verify_hoshidicts_patches(ROOT)
     # These unmodified HSA blocks are inside the shared queue and view model.
     for owner, start, end in [
         ("AnkiRepository", "        val payload = runCatching { AnkiMiningPayload.fromJson", "\n        added\n    }"),

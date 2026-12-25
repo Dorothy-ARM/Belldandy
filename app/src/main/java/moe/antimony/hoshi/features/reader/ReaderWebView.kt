@@ -92,6 +92,7 @@ import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.audio.withLocalizedSourceNames
 import moe.antimony.hoshi.features.audio.WordAudioPlayer
 import moe.antimony.hoshi.features.anki.AnkiViewModel
+import moe.antimony.hoshi.features.anki.englishPopupSettings
 import moe.antimony.hoshi.features.anki.withAnkiMiningContext
 import moe.antimony.hoshi.features.anki.ProfileAnkiOperationErrorDialog
 import moe.antimony.hoshi.features.dictionary.DictionaryImageRequestHandler
@@ -389,6 +390,11 @@ fun ReaderWebView(
     val noAudioFoundText = stringResource(R.string.audio_no_audio_found)
     val audioLoadingText = stringResource(R.string.loading)
     val popupAudioSettings = audioSettings.withLocalizedSourceNames()
+    val popupAnkiSettingsKey: Any = if (popupContentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
+        ankiUiState.englishPopupSettings
+    } else {
+        ankiUiState.popupSettings
+    }
     val readerPopupIframeDocument = remember(
         dictionaryStyles,
         dictionarySettings,
@@ -398,7 +404,7 @@ fun ReaderWebView(
         effectiveSettings.popupReducedMotionScrollPercent,
         effectiveSettings.popupReducedMotionSwipeThreshold,
         popupAudioSettings,
-        ankiUiState,
+        popupAnkiSettingsKey,
         fontManager,
         fontLibraryState.revision,
         effectiveSettings.popupScale,

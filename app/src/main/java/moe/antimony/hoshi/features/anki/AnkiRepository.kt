@@ -257,9 +257,7 @@ internal class AnkiRepository(
     }
 
     suspend fun updateFormatSettings(profileId: String, transform: (AnkiSettings, String) -> AnkiSettings) {
-        val snapshot = profileSettings.first()
-        if (snapshot.profileId != profileId) return
-        settingsRepository.updateIfCurrent(profileId) { transform(it, snapshot.dictionaryLanguageId) }
+        settingsRepository.updateIfCurrentWithLanguage(profileId, transform)
     }
 
     suspend fun updateTemplate(

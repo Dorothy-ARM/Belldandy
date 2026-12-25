@@ -27,6 +27,14 @@ interface AnkiSettingsRepository {
         update(transform)
         return true
     }
+    suspend fun updateIfCurrentWithLanguage(
+        profileId: String,
+        transform: (AnkiSettings, String) -> AnkiSettings,
+    ): Boolean {
+        val snapshot = profileSettings.first()
+        if (snapshot.profileId != profileId) return false
+        return updateIfCurrent(profileId) { transform(it, snapshot.dictionaryLanguageId) }
+    }
     suspend fun updateAllProfiles(transform: (AnkiSettings) -> AnkiSettings) {
         update(transform)
     }
@@ -64,6 +72,22 @@ internal class ProfileAnkiSettingsRepository(
 
     override suspend fun updateIfCurrent(profileId: String, transform: (AnkiSettings) -> AnkiSettings): Boolean =
         updateProfile(profileId, requireCurrent = true, transform)
+
+    override suspend fun updateIfCurrentWithLanguage(
+        profileId: String,
+        transform: (AnkiSettings, String) -> AnkiSettings,
+    ): Boolean = withContext(ioDispatcher) {
+        lock.withLock {
+            val active = profileRepository.state.value.effectiveProfile
+            if (active.id != profileId) return@withLock false
+            val current = read(profileId)
+            val stillActive = profileRepository.state.value.effectiveProfile
+            if (stillActive.id != profileId) return@withLock false
+            save(profileId, transform(current, stillActive.dictionaryLanguageId))
+            version.value++
+            true
+        }
+    }
 
     private suspend fun updateProfile(
         id: String,

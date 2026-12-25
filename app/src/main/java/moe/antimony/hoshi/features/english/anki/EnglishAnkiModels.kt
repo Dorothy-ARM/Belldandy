@@ -170,7 +170,7 @@ internal object EnglishAnkiHandlebarRenderer {
         loadTermDictionaries: () -> List<AnkiTermDictionary>,
     ): Map<String, String> {
         val previewGlossary = "{selected-glossary}" in values
-        val previewSense = "{selected-sense}" in values
+        val previewSense = "{selected-sense}" in values || PopupSelectionToken in values
         if (!previewSense && !previewGlossary && (!values[PopupSelectionToken].isNullOrEmpty() || !isFallback(fallback))) return values
         val payload = values["selectionDetails"]?.let { runCatching { EnglishAnkiMiningPayload.fromJson(it) }.getOrNull() }
         val dictionaries by lazy { loadTermDictionaries() }
