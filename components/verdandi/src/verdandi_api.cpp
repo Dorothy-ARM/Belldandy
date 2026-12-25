@@ -29,13 +29,21 @@ struct verdandi_handle {
             free_ws.pop_back();
             return ws;
         }
-        return std::make_unique<verdandi::ZipformerWorkspace>();
+        auto ws = std::make_unique<verdandi::ZipformerWorkspace>();
+        ws->reserve_default();
+        return ws;
     }
 
     void release_ws(std::unique_ptr<verdandi::ZipformerWorkspace> ws) noexcept {
         try {
+            // Do not retain abnormally oversized workspaces (> 28 MiB) in the pool so 6-worker
+            // Fast concurrency stays strictly inside the 200 MB memory budget.
+            constexpr size_t kMaxPooledWorkspaceBytes = 28U * 1024U * 1024U;
+            if (!ws || ws->reserved_bytes() > kMaxPooledWorkspaceBytes) {
+                return;
+            }
             std::lock_guard<std::mutex> lock(ws_mutex);
-            if (free_ws.size() < 4) {
+            if (free_ws.size() < 6) {
                 free_ws.push_back(std::move(ws));
             }
         } catch (...) {

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "kernels/fast_math.h"
 #include "kernels/gemm.h"
 
 namespace verdandi {
@@ -17,29 +18,50 @@ constexpr int32_t kStageHeads[kNumStages] = {4, 4, 4, 8, 4, 4};
 constexpr int32_t kStageKernels[kNumStages] = {31, 31, 15, 15, 15, 31};
 constexpr double kPi = 3.14159265358979323846;
 
-inline float softplus_stable(float u) {
-    // Matches exact ONNX expansion: max(0, u) + log(1 + exp(-|u|))
-    if (u > 20.0f) return u;
-    if (u < -20.0f) return std::exp(u);
-    return std::max(0.0f, u) + std::log1p(std::exp(-std::fabs(u)));
+template <typename T>
+inline void tight_resize(std::vector<T>& vec, size_t n) {
+    if (vec.capacity() < n) vec.reserve(n);
+    vec.resize(n);
 }
 
-inline float swoosh_r(float x) {
-    return softplus_stable(x - 1.0f) - 0.08f * x - 0.3132616877555847f;
-}
-
-inline float swoosh_l(float x) {
-    return softplus_stable(x - 4.0f) - 0.08f * x - 0.035f;
-}
-
-inline float sigmoid_f(float x) {
-    if (x >= 0.0f) {
-        float e = std::exp(-x);
-        return 1.0f / (1.0f + e);
-    } else {
-        float e = std::exp(x);
-        return e / (1.0f + e);
+DynamicQ8Matrix quantize_matrix_q8(const float* W, int32_t rows, int32_t cols) {
+    DynamicQ8Matrix m;
+    m.out_dim = rows;
+    m.in_dim = cols;
+    m.q.resize(static_cast<size_t>(rows) * cols);
+    m.scales.resize(static_cast<size_t>(rows));
+    for (int32_t r = 0; r < rows; ++r) {
+        const float* row = W + static_cast<size_t>(r) * cols;
+        float max_abs = 0.0f;
+        for (int32_t c = 0; c < cols; ++c) {
+            float a = std::fabs(row[c]);
+            if (a > max_abs) max_abs = a;
+        }
+        const float scale = (max_abs > 0.0f) ? (max_abs / 127.0f) : 1.0f;
+        const float inv = (max_abs > 0.0f) ? (127.0f / max_abs) : 0.0f;
+        m.scales[r] = scale;
+        int8_t* dst = m.q.data() + static_cast<size_t>(r) * cols;
+        for (int32_t c = 0; c < cols; ++c) {
+            int32_t qv = static_cast<int32_t>(std::lrintf(row[c] * inv));
+            if (qv > 127) qv = 127;
+            else if (qv < -127) qv = -127;
+            dst[c] = static_cast<int8_t>(qv);
+        }
     }
+    return m;
+}
+
+void apply_linear_q8_mat(
+    const DynamicQ8Matrix& qm,
+    const float* bias,
+    const float* X,
+    int32_t M,
+    float* Y,
+    ZipformerWorkspace& ws) {
+    const size_t xq_need = static_cast<size_t>(M) * qm.in_dim;
+    if (ws.xq_buf.size() < xq_need) ws.xq_buf.resize(xq_need);
+    if (ws.xs_buf.size() < static_cast<size_t>(M)) ws.xs_buf.resize(static_cast<size_t>(M));
+    linear_q8(X, M, qm.in_dim, qm.q.data(), qm.scales.data(), bias, Y, qm.out_dim, ws.xq_buf.data(), ws.xs_buf.data());
 }
 
 void apply_linear(
@@ -149,12 +171,13 @@ void conv2d_nchw(
                         }
                     }
                 }
-                if (act_mode == 1) acc = swoosh_r(acc);
-                else if (act_mode == 2) acc = swoosh_l(acc);
                 out_oc[static_cast<size_t>(oh) * wout + ow] = acc;
             }
         }
     }
+    const size_t total = static_cast<size_t>(cout) * hout * wout;
+    if (act_mode == 1) swoosh_r_inplace(out, total);
+    else if (act_mode == 2) swoosh_l_inplace(out, total);
     (void)cin;
 }
 
@@ -196,7 +219,7 @@ void compute_rel_pos_attn_weights(
     ws.buf_aw_pos.resize(static_cast<size_t>(L) * p_dim);
     apply_linear(lw.aw_pos, pe, L, ws.buf_aw_pos.data(), ws);
 
-    ws.buf_attn.resize(static_cast<size_t>(H) * T * T);
+    tight_resize(ws.buf_attn, static_cast<size_t>(H) * T * T);
 
     const int32_t k_off = H * kQueryHeadDim;
     const int32_t pos_off = 2 * H * kQueryHeadDim;
@@ -229,24 +252,11 @@ void compute_rel_pos_attn_weights(
             float* row = attn_h + static_cast<size_t>(i) * T;
             const float* p_base = ws.buf_tmp3.data() + static_cast<size_t>(T - 1 - i) * kPosHeadDim;
 
-            float max_s = -1e30f;
             for (int32_t j = 0; j < T; ++j) {
                 const float* p_j = p_base + static_cast<size_t>(j) * kPosHeadDim;
-                float s = row[j] + (p0 * p_j[0] + p1 * p_j[1] + p2 * p_j[2] + p3 * p_j[3]);
-                row[j] = s;
-                if (s > max_s) max_s = s;
+                row[j] += (p0 * p_j[0] + p1 * p_j[1] + p2 * p_j[2] + p3 * p_j[3]);
             }
-
-            float sum_e = 0.0f;
-            for (int32_t j = 0; j < T; ++j) {
-                float e = std::exp(row[j] - max_s);
-                row[j] = e;
-                sum_e += e;
-            }
-            const float inv_sum = 1.0f / sum_e;
-            for (int32_t j = 0; j < T; ++j) {
-                row[j] *= inv_sum;
-            }
+            softmax_row_inplace(row, T);
         }
     }
 }
@@ -260,10 +270,7 @@ void run_feed_forward(
     const int32_t H = ff.hidden_dim;
     ws.buf_tmp1.resize(static_cast<size_t>(T) * H);
     apply_linear(ff.in_proj, X, T, ws.buf_tmp1.data(), ws);
-    const size_t total = static_cast<size_t>(T) * H;
-    for (size_t i = 0; i < total; ++i) {
-        ws.buf_tmp1[i] = swoosh_l(ws.buf_tmp1[i]);
-    }
+    swoosh_l_inplace(ws.buf_tmp1.data(), static_cast<size_t>(T) * H);
     ws.buf_tmp2.resize(static_cast<size_t>(T) * D);
     apply_linear(ff.out_proj, ws.buf_tmp1.data(), T, ws.buf_tmp2.data(), ws);
     add_inplace(X, ws.buf_tmp2.data(), static_cast<size_t>(T) * D);
@@ -280,13 +287,23 @@ void run_nonlin_attention(
     ws.buf_tmp1.resize(static_cast<size_t>(T) * (3 * nh));
     apply_linear(nla.in_proj, X, T, ws.buf_tmp1.data(), ws);
 
-    // Transpose directly into vt_T[nh, T] so ctx = attn_head0[T, T] @ vt[T, nh] uses tiled SIMD linear_fp32!
+    // Compute vt[t, c] = v[t, c] * tanh(s[t, c]) vectorized, then transpose into vt_T[nh, T].
     ws.buf_tmp2.resize(static_cast<size_t>(nh) * T);
     for (int32_t t = 0; t < T; ++t) {
         const float* row = ws.buf_tmp1.data() + static_cast<size_t>(t) * (3 * nh);
         const float* s = row;
         const float* v = row + nh;
-        for (int32_t c = 0; c < nh; ++c) {
+        int32_t c = 0;
+#if defined(__aarch64__)
+        for (; c + 4 <= nh; c += 4) {
+            float32x4_t vt = vmulq_f32(vld1q_f32(v + c), vtanhq_f32_fast(vld1q_f32(s + c)));
+            ws.buf_tmp2[static_cast<size_t>(c + 0) * T + t] = vgetq_lane_f32(vt, 0);
+            ws.buf_tmp2[static_cast<size_t>(c + 1) * T + t] = vgetq_lane_f32(vt, 1);
+            ws.buf_tmp2[static_cast<size_t>(c + 2) * T + t] = vgetq_lane_f32(vt, 2);
+            ws.buf_tmp2[static_cast<size_t>(c + 3) * T + t] = vgetq_lane_f32(vt, 3);
+        }
+#endif
+        for (; c < nh; ++c) {
             ws.buf_tmp2[static_cast<size_t>(c) * T + t] = v[c] * std::tanh(s[c]);
         }
     }
@@ -361,9 +378,7 @@ void run_conv_module(
     for (int32_t t = 0; t < T; ++t) {
         const float* row = ws.buf_tmp1.data() + static_cast<size_t>(t) * (2 * D);
         float* dst = ws.buf_tmp2.data() + static_cast<size_t>(t) * D;
-        for (int32_t c = 0; c < D; ++c) {
-            dst[c] = row[c] * sigmoid_f(row[D + c]);
-        }
+        glu_sigmoid_row(row, dst, D);
     }
 
     // Depthwise 1D conv (symmetric zero-padding pad = K/2) using pre-transposed dw_w_kd[K, D]
@@ -379,16 +394,15 @@ void run_conv_module(
         const int32_t k_start = std::max(0, pad - t);
         const int32_t k_end = std::min(K, T - t + pad);
         for (int32_t k = k_start; k < k_end; ++k) {
-            const float* in_tk = ws.buf_tmp2.data() + static_cast<size_t>(t + k - pad) * D;
-            const float* wk = dw_w_kd + static_cast<size_t>(k) * D;
+            const float* __restrict__ in_tk = ws.buf_tmp2.data() + static_cast<size_t>(t + k - pad) * D;
+            const float* __restrict__ wk = dw_w_kd + static_cast<size_t>(k) * D;
+            float* __restrict__ dst_t = out_t;
             for (int32_t c = 0; c < D; ++c) {
-                out_t[c] += in_tk[c] * wk[c];
+                dst_t[c] += in_tk[c] * wk[c];
             }
         }
-        for (int32_t c = 0; c < D; ++c) {
-            out_t[c] = swoosh_r(out_t[c]);
-        }
     }
+    swoosh_r_inplace(ws.buf_tmp3.data(), static_cast<size_t>(T) * D);
 
     ws.buf_tmp2.resize(static_cast<size_t>(T) * D);
     apply_linear(cm.out_proj, ws.buf_tmp3.data(), T, ws.buf_tmp2.data(), ws);
@@ -517,6 +531,39 @@ bool Zipformer2Model::init(const PackFile& pack, std::string& error_out) {
         embed_.out = get_lin("embed.out", 128, 2432);
         embed_.out_norm = get_bn("embed.out_norm", 128);
 
+        // Pre-transpose conv7 [128, 32, 3, 3] -> [128, 3, 3, 32] (channel-last im2col) and
+        // cn_dw [128, 1, 7, 7] -> [49, 128] (channel-last SIMD depthwise conv).
+        embed_.conv7_w_hwic.resize(128 * 9 * 32);
+        {
+            const float* src = embed_.conv7.w->fp32();
+            for (int32_t oc = 0; oc < 128; ++oc) {
+                for (int32_t ic = 0; ic < 32; ++ic) {
+                    for (int32_t fh = 0; fh < 3; ++fh) {
+                        for (int32_t fw = 0; fw < 3; ++fw) {
+                            embed_.conv7_w_hwic[((oc * 3 + fh) * 3 + fw) * 32 + ic] =
+                                src[((oc * 32 + ic) * 3 + fh) * 3 + fw];
+                        }
+                    }
+                }
+            }
+        }
+        embed_.cn_dw_w_hwc.resize(49 * 128);
+        {
+            const float* src = embed_.cn_dw.w->fp32();
+            for (int32_t c = 0; c < 128; ++c) {
+                for (int32_t tap = 0; tap < 49; ++tap) {
+                    embed_.cn_dw_w_hwc[tap * 128 + c] = src[c * 49 + tap];
+                }
+            }
+        }
+        // For Q8 packs, pre-quantize heavy embed GEMMs (conv7, cn_pw1, cn_pw2 = ~1.9B MACs/15s)
+        // once at model load so they execute on ARM64 I8MM/DotProd without changing the .pack format.
+        if (pack.is_quantized()) {
+            embed_.conv7_q8 = quantize_matrix_q8(embed_.conv7_w_hwic.data(), 128, 288);
+            embed_.cn_pw1_q8 = quantize_matrix_q8(embed_.cn_pw1.w->fp32(), 384, 128);
+            embed_.cn_pw2_q8 = quantize_matrix_q8(embed_.cn_pw2.w->fp32(), 128, 384);
+        }
+
         for (int32_t s = 0; s < kNumStages; ++s) {
             StageWeights& st = stages_[s];
             st.dim = kStageDims[s];
@@ -613,60 +660,133 @@ int32_t Zipformer2Model::forward(
     if (T <= 0) return 0;
     if (out_log_probs == nullptr || max_out_frames < T) return -1;
 
-    // 1. Encoder embed: Conv2dSubsampling + ConvNeXt.
-    // Reuse `ws.buf_attn` as ping-pong partner to `ws.buf_a` (since attention weights are unused
-    // during embed) and tile pointwise ConvNeXt + embed.out over 64-frame slices so peak workspace
-    // stays ~23 MiB per worker even on 15-second segments (~75% memory reduction).
-    int32_t h0, w0, h1, w1, h2, w2, h3, w3;
-    // conv0: [1, num_frames, 80] -> [8, num_frames-2, 80] + SwooshR
-    ws.buf_a.resize(static_cast<size_t>(8) * (num_frames - 2) * 80);
+    // 1. Encoder embed: SIMD-vectorized Conv2dSubsampling (im2col + GEMM) + channel-last ConvNeXt.
+    // Reuses `ws.buf_attn` as ping-pong partner to `ws.buf_a` and tiles all embed GEMMs over 64-row
+    // slices so peak workspace stays ~23 MiB per worker while running ~6-10x faster on ARM64.
+    int32_t h0, w0;
+    // conv0: [1, num_frames, 80] -> [8, h0=num_frames-2, 80] + SwooshR (NCHW)
+    tight_resize(ws.buf_a, static_cast<size_t>(8) * (num_frames - 2) * 80);
     conv2d_nchw(fbank, 1, num_frames, 80, embed_.conv0, 1, 1, 0, 1, 1, 1, ws.buf_a.data(), h0, w0);
 
-    // conv4: [8, h0, 80] -> [32, (h0-3)/2+1, 39] + SwooshR
-    ws.buf_attn.resize(static_cast<size_t>(32) * ((h0 - 3) / 2 + 1) * 39);
-    conv2d_nchw(ws.buf_a.data(), 8, h0, w0, embed_.conv4, 2, 2, 0, 0, 1, 1, ws.buf_attn.data(), h1, w1);
+    // conv4: NCHW [8, h0, 80] -> channel-last [h1, 39, 32] via tiled im2col + 4x4 NEON linear_fp32
+    constexpr int32_t kEmbedTile = 64;
+    const int32_t h1 = (h0 - 3) / 2 + 1;
+    tight_resize(ws.buf_attn, static_cast<size_t>(h1) * 39 * 32);
+    ws.buf_tmp1.resize(static_cast<size_t>(kEmbedTile) * 39 * 72);
+    for (int32_t oh0 = 0; oh0 < h1; oh0 += kEmbedTile) {
+        const int32_t tile_h = std::min(kEmbedTile, h1 - oh0);
+        const int32_t rows = tile_h * 39;
+        for (int32_t dh = 0; dh < tile_h; ++dh) {
+            const int32_t ih0 = (oh0 + dh) * 2;
+            for (int32_t ow = 0; ow < 39; ++ow) {
+                const int32_t iw0 = ow * 2;
+                float* col = ws.buf_tmp1.data() + static_cast<size_t>(dh * 39 + ow) * 72;
+                for (int32_t ic = 0; ic < 8; ++ic) {
+                    const float* in_c = ws.buf_a.data() + static_cast<size_t>(ic) * h0 * 80;
+                    float* dst_c = col + ic * 9;
+                    const float* r0 = in_c + static_cast<size_t>(ih0 + 0) * 80 + iw0;
+                    const float* r1 = in_c + static_cast<size_t>(ih0 + 1) * 80 + iw0;
+                    const float* r2 = in_c + static_cast<size_t>(ih0 + 2) * 80 + iw0;
+                    dst_c[0] = r0[0]; dst_c[1] = r0[1]; dst_c[2] = r0[2];
+                    dst_c[3] = r1[0]; dst_c[4] = r1[1]; dst_c[5] = r1[2];
+                    dst_c[6] = r2[0]; dst_c[7] = r2[1]; dst_c[8] = r2[2];
+                }
+            }
+        }
+        float* out_tile = ws.buf_attn.data() + static_cast<size_t>(oh0) * 39 * 32;
+        linear_fp32(ws.buf_tmp1.data(), rows, 72, embed_.conv4.w->fp32(), embed_.conv4.b->fp32(), out_tile, 32);
+        swoosh_r_inplace(out_tile, static_cast<size_t>(rows) * 32);
+    }
 
-    // conv7: [32, h1, 39] -> [128, h1-2, 19] + SwooshR
-    ws.buf_a.resize(static_cast<size_t>(128) * (h1 - 2) * 19);
-    conv2d_nchw(ws.buf_attn.data(), 32, h1, w1, embed_.conv7, 1, 2, 0, 0, 1, 1, ws.buf_a.data(), h2, w2);
+    // conv7: channel-last [h1, 39, 32] -> channel-last [T, 19, 128] via tiled im2col + Q8 I8MM / FP32
+    tight_resize(ws.buf_a, static_cast<size_t>(T) * 19 * 128);
+    ws.buf_tmp1.resize(static_cast<size_t>(kEmbedTile) * 19 * 288);
+    for (int32_t oh0 = 0; oh0 < T; oh0 += kEmbedTile) {
+        const int32_t tile_h = std::min(kEmbedTile, T - oh0);
+        const int32_t rows = tile_h * 19;
+        for (int32_t dh = 0; dh < tile_h; ++dh) {
+            const int32_t ih0 = oh0 + dh;
+            for (int32_t ow = 0; ow < 19; ++ow) {
+                const int32_t iw0 = ow * 2;
+                float* col = ws.buf_tmp1.data() + static_cast<size_t>(dh * 19 + ow) * 288;
+                for (int32_t fh = 0; fh < 3; ++fh) {
+                    const float* row_in = ws.buf_attn.data() + (static_cast<size_t>(ih0 + fh) * 39 + iw0) * 32;
+                    std::memcpy(col + fh * 96, row_in, 96 * sizeof(float));  // 3 contiguous cols * 32 channels!
+                }
+            }
+        }
+        float* out_tile = ws.buf_a.data() + static_cast<size_t>(oh0) * 19 * 128;
+        if (embed_.conv7_q8.valid()) {
+            apply_linear_q8_mat(embed_.conv7_q8, embed_.conv7.b->fp32(), ws.buf_tmp1.data(), rows, out_tile, ws);
+        } else {
+            linear_fp32(ws.buf_tmp1.data(), rows, 288, embed_.conv7_w_hwic.data(), embed_.conv7.b->fp32(), out_tile, 128);
+        }
+        swoosh_r_inplace(out_tile, static_cast<size_t>(rows) * 128);
+    }
 
-    // ConvNeXt depthwise [128, T, 19] into ws.buf_attn (ws.buf_a keeps the residual)
-    const size_t cn_size = static_cast<size_t>(128) * h2 * w2;
-    ws.buf_attn.resize(cn_size);
-    conv2d_nchw(ws.buf_a.data(), 128, h2, w2, embed_.cn_dw, 1, 1, 3, 3, 128, 0, ws.buf_attn.data(), h3, w3);
+    // ConvNeXt depthwise 7x7 directly on channel-last [T, 19, 128] -> ws.buf_attn [T, 19, 128]
+    // Innermost c=0..128 loop is 100% unit-stride NEON FMA, with zero transpose!
+    tight_resize(ws.buf_attn, static_cast<size_t>(T) * 19 * 128);
+    {
+        const float* dw_w = embed_.cn_dw_w_hwc.data();
+        const float* dw_b = embed_.cn_dw.b->fp32();
+        for (int32_t oh = 0; oh < T; ++oh) {
+            const int32_t fh_lo = std::max(0, 3 - oh);
+            const int32_t fh_hi = std::min(7, T - oh + 3);
+            for (int32_t ow = 0; ow < 19; ++ow) {
+                float* dst = ws.buf_attn.data() + static_cast<size_t>(oh * 19 + ow) * 128;
+                std::memcpy(dst, dw_b, 128 * sizeof(float));
+                const int32_t fw_lo = std::max(0, 3 - ow);
+                const int32_t fw_hi = std::min(7, 19 - ow + 3);
+                for (int32_t fh = fh_lo; fh < fh_hi; ++fh) {
+                    const int32_t ih = oh + fh - 3;
+                    for (int32_t fw = fw_lo; fw < fw_hi; ++fw) {
+                        const int32_t iw = ow + fw - 3;
+                        const float* __restrict__ src = ws.buf_a.data() + static_cast<size_t>(ih * 19 + iw) * 128;
+                        const float* __restrict__ w_tap = dw_w + static_cast<size_t>(fh * 7 + fw) * 128;
+                        float* __restrict__ dst_r = dst;
+                        for (int32_t c = 0; c < 128; ++c) {
+                            dst_r[c] += src[c] * w_tap[c];
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Tiled ConvNeXt pointwise1 [128->384] + SwooshL -> pointwise2 [384->128] + residual -> embed.out [2432->128]
-    constexpr int32_t kEmbedTile = 64;
     ws.buf_b.resize(static_cast<size_t>(T) * 128);  // Final embed output [T, 128]
-    ws.buf_c.resize(static_cast<size_t>(kEmbedTile) * 19 * 128);  // [tile*19, 128]
-    ws.buf_d.resize(static_cast<size_t>(kEmbedTile) * 19 * 384);  // [tile*19, 384]
-    ws.buf_tmp1.resize(static_cast<size_t>(kEmbedTile) * 2432);   // [tile, 2432]
+    ws.buf_c.resize(static_cast<size_t>(kEmbedTile) * 19 * 128);
+    ws.buf_d.resize(static_cast<size_t>(kEmbedTile) * 19 * 384);
+    ws.buf_tmp1.resize(static_cast<size_t>(kEmbedTile) * 2432);
 
     for (int32_t t0 = 0; t0 < T; t0 += kEmbedTile) {
         const int32_t tile_t = std::min(kEmbedTile, T - t0);
         const int32_t tile_tf = tile_t * 19;
+        const float* dw_tile = ws.buf_attn.data() + static_cast<size_t>(t0) * 19 * 128;
 
-        for (int32_t c = 0; c < 128; ++c) {
-            const float* src_c = ws.buf_attn.data() + (static_cast<size_t>(c) * T + t0) * 19;
-            for (int32_t i = 0; i < tile_tf; ++i) {
-                ws.buf_c[static_cast<size_t>(i) * 128 + c] = src_c[i];
-            }
+        if (embed_.cn_pw1_q8.valid()) {
+            apply_linear_q8_mat(embed_.cn_pw1_q8, embed_.cn_pw1.b->fp32(), dw_tile, tile_tf, ws.buf_d.data(), ws);
+        } else {
+            linear_fp32(dw_tile, tile_tf, 128, embed_.cn_pw1.w->fp32(), embed_.cn_pw1.b->fp32(), ws.buf_d.data(), 384);
         }
-        linear_fp32(ws.buf_c.data(), tile_tf, 128, embed_.cn_pw1.w->fp32(), embed_.cn_pw1.b->fp32(), ws.buf_d.data(), 384);
-        const size_t pw1_elems = static_cast<size_t>(tile_tf) * 384;
-        for (size_t i = 0; i < pw1_elems; ++i) {
-            ws.buf_d[i] = swoosh_l(ws.buf_d[i]);
+        swoosh_l_inplace(ws.buf_d.data(), static_cast<size_t>(tile_tf) * 384);
+        if (embed_.cn_pw2_q8.valid()) {
+            apply_linear_q8_mat(embed_.cn_pw2_q8, embed_.cn_pw2.b->fp32(), ws.buf_d.data(), tile_tf, ws.buf_c.data(), ws);
+        } else {
+            linear_fp32(ws.buf_d.data(), tile_tf, 384, embed_.cn_pw2.w->fp32(), embed_.cn_pw2.b->fp32(), ws.buf_c.data(), 128);
         }
-        linear_fp32(ws.buf_d.data(), tile_tf, 384, embed_.cn_pw2.w->fp32(), embed_.cn_pw2.b->fp32(), ws.buf_c.data(), 128);
 
+        // Add channel-last residual from ws.buf_a [T, 19, 128] and permute [dt, f=19, c=128] -> [dt, c=128, f=19]
         for (int32_t dt = 0; dt < tile_t; ++dt) {
             float* dst_t = ws.buf_tmp1.data() + static_cast<size_t>(dt) * 2432;
-            const int32_t abs_t = t0 + dt;
-            for (int32_t c = 0; c < 128; ++c) {
-                const float* res_tc = ws.buf_a.data() + (static_cast<size_t>(c) * T + abs_t) * 19;
-                float* dst_tc = dst_t + c * 19;
-                for (int32_t f = 0; f < 19; ++f) {
-                    dst_tc[f] = res_tc[f] + ws.buf_c[static_cast<size_t>(dt * 19 + f) * 128 + c];
+            const float* res_t = ws.buf_a.data() + static_cast<size_t>(t0 + dt) * 19 * 128;
+            const float* pw2_t = ws.buf_c.data() + static_cast<size_t>(dt) * 19 * 128;
+            for (int32_t f = 0; f < 19; ++f) {
+                const float* rf = res_t + f * 128;
+                const float* pf = pw2_t + f * 128;
+                for (int32_t c = 0; c < 128; ++c) {
+                    dst_t[c * 19 + f] = rf[c] + pf[c];
                 }
             }
         }

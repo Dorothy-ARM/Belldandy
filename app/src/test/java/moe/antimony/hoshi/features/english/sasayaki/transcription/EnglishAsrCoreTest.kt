@@ -247,19 +247,19 @@ class EnglishAsrCoreTest {
             SasayakiTranscriptionPreset.Light,
             availableProcessors = 8,
         )
-        assertEquals(1, light8.workerCount)
+        assertEquals(2, light8.workerCount)
 
         val balanced8 = EnglishZipformerTranscriptionBackend.parallelismForPreset(
             SasayakiTranscriptionPreset.Balanced,
             availableProcessors = 8,
         )
-        assertEquals(2, balanced8.workerCount)
+        assertEquals(4, balanced8.workerCount)
 
         val fast8 = EnglishZipformerTranscriptionBackend.parallelismForPreset(
             SasayakiTranscriptionPreset.Fast,
             availableProcessors = 8,
         )
-        assertEquals(4, fast8.workerCount)
+        assertEquals(6, fast8.workerCount)
 
         val fast2 = EnglishZipformerTranscriptionBackend.parallelismForPreset(
             SasayakiTranscriptionPreset.Fast,

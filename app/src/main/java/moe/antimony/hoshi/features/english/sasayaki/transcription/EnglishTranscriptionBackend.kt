@@ -403,21 +403,26 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
             val cores = availableProcessors.coerceAtLeast(1)
             return when (preset) {
                 SasayakiTranscriptionPreset.Light -> EnglishParallelismConfig(
-                    workerCount = 1,
+                    workerCount = if (cores >= 4) 2 else 1,
                     intraOpThreads = 1,
                 )
                 SasayakiTranscriptionPreset.Balanced -> EnglishParallelismConfig(
-                    workerCount = if (cores >= 4) 2 else 1,
-                    intraOpThreads = if (cores >= 2) 2 else 1,
-                )
-                SasayakiTranscriptionPreset.Fast -> EnglishParallelismConfig(
                     workerCount = when {
                         cores >= 8 -> 4
                         cores >= 4 -> 3
                         cores >= 2 -> 2
                         else -> 1
                     },
-                    intraOpThreads = if (cores >= 8) 2 else 1,
+                    intraOpThreads = 1,
+                )
+                SasayakiTranscriptionPreset.Fast -> EnglishParallelismConfig(
+                    workerCount = when {
+                        cores >= 8 -> 6
+                        cores >= 4 -> 4
+                        cores >= 2 -> 2
+                        else -> 1
+                    },
+                    intraOpThreads = 1,
                 )
             }
         }
