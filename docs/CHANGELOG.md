@@ -10,16 +10,16 @@ Release notes for v1.4.0 and earlier are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARC
 - In English lookups, tap a sense number to select just that definition for Anki, or select text to override it with `{selection-or-sense}`.
 - English profiles can use [Lapis-EN](../templates/Lapis-EN/README.md) or Lapis with IPA readings and a focused definition.
 - Selecting Lapis-EN in an English profile applies its recommended fields over an unchanged built-in preset and keeps custom mappings.
-- Lapis-EN shows the source sentence above the definition (with optional `ShortSentence` front-card toggle that expands the full sentence) and keeps audio controls beside the reading on mobile.
+- Lapis-EN shows the source sentence above the definition (with optional `ShortSentence` front-card toggle that expands the full sentence), groups IPA readings by accent flag, and labels Word/Sentence audio controls cleanly across header, fixed, and inline layouts.
 - Direct Lapis-EN exports slim dictionary CSS and redundant markup without dropping definition text, preserve conditional/adaptive dictionary styles and focused-sense wrappers, deduplicate repeated first-dictionary pages before omitting reference tabs, and skip the confirmation dialog when a very large entry still needs reduction.
 - English lookups keep the complete sentence across wrapped lines in EPUB paragraphs and highlight the tapped occurrence.
 - English profiles can transcribe audiobooks offline on 64-bit devices using the built-in Verdandi engine (downloading a ~10.4 MiB ZipFA model on first use), align speech directly to publication EPUB text with 20 ms word boundaries, UK/US spelling and small-number normalization, pause-aware timing, readability duration floors, and local CTC acoustic gap refinement (including on re-match), resume from saved progress without overwriting an existing completed match on pause, export generated subtitles as SRT, and restore previously imported subtitles.
-- English profiles apply English-friendly hyphenation and line-wrapping in horizontal reading without changing Japanese layout, and offer a one-tap English typography preset when an English profile inherits a Japanese font or vertical layout.
-- English statistics now infer Japanese and Korean titles for older untagged books, keep remaining untagged books visible under **Unclassified** with local per-book and bulk language assignment, and display per-language character/word breakdowns so totals always reconcile with **All Languages**.
+- English profiles apply English-friendly left alignment, line-height inheritance, hyphenation, and line-wrapping to body prose in horizontal reading without altering Japanese layout or centered/right-aligned headings and verse, and offer a one-tap English typography preset with comfortable font size and margins.
+- Multilingual statistics infer Japanese and Korean titles for older untagged books, keep remaining untagged books visible under **Unclassified** with local per-book and bulk language assignment, display English exclusively in words and Japanese exclusively in characters, and summarize **All Languages** by reading duration with per-language breakdowns.
 
 ### Changed
 
-- Japanese profiles use the original Hoshi statistics dashboard and subtitle import behavior. Switch to an English profile to use language filters and English subtitle alignment.
+- Pure Japanese setups without an English profile continue to use the original Hoshi statistics dashboard and subtitle import behavior. Once an English profile exists, Statistics defaults to the active global profile's language (Japanese or English) so English reading never mixes into Japanese totals.
 - English phrase lookup recognizes dictionary abbreviations such as sb and sth, and avoids joining verbs to particles across relative clauses.
 - Belldandy hides in-app update controls and sponsor links in Settings; updates are installed directly from GitHub Releases.
 - Outside English profiles, **Fetch decks and note types** warns you before resetting decks, note types and field mappings to the Hoshi defaults.
@@ -33,7 +33,7 @@ Release notes for v1.4.0 and earlier are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARC
 - Japanese lookups scan across line break tags again and clear the selected dictionary when returning through popup history.
 - Japanese profiles use the original subtitle matching and sentence audio rules even when a chapter contains English dialogue.
 - English dictionary exports now include all definitions when entries from the same dictionary are non-contiguous, word selection keeps accented words intact and stops sentences at blank lines across inline formatting, and exported Anki sentence audio no longer pulls in distant cues whose text appears inside another word.
-- English audiobook transcription now keeps saved progress across audio with slightly inaccurate duration headers or silence-only pauses, rejects truncated short audio instead of marking it complete, reverts the reader to existing subtitles if final alignment fails, reports failed speech-model deletions, and will not overwrite Japanese transcription matches when restoring an external subtitle backup.
+- English audiobook transcription now keeps saved progress across audio with slightly inaccurate duration headers or silence-only pauses, rejects truncated short audio instead of marking it complete, reverts the reader to existing subtitles if final alignment fails, reports failed speech-model deletions, recovers chapter openings after large front-matter/TOC skips or long audio interludes without pulling in TOC decoys, and will not overwrite Japanese transcription matches when restoring an external subtitle backup.
 - Manual language overrides for untitled books in English statistics now persist and apply cleanly without carrying over to a different book in the same folder.
 
 ## [v1.6.0] - 2026-12-21
