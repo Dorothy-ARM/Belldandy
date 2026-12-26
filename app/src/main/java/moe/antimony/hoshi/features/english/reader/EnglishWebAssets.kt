@@ -13,18 +13,7 @@ internal fun ReaderWebAssets.forProfile(
     typographyPolicy: EnglishTypographyPolicy = EnglishTypographyPolicy.Disabled,
 ): ReaderWebAssets =
     if (profile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
-        val scripts = EnglishScripts.load(context)
-        val extraCss = when {
-            !typographyPolicy.enabled -> null
-            typographyPolicy.automaticHyphenation -> scripts.typographyJustifyCss
-            typographyPolicy.paragraphTextWrapPretty -> scripts.typographyRaggedCss
-            else -> null
-        }
-        copy(
-            languageAssets = scripts.languages,
-            selectionJs = scripts.selection,
-            readerCss = if (extraCss != null) "$readerCss\n$extraCss" else readerCss,
-        )
+        EnglishScripts.load(context).readerAssetsFor(this, typographyPolicy)
     } else this
 
 internal fun englishTypographyScript(
@@ -40,13 +29,7 @@ internal fun englishTypographyScript(
 
 internal fun LookupPopupAssets.forProfile(context: Context, profile: ContentLanguageProfile): LookupPopupAssets =
     if (profile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
-        val scripts = EnglishScripts.load(context)
-        copy(
-            languageAssets = scripts.languages,
-            selectionJs = scripts.selection,
-            popupJs = scripts.popup,
-            popupCss = scripts.css,
-        )
+        EnglishScripts.load(context).popupAssetsFor(this)
     } else this
 
 private class EnglishScripts(context: Context) {
@@ -60,6 +43,57 @@ private class EnglishScripts(context: Context) {
     val typographyJs by lazy { read("english/reader/typography.js") }
     val languages = SelectionLanguageAssets { name ->
         read(if (name == "selection-en.js") "english/shared/$name" else "hoshi-web/shared/$name")
+    }
+
+    private enum class ReaderVariant { Disabled, Ragged, Justify }
+
+    private val cacheLock = Any()
+    private var cachedReaderBase: ReaderWebAssets? = null
+    private val cachedReaderVariants = arrayOfNulls<ReaderWebAssets>(ReaderVariant.entries.size)
+    private var cachedPopupBase: LookupPopupAssets? = null
+    private var cachedPopupSnapshot: LookupPopupAssets? = null
+
+    /**
+     * Memoizes immutable English [ReaderWebAssets] snapshots per base instance identity so
+     * [ReaderWebAssets.paginationSource] stays compiled once per process just like upstream HSA.
+     */
+    fun readerAssetsFor(base: ReaderWebAssets, typographyPolicy: EnglishTypographyPolicy): ReaderWebAssets {
+        val variant = when {
+            !typographyPolicy.enabled -> ReaderVariant.Disabled
+            typographyPolicy.automaticHyphenation -> ReaderVariant.Justify
+            typographyPolicy.paragraphTextWrapPretty -> ReaderVariant.Ragged
+            else -> ReaderVariant.Disabled
+        }
+        synchronized(cacheLock) {
+            if (cachedReaderBase !== base) {
+                cachedReaderBase = base
+                cachedReaderVariants.fill(null)
+            }
+            cachedReaderVariants[variant.ordinal]?.let { return it }
+            val extraCss = when (variant) {
+                ReaderVariant.Disabled -> null
+                ReaderVariant.Justify -> typographyJustifyCss
+                ReaderVariant.Ragged -> typographyRaggedCss
+            }
+            return base.copy(
+                languageAssets = languages,
+                selectionJs = selection,
+                readerCss = if (extraCss != null) "${base.readerCss}\n$extraCss" else base.readerCss,
+            ).also { cachedReaderVariants[variant.ordinal] = it }
+        }
+    }
+
+    fun popupAssetsFor(base: LookupPopupAssets): LookupPopupAssets = synchronized(cacheLock) {
+        if (cachedPopupBase === base) {
+            cachedPopupSnapshot?.let { return it }
+        }
+        cachedPopupBase = base
+        base.copy(
+            languageAssets = languages,
+            selectionJs = selection,
+            popupJs = popup,
+            popupCss = css,
+        ).also { cachedPopupSnapshot = it }
     }
 
     companion object {

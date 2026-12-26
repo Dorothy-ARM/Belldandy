@@ -125,7 +125,7 @@ import moe.antimony.hoshi.features.english.sasayaki.transcription.EnglishTranscr
 import moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionViewModel
 import moe.antimony.hoshi.features.sasayaki.SasayakiSubtitleExportHost
 import moe.antimony.hoshi.features.sasayaki.SasayakiSubtitleExportViewModel
-import moe.antimony.hoshi.features.english.sasayaki.transcription.rememberEnglishTranscriptionState
+import moe.antimony.hoshi.features.english.sasayaki.transcription.rememberEnglishTranscriptionRunning
 import moe.antimony.hoshi.features.sasayaki.rememberSasayakiTranscriptionState
 import moe.antimony.hoshi.features.sasayaki.SasayakiMatchDependencies
 import moe.antimony.hoshi.features.sasayaki.sasayakiDefaultSheetTab
@@ -264,7 +264,7 @@ fun ReaderWebView(
             pendingSasayakiMatchUpdate = PendingSasayakiMatchUpdate(data)
         },
     )
-    val englishTranscriptionState: EnglishTranscriptionUiState = rememberEnglishTranscriptionState(
+    val englishTranscriptionRunning: Boolean = rememberEnglishTranscriptionRunning(
         enabled = isEnglishContentProfile,
         root = bookRoot,
         audioRepository = sasayakiAudioRepository,
@@ -390,11 +390,14 @@ fun ReaderWebView(
     val noAudioFoundText = stringResource(R.string.audio_no_audio_found)
     val audioLoadingText = stringResource(R.string.loading)
     val popupAudioSettings = audioSettings.withLocalizedSourceNames()
-    val popupAnkiSettingsKey: Any = if (popupContentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
-        ankiUiState.englishPopupSettings
-    } else {
-        ankiUiState.popupSettings
+    val englishPopupAnkiSettings = remember(ankiUiState, popupContentLanguageProfile) {
+        if (popupContentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
+            ankiUiState.englishPopupSettings
+        } else {
+            null
+        }
     }
+    val popupAnkiSettingsKey: Any = englishPopupAnkiSettings ?: ankiUiState.popupSettings
     val readerPopupIframeDocument = remember(
         dictionaryStyles,
         dictionarySettings,
@@ -426,6 +429,7 @@ fun ReaderWebView(
             noAudioFoundText = noAudioFoundText,
             audioLoadingText = audioLoadingText,
             ankiState = ankiUiState,
+            englishAnkiSettings = englishPopupAnkiSettings,
             fontFaceCss = fontManager.popupFontFaceCss(),
             popupScale = effectiveSettings.popupScale,
             contentLanguageProfile = popupContentLanguageProfile,
@@ -2013,7 +2017,7 @@ fun ReaderWebView(
         keepScreenOnWhileReading = effectiveSettings.keepScreenOnWhileReading,
         sasayakiIsPlaying = sasayakiPlayer?.isPlaying == true || ttsState.playing,
         sasayakiAutoScroll = sasayakiSettings.autoScroll,
-    ) || sasayakiTranscriptionState.running || englishTranscriptionState.running
+    ) || sasayakiTranscriptionState.running || englishTranscriptionRunning
     DisposableEffect(context, keepScreenOn) {
         val window = context.findActivity()?.window
         if (keepScreenOn) {
@@ -2599,14 +2603,16 @@ fun ReaderWebView(
                 onDismiss = stateHolder::dismissAppearance,
             )
         }
-        EnglishTypographyRecommendationHost(
-            context = context,
-            profileId = profileState.effectiveProfile.id,
-            profile = contentLanguageProfile,
-            bookLanguage = book.language,
-            settings = readerSettings,
-            onApplyPreset = onReaderSettingsChange,
-        )
+        if (isEnglishContentProfile) {
+            EnglishTypographyRecommendationHost(
+                context = context,
+                profileId = profileState.effectiveProfile.id,
+                profile = contentLanguageProfile,
+                bookLanguage = book.language,
+                settings = readerSettings,
+                onApplyPreset = onReaderSettingsChange,
+            )
+        }
         if (showDisplaySettings) {
             DisplaySettingsSheet(onDismiss = stateHolder::dismissDisplaySettings)
         }
@@ -2705,6 +2711,7 @@ fun ReaderWebView(
                     SettingsContent(sasayakiSettingsState, Modifier.fillMaxWidth().weight(1f), { sasayakiLoadAttempt++ }) {}
                 }
             } else {
+                val englishTranscriptionState: EnglishTranscriptionUiState by englishTranscriptionViewModel.uiState.collectAsStateWithLifecycle()
                 SasayakiSheet(
                     player = requireNotNull(sasayakiPlayer),
                     audioRepository = sasayakiAudioRepository,

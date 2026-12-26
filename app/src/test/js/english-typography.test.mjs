@@ -149,3 +149,22 @@ test('marks justified .tx and leaf div prose while preserving .txc centered, .ex
     assert.equal(plainP.getAttribute('data-belldandy-prose'), null);
     assert.equal(tx.getAttribute('data-belldandy-prose'), '1');
 });
+
+test('preserves nested lang="en" recovery inside lang="ja" containers', () => {
+    const chapter = makeElement('section', { attrs: { 'data-hoshi-chapter': '0' } });
+    const jpContainer = makeElement('div', { attrs: { lang: 'ja' }, parent: chapter });
+    const jpPara = makeElement('p', { text: '日本語の解説。', parent: jpContainer, computedAlign: 'justify' });
+    const nestedEnPara = makeElement('p', { text: 'Quoted English prose inside Japanese note.', attrs: { lang: 'en' }, parent: jpContainer, computedAlign: 'justify' });
+
+    const { doc, win } = runTypography({
+        bodyLang: '',
+        langNodes: [jpContainer, nestedEnPara],
+        candidates: [jpContainer, jpPara, nestedEnPara],
+    });
+
+    assert.equal(jpContainer.getAttribute('data-belldandy-prose'), null);
+    assert.equal(jpPara.getAttribute('data-belldandy-prose'), null);
+    assert.equal(nestedEnPara.getAttribute('data-belldandy-prose'), '1');
+    assert.equal(win.belldandyApplyEnglishTypography(doc, win, true), 1);
+    assert.equal(nestedEnPara.getAttribute('data-belldandy-prose'), '1');
+});
