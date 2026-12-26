@@ -23,12 +23,15 @@ struct verdandi_handle {
     std::vector<std::unique_ptr<verdandi::ZipformerWorkspace>> free_ws;
 
     std::unique_ptr<verdandi::ZipformerWorkspace> acquire_ws() {
-        std::lock_guard<std::mutex> lock(ws_mutex);
-        if (!free_ws.empty()) {
-            auto ws = std::move(free_ws.back());
-            free_ws.pop_back();
-            return ws;
+        {
+            std::lock_guard<std::mutex> lock(ws_mutex);
+            if (!free_ws.empty()) {
+                auto ws = std::move(free_ws.back());
+                free_ws.pop_back();
+                return ws;
+            }
         }
+        // Allocate and reserve workspace outside ws_mutex so concurrent workers never serialize on page faults.
         auto ws = std::make_unique<verdandi::ZipformerWorkspace>();
         ws->reserve_default();
         return ws;

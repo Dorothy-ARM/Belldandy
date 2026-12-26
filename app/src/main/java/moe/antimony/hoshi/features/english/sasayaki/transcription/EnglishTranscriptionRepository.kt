@@ -4,21 +4,30 @@ import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.di.ApplicationScope
 import moe.antimony.hoshi.di.DefaultDispatcher
+import moe.antimony.hoshi.di.FilesDir
 import moe.antimony.hoshi.di.IoDispatcher
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.SasayakiMatchData
 import moe.antimony.hoshi.epub.SasayakiMatchSource
 import moe.antimony.hoshi.features.sasayaki.transcription.SasayakiRuntimeRepository
+import moe.antimony.hoshi.features.sync.SyncStorage
 
 internal interface EnglishTranscriptionAlignmentSession {
     suspend fun alignIncremental(segments: List<EnglishTranscribedSegment>): SasayakiMatchData
@@ -27,8 +36,11 @@ internal interface EnglishTranscriptionAlignmentSession {
 
 internal interface EnglishTranscriptionRepository {
     suspend fun bookFingerprint(root: File): String?
+    suspend fun strictBookFingerprint(root: File): String? = bookFingerprint(root)
     suspend fun loadState(root: File): EnglishTranscriptCheckpointState?
+    suspend fun hasAnyTranscriptFiles(root: File): Boolean = false
     suspend fun loadTranscript(root: File): LoadedEnglishTranscript?
+    suspend fun loadTranscript(root: File, expectedEpubFingerprint: String?): LoadedEnglishTranscript? = loadTranscript(root)
     suspend fun prepareLog(root: File, existing: EnglishTranscriptCheckpointState?): Long
     suspend fun commitBatch(
         root: File,
@@ -53,11 +65,14 @@ internal object EnglishTranscriptionMatchStorage {
 
     internal fun readExistingMatchStrict(root: File): SasayakiMatchData? {
         val file = File(root, SASAYAKI_MATCH_FILE_NAME)
-        if (!file.exists()) return null
-        if (!file.isFile) {
-            throw IOException("Expected regular match file at ${file.absolutePath}")
+        val text = try {
+            Files.readAllBytes(file.toPath()).toString(Charsets.UTF_8)
+        } catch (_: NoSuchFileException) {
+            return null
+        } catch (error: Exception) {
+            throw IOException("Failed to read existing match file at ${file.absolutePath}", error)
         }
-        return matchJson.decodeFromString(SasayakiMatchData.serializer(), file.readText(Charsets.UTF_8))
+        return matchJson.decodeFromString(SasayakiMatchData.serializer(), text)
     }
 
     suspend fun saveMatch(
@@ -94,7 +109,7 @@ internal object EnglishTranscriptionMatchStorage {
                         pendingReplacedMatchSha256 = null,
                     )
                 } else if (existing.source == SasayakiMatchSource.Transcription && nextSha != null) {
-                    val existingBackup = store.loadPreviousMatchBackupEntry(root, expectedEpubFingerprint = epubFingerprint)
+                    val existingBackup = store.loadPreviousMatchBackupEntryStrict(root, expectedEpubFingerprint = epubFingerprint)
                     val existingSha = store.matchSha256(existing)
                     if (existingBackup != null && existingBackup.hasOwnershipHash && existingBackup.matchesCurrent(existingSha)) {
                         // Two-phase transition: accept both old and new English match hashes before writing
@@ -210,13 +225,40 @@ internal class AndroidEnglishTranscriptionRepository @Inject constructor(
 ) : EnglishTranscriptionRepository {
     private val store = EnglishTranscriptStore(resources.transcriptsRoot)
 
-    override suspend fun bookFingerprint(root: File): String? = withContext(ioDispatcher) {
-        if (!root.isDirectory) return@withContext null
-        val metadataId = runCatching { books.loadMetadata(root)?.id }.getOrNull().orEmpty()
-        val epub = runCatching { books.epubFile(root) }.getOrNull()
-        val epubKey = epub?.let { "${it.name}:${it.length()}:${it.lastModified()}" }.orEmpty()
+    override suspend fun strictBookFingerprint(root: File): String? = withContext(ioDispatcher) {
+        if (!root.isDirectory) {
+            throw IOException("Book directory unavailable: ${root.absolutePath}")
+        }
+        // Fail closed if metadata.json exists on disk but fails to read/parse.
+        val hasMetadataFile = try {
+            Files.readAttributes(File(root, "metadata.json").toPath(), BasicFileAttributes::class.java).isRegularFile
+        } catch (_: NoSuchFileException) {
+            false
+        }
+        val metadata = books.loadMetadata(root)
+        if (hasMetadataFile && metadata == null) {
+            throw IOException("Failed to read book metadata at ${root.absolutePath}")
+        }
+        val metadataId = metadata?.id.orEmpty()
+        val epub = books.epubFile(root, metadata)
+        if (epub == null) {
+            // Confirm book directory is readable so a transient listFiles() failure never looks like "no EPUB".
+            Files.newDirectoryStream(root.toPath()).use { }
+        }
+        val epubKey = epub?.let { file ->
+            val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+            if (!attrs.isRegularFile) {
+                throw IOException("Expected regular EPUB file at ${file.absolutePath}")
+            }
+            "${file.name}:${attrs.size()}:${attrs.lastModifiedTime().toMillis()}"
+        }.orEmpty()
         val combined = "$metadataId|$epubKey"
         combined.takeIf { it != "|" }
+    }
+
+    override suspend fun bookFingerprint(root: File): String? = withContext(ioDispatcher) {
+        if (!root.isDirectory) return@withContext null
+        runCatching { strictBookFingerprint(root) }.getOrNull()
     }
 
     override suspend fun loadState(root: File): EnglishTranscriptCheckpointState? = withContext(ioDispatcher) {
@@ -224,9 +266,19 @@ internal class AndroidEnglishTranscriptionRepository @Inject constructor(
         store.loadState(root, expectedEpubFingerprint = fp)
     }
 
-    override suspend fun loadTranscript(root: File): LoadedEnglishTranscript? = withContext(ioDispatcher) {
-        val fp = bookFingerprint(root)
-        store.load(root, expectedEpubFingerprint = fp)
+    override suspend fun hasAnyTranscriptFiles(root: File): Boolean = withContext(ioDispatcher) {
+        store.hasAnyCheckpointFiles(root)
+    }
+
+    override suspend fun loadTranscript(root: File): LoadedEnglishTranscript? =
+        loadTranscript(root, expectedEpubFingerprint = strictBookFingerprint(root))
+
+    override suspend fun loadTranscript(
+        root: File,
+        expectedEpubFingerprint: String?,
+    ): LoadedEnglishTranscript? = withContext(ioDispatcher) {
+        runCatching { store.pruneOrphanedBookData(root.parentFile) }
+        store.loadStrict(root, expectedEpubFingerprint = expectedEpubFingerprint)
     }
 
     override suspend fun prepareLog(root: File, existing: EnglishTranscriptCheckpointState?): Long =
@@ -262,7 +314,7 @@ internal class AndroidEnglishTranscriptionRepository @Inject constructor(
                 store = store,
                 root = root,
                 match = match,
-                epubFingerprint = bookFingerprint(root),
+                epubFingerprint = strictBookFingerprint(root),
                 isFinalPass = isFinalPass,
             )
         }
@@ -315,4 +367,45 @@ internal class AndroidEnglishTranscriptionRepository @Inject constructor(
     override suspend fun downloadedModelBytes(): Long = resources.downloadedModelBytes()
 
     override suspend fun deleteDownloadedModels(): Boolean = resources.deleteDownloadedModels()
+}
+
+/**
+ * Process-wide lifecycle observer that reclaims orphaned English transcript directories on app
+ * startup and whenever books are permanently deleted (`SyncStorage.booksChanged`), even if the
+ * user deletes their last transcribed book and never starts another English transcription.
+ */
+@Singleton
+internal class EnglishTranscriptOrphanCleanup internal constructor(
+    private val transcriptsRoot: File,
+    private val booksDir: File,
+    private val booksChanged: kotlinx.coroutines.flow.Flow<Int>,
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher,
+) {
+    @Inject
+    constructor(
+        resources: EnglishTranscriptionResources,
+        @FilesDir filesDir: File,
+        syncStorage: SyncStorage,
+        @ApplicationScope scope: CoroutineScope,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    ) : this(
+        transcriptsRoot = resources.transcriptsRoot,
+        booksDir = File(filesDir, "Books"),
+        booksChanged = syncStorage.booksChanged,
+        scope = scope,
+        ioDispatcher = ioDispatcher,
+    )
+
+    private val started = AtomicBoolean(false)
+
+    fun start() {
+        if (!started.compareAndSet(false, true)) return
+        val store = EnglishTranscriptStore(transcriptsRoot)
+        scope.launch(ioDispatcher) {
+            booksChanged.collect {
+                runCatching { store.pruneOrphanedBookData(booksDir) }
+            }
+        }
+    }
 }

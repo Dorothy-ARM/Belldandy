@@ -15,6 +15,34 @@ import moe.antimony.hoshi.epub.SasayakiPlaybackData
 import moe.antimony.hoshi.features.sasayaki.SasayakiAudioRepository
 import moe.antimony.hoshi.features.sasayaki.SasayakiPlaybackSource
 
+/**
+ * Binds [EnglishTranscriptionViewModel] for the active reader book and returns only the coarse
+ * `running` flag so background transcription progress ticks never recompose the reader while the
+ * audiobook sheet is closed.
+ */
+@Composable
+internal fun rememberEnglishTranscriptionRunning(
+    enabled: Boolean,
+    root: File?,
+    audioRepository: SasayakiAudioRepository?,
+    playback: SasayakiPlaybackData?,
+    viewModel: EnglishTranscriptionViewModel,
+    onMatchUpdated: (SasayakiMatchData?) -> Unit,
+    matchSource: SasayakiMatchSource? = null,
+): Boolean {
+    BindEnglishTranscription(
+        enabled = enabled,
+        root = root,
+        audioRepository = audioRepository,
+        playback = playback,
+        viewModel = viewModel,
+        onMatchUpdated = onMatchUpdated,
+        matchSource = matchSource,
+    )
+    val running by viewModel.isRunning.collectAsStateWithLifecycle()
+    return running
+}
+
 /** Reader owns this binding for English books even when the audiobook sheet is closed. */
 @Composable
 internal fun rememberEnglishTranscriptionState(
@@ -26,6 +54,29 @@ internal fun rememberEnglishTranscriptionState(
     onMatchUpdated: (SasayakiMatchData?) -> Unit,
     matchSource: SasayakiMatchSource? = null,
 ): EnglishTranscriptionUiState {
+    BindEnglishTranscription(
+        enabled = enabled,
+        root = root,
+        audioRepository = audioRepository,
+        playback = playback,
+        viewModel = viewModel,
+        onMatchUpdated = onMatchUpdated,
+        matchSource = matchSource,
+    )
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    return state
+}
+
+@Composable
+private fun BindEnglishTranscription(
+    enabled: Boolean,
+    root: File?,
+    audioRepository: SasayakiAudioRepository?,
+    playback: SasayakiPlaybackData?,
+    viewModel: EnglishTranscriptionViewModel,
+    onMatchUpdated: (SasayakiMatchData?) -> Unit,
+    matchSource: SasayakiMatchSource?,
+) {
     val currentOnMatchUpdated by rememberUpdatedState(onMatchUpdated)
     LaunchedEffect(enabled, root, audioRepository, playback?.audioUri, playback?.audioFileName, viewModel, matchSource) {
         if (!enabled || root == null) {
@@ -42,6 +93,4 @@ internal fun rememberEnglishTranscriptionState(
         }
         viewModel.bind(root, source, matchSource) { currentOnMatchUpdated(it) }
     }
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    return state
 }

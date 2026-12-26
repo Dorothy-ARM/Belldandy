@@ -86,11 +86,14 @@ internal class EnglishTranscriptionViewModel internal constructor(
     private val scope get() = coroutineScope ?: viewModelScope
     private val _uiState = MutableStateFlow(EnglishTranscriptionUiState(abiSupported = coordinator.isAbiSupported))
     val uiState = _uiState.asStateFlow()
+    private val _isRunning = MutableStateFlow(false)
+    val isRunning = _isRunning.asStateFlow()
 
     private var root: File? = null
     private var source: String? = null
     private var hasSelectedMode = false
     private var transcript: TranscriptSummary? = null
+    private var hasOnDiskTranscriptFiles = false
     private var hasPreviousBackup = false
     private var downloadedModelBytes = 0L
     private var onMatchUpdated: ((SasayakiMatchData?) -> Unit)? = null
@@ -144,9 +147,12 @@ internal class EnglishTranscriptionViewModel internal constructor(
         if (this.root != root) {
             this.root?.let(coordinator::pause)
             startJob?.cancel()
+            loadJob?.cancel()
+            ++loadGeneration
             this.root = root
             hasSelectedMode = false
             transcript = null
+            hasOnDiskTranscriptFiles = false
             hasPreviousBackup = false
             localError = null
             observedRevision = coordinator.state.value.revision
@@ -154,6 +160,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
             wasRunning = false
             pushedIncrementalMatch = false
             _uiState.value = EnglishTranscriptionUiState(abiSupported = coordinator.isAbiSupported)
+            _isRunning.value = false
             if (root != null) {
                 loadBookState(root)
                 coordinator.state.value.takeIf { it.root == root && it.running }?.match?.let {
@@ -245,11 +252,14 @@ internal class EnglishTranscriptionViewModel internal constructor(
             try {
                 if (coordinator.clear(activeRoot) && root == activeRoot) {
                     transcript = null
+                    hasOnDiskTranscriptFiles = false
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showError(error, EnglishTranscriptionFailureKind.Storage, "clear_transcript")
+                if (root == activeRoot) {
+                    showError(error, EnglishTranscriptionFailureKind.Storage, "clear_transcript")
+                }
             } finally {
                 if (root == activeRoot) {
                     _uiState.value = _uiState.value.copy(isUpdating = false)
@@ -278,7 +288,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
             try {
                 val deleteResult = coordinator.deleteDownloadedModels()
                 downloadedModelBytes = repository.downloadedModelBytes()
-                if (deleteResult == EnglishModelDeleteResult.Failed) {
+                if (deleteResult == EnglishModelDeleteResult.Failed && root == activeRoot) {
                     showError(
                         IOException("Unable to delete downloaded English speech model files."),
                         EnglishTranscriptionFailureKind.Storage,
@@ -288,7 +298,9 @@ internal class EnglishTranscriptionViewModel internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showError(error, EnglishTranscriptionFailureKind.Storage, "delete_model")
+                if (root == activeRoot) {
+                    showError(error, EnglishTranscriptionFailureKind.Storage, "delete_model")
+                }
             } finally {
                 if (root == activeRoot) {
                     _uiState.value = _uiState.value.copy(isUpdating = false)
@@ -313,7 +325,9 @@ internal class EnglishTranscriptionViewModel internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showError(error, EnglishTranscriptionFailureKind.Storage, "restore_previous_match")
+                if (root == activeRoot) {
+                    showError(error, EnglishTranscriptionFailureKind.Storage, "restore_previous_match")
+                }
             } finally {
                 if (root == activeRoot) {
                     _uiState.value = _uiState.value.copy(isUpdating = false)
@@ -330,6 +344,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
         loadJob = scope.launch {
             try {
                 val loaded = repository.loadState(activeRoot)
+                val hasDiskFiles = loaded != null || repository.hasAnyTranscriptFiles(activeRoot)
                 val canRestoreBackup = repository.hasRestorablePreviousSubtitles(activeRoot)
                 val modelBytes = repository.downloadedModelBytes()
                 val persistedMatch = if (revertMatchToPersisted) {
@@ -347,6 +362,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
                             isComplete = it.complete,
                         )
                     }
+                    hasOnDiskTranscriptFiles = hasDiskFiles
                     hasPreviousBackup = canRestoreBackup
                     downloadedModelBytes = modelBytes
                     if (revertMatchToPersisted && root == activeRoot) {
@@ -380,7 +396,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
             !hasSelectedMode && savedProgress != null -> SasayakiMatchMode.Transcription
             else -> _uiState.value.mode
         }
-        _uiState.value = _uiState.value.copy(
+        val nextState = _uiState.value.copy(
             mode = mode,
             stage = runningTask?.stage ?: SasayakiTranscriptionStage.Idle,
             through = progress?.through ?: savedProgress?.through ?: 0.0,
@@ -388,11 +404,14 @@ internal class EnglishTranscriptionViewModel internal constructor(
             download = runningTask?.download ?: 0.0,
             downloadBytes = runningTask?.downloadBytes ?: 0L,
             remainingSeconds = runningTask?.remainingSeconds,
-            hasTranscript = runningTask?.hasTranscript == true || transcript != null,
+            hasTranscript = runningTask?.hasTranscript == true || transcript != null || hasOnDiskTranscriptFiles,
             transcriptComplete = savedProgress?.isComplete == true,
             hasSource = source != null,
-            transcriptMatchesSource = transcript == null ||
-                (transcript?.source == source && transcript?.modelId == coordinator.modelId),
+            transcriptMatchesSource = if (transcript != null) {
+                transcript?.source == source && transcript?.modelId == coordinator.modelId
+            } else {
+                !hasOnDiskTranscriptFiles
+            },
             busyElsewhere = japaneseRunning || (task.running && ownTask == null),
             anyEnglishRunning = task.running,
             abiSupported = coordinator.isAbiSupported,
@@ -400,6 +419,8 @@ internal class EnglishTranscriptionViewModel internal constructor(
             downloadedModelBytes = downloadedModelBytes,
             error = localError ?: ownTask?.error,
         )
+        _uiState.value = nextState
+        _isRunning.value = nextState.running
     }
 
     private fun showError(error: Throwable, kind: EnglishTranscriptionFailureKind, stage: String) {

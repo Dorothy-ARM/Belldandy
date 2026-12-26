@@ -247,13 +247,19 @@ class EnglishTranscriptionCoordinatorTest {
     }
 
     @Test
-    fun bookDeletionCancelsRunningTranscriptionSuppressesFinalWriteAndClearsBookData() = runTest {
+    fun bookWorkRegistryDeleteCancelsTranscriptionSuppressesFinalWriteAndPreservesExistingBackupAndCheckpoint() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val appScope = TestScope(dispatcher)
         val tempDir = Files.createTempDirectory("en-asr-del-test").toFile()
         try {
             val bookRoot = File(tempDir, "book").apply { mkdirs() }
             val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val priorSrt = SasayakiMatchData(
+                matches = listOf(SasayakiMatch("0", 0.0, 2.0, "Prior SRT", 0, 0, 9)),
+                unmatched = 0,
+                source = SasayakiMatchSource.Subtitles,
+            )
+            store.savePreviousMatchBackup(bookRoot, priorSrt, epubFingerprint = "test-fp", replacedMatchSha256 = "sha-old")
             val savedMatches = ArrayList<SasayakiMatchData>()
             val workRegistry = BookWorkRegistry()
             val holdGate = CompletableDeferred<Unit>()
@@ -278,16 +284,20 @@ class EnglishTranscriptionCoordinatorTest {
             appScope.advanceUntilIdle()
             assertTrue(enteredBackend.isCompleted)
 
-            // Trigger BookWorkRegistry deletion (simulates deleting the book).
+            // Trigger BookWorkRegistry.delete (also used for local EPUB removal, sync replacement, or aborted delete).
             workRegistry.delete(bookRoot) { }
             appScope.advanceUntilIdle()
 
             assertEquals(SasayakiTranscriptionStage.Idle, coordinator.state.value.stage)
-            assertTrue("Deleted book must not receive final match write", savedMatches.isEmpty())
+            assertTrue("Cancelled work must not receive final match write", savedMatches.isEmpty())
             assertFalse(coordinator.state.value.hasTranscript)
             assertNull(coordinator.state.value.match)
-            assertTrue("Book deletion must clean up English ASR sidecars", repo.clearAllBookDataCalls >= 1)
-            assertNull(store.load(bookRoot))
+            assertEquals("BookWorkRegistry cancel callback must not prematurely wipe book data", 0, repo.clearAllBookDataCalls)
+            assertEquals(
+                "Previous subtitle backup must survive non-permanent BookWorkRegistry.delete",
+                priorSrt,
+                store.loadPreviousMatchBackup(bookRoot, "test-fp"),
+            )
         } finally {
             tempDir.deleteRecursively()
         }
@@ -485,7 +495,8 @@ class EnglishTranscriptionCoordinatorTest {
 
         override suspend fun bookFingerprint(root: File): String? = fingerprint
         override suspend fun loadState(root: File) = store.loadState(root, expectedEpubFingerprint = fingerprint)
-        override suspend fun loadTranscript(root: File) = store.load(root, expectedEpubFingerprint = fingerprint)
+        override suspend fun hasAnyTranscriptFiles(root: File): Boolean = store.hasAnyCheckpointFiles(root)
+        override suspend fun loadTranscript(root: File) = store.loadStrict(root, expectedEpubFingerprint = fingerprint)
         override suspend fun loadCurrentMatch(root: File): SasayakiMatchData? = currentMatch
         override suspend fun prepareLog(root: File, existing: EnglishTranscriptCheckpointState?): Long {
             prepareLogCalls += 1
@@ -701,8 +712,8 @@ class EnglishTranscriptionCoordinatorTest {
             assertTrue(writes.isEmpty())
             assertNull(coordinator.state.value.error)
             assertFalse(coordinator.state.value.running)
-            assertEquals(if (delete) 1 else 0, repo.clearAllBookDataCalls)
-            assertEquals(!delete, repo.loadTranscript(root)?.isComplete == true)
+            assertEquals(0, repo.clearAllBookDataCalls)
+            assertTrue("Committed checkpoint must not be destroyed by registry cancel", repo.loadTranscript(root)?.isComplete == true)
         } finally {
             temp.deleteRecursively()
         }
@@ -982,7 +993,7 @@ class EnglishTranscriptionCoordinatorTest {
             assertTrue("Deletion must interrupt incremental alignment during pause cleanup", cleanupAlignCancelled)
             assertFalse(coordinator.state.value.running)
             assertTrue(writes.isEmpty())
-            assertEquals(1, repo.clearAllBookDataCalls)
+            assertEquals(0, repo.clearAllBookDataCalls)
         } finally {
             temp.deleteRecursively()
         }
@@ -1308,6 +1319,525 @@ class EnglishTranscriptionCoordinatorTest {
             assertTrue(finalCkpt!!.isComplete)
             assertEquals(2, finalCkpt.segments.size)
             assertEquals(107.0, finalCkpt.state.effectiveDurationSeconds!!, 1e-6)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun corruptCheckpointFailsClosedWithoutDestroyingExistingGenerationLogs() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = TestScope(dispatcher)
+        val tempDir = Files.createTempDirectory("en-asr-corrupt-ckpt").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val seg = EnglishTranscribedSegment(
+                startMs = 0L,
+                endMs = 2_000L,
+                rawStartMs = 100L,
+                rawEndMs = 1_800L,
+                tokens = listOf(" Saved", " hours", "."),
+                tokenTimesMs = listOf(120L, 600L, 1_100L),
+            )
+            val committed = store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(seg),
+                previousCommittedBytes = store.prepareLog(bookRoot, null),
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "test-en-model",
+                    source = "file:///book.m4b",
+                    durationSeconds = 20.0,
+                    resumeSample = 32_000L,
+                    throughSeconds = 2.0,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = false,
+                    epubFingerprint = "test-fp",
+                ),
+            )
+            val bookDir = store.bookDirectory(bookRoot)
+            val logFile = File(bookDir, committed.logFileName)
+            assertTrue(logFile.isFile)
+            // Corrupt state.json so loadStrict throws rather than returning null.
+            File(bookDir, "state.json").writeText("{corrupt-json", Charsets.UTF_8)
+
+            val savedMatches = ArrayList<SasayakiMatchData>()
+            val repo = FakeEnglishRepo(store = store, currentMatch = null, savedMatches = savedMatches)
+            val backend = FakeEnglishBackend(requireDownloadBytes = 0L)
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = backend,
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+            assertTrue(coordinator.start(bookRoot, "file:///book.m4b"))
+            appScope.advanceUntilIdle()
+
+            assertNotNull("Corrupt checkpoint must surface a storage error", coordinator.state.value.error)
+            assertTrue("Existing generation log file must not be pruned on load failure", logFile.isFile)
+            assertTrue(savedMatches.isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun silenceOnlyAudioIsNotPersistedAsCompleteTranscript() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = TestScope(dispatcher)
+        val tempDir = Files.createTempDirectory("en-asr-silence-only").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val savedMatches = ArrayList<SasayakiMatchData>()
+            val repo = FakeEnglishRepo(store = store, currentMatch = null, savedMatches = savedMatches)
+            val silentBackend = object : EnglishTranscriptionBackend {
+                override val modelId = "test-en-model"
+                override val isAbiSupported = true
+                override suspend fun duration(source: String) = 30.0
+                override suspend fun transcribe(
+                    source: String,
+                    fromSample: Long,
+                    preset: SasayakiTranscriptionPreset,
+                    initialVadNoiseFloorDb: Double?,
+                    onDownloadRequired: suspend (Long) -> Unit,
+                    onDownload: suspend (Double) -> Unit,
+                    onBatch: suspend (EnglishTranscriptionBatch) -> Unit,
+                ) {
+                    onBatch(EnglishTranscriptionBatch(emptyList(), 160_000L, 10.0))
+                    onBatch(EnglishTranscriptionBatch(emptyList(), 480_000L, 30.0))
+                }
+            }
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = silentBackend,
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+            assertTrue(coordinator.start(bookRoot, "file:///silent.m4b"))
+            appScope.advanceUntilIdle()
+
+            assertNotNull("Silence-only audio must surface an error", coordinator.state.value.error)
+            val state = store.loadState(bookRoot)
+            assertTrue("Silence-only audio must never be marked complete", state == null || !state.complete)
+            assertTrue(savedMatches.isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun corruptBackupRefusesOverwritingExistingTranscriptionMatch() = runTest {
+        val tempDir = Files.createTempDirectory("en-asr-backup-strict").toFile()
+        try {
+            val books = BookRepository(tempDir)
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val existingMatch = SasayakiMatchData(
+                matches = listOf(SasayakiMatch("0-0", 0.0, 2.0, "Old match", 0, 0, 9)),
+                unmatched = 0,
+                source = SasayakiMatchSource.Transcription,
+            )
+            val nextMatch = SasayakiMatchData(
+                matches = listOf(SasayakiMatch("0-0", 0.0, 2.5, "New match", 0, 0, 9)),
+                unmatched = 0,
+                source = SasayakiMatchSource.Transcription,
+            )
+            books.saveSasayakiMatch(bookRoot, existingMatch)
+            val backupDir = store.bookDirectory(bookRoot).apply { mkdirs() }
+            File(backupDir, "previous-match.json").writeText("{unreadable-backup", Charsets.UTF_8)
+
+            var failed = false
+            try {
+                EnglishTranscriptionMatchStorage.saveMatch(
+                    books = books,
+                    store = store,
+                    root = bookRoot,
+                    match = nextMatch,
+                    epubFingerprint = "fp-1",
+                    isFinalPass = true,
+                )
+            } catch (_: EnglishTranscriptionException) {
+                failed = true
+            }
+            assertTrue("Unreadable existing backup must fail closed rather than desyncing ownership hash", failed)
+            assertEquals(existingMatch, books.loadSasayakiMatch(bookRoot))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun viewModelCancelsStaleBookLoadWhenUnboundToNull() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = TestScope(dispatcher)
+        val tempDir = Files.createTempDirectory("en-asr-vm-unbind").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val releaseLoad = CompletableDeferred<Unit>()
+            val loadEntered = CompletableDeferred<Unit>()
+            val baseRepo = FakeEnglishRepo(store = store, currentMatch = null, savedMatches = ArrayList())
+            val slowRepo = object : EnglishTranscriptionRepository by baseRepo {
+                override suspend fun loadState(root: File): EnglishTranscriptCheckpointState? {
+                    loadEntered.complete(Unit)
+                    releaseLoad.await()
+                    return EnglishTranscriptCheckpointState(
+                        modelId = "test-en-model",
+                        source = "file:///book.m4b",
+                        durationSeconds = 20.0,
+                        resumeSample = 32_000L,
+                        throughSeconds = 2.0,
+                        committedSegments = 1,
+                        committedBytes = 100L,
+                        complete = false,
+                        epubFingerprint = "test-fp",
+                    )
+                }
+            }
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = FakeEnglishBackend(0L),
+                repository = slowRepo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+            val vm = EnglishTranscriptionViewModel(
+                coordinator = coordinator,
+                repository = slowRepo,
+                japaneseRunningFlow = MutableStateFlow(false),
+                isJapaneseRunning = { false },
+                coroutineScope = appScope,
+            )
+            vm.bind(bookRoot, "file:///book.m4b", null) {}
+            appScope.runCurrent()
+            assertTrue(loadEntered.isCompleted)
+
+            // Unbind to null (e.g. switched to Japanese book) before slow load completes.
+            vm.bind(null, null, null) {}
+            releaseLoad.complete(Unit)
+            appScope.advanceUntilIdle()
+
+            assertFalse("Stale load for previous book must not mark hasTranscript after unbind", vm.uiState.value.hasTranscript)
+            assertEquals(0.0, vm.uiState.value.through, 1e-6)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun silentReplacementRunPastCheckpointIntervalPreservesPriorTranscriptAndLog() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = TestScope(dispatcher)
+        val tempDir = Files.createTempDirectory("en-asr-silent-replace").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val priorSeg = EnglishTranscribedSegment(
+                startMs = 0L,
+                endMs = 2_000L,
+                rawStartMs = 100L,
+                rawEndMs = 1_800L,
+                tokens = listOf(" Valuable", " transcript", "."),
+                tokenTimesMs = listOf(120L, 600L, 1_100L),
+            )
+            val priorState = store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(priorSeg),
+                previousCommittedBytes = store.prepareLog(bookRoot, null),
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "test-en-model",
+                    source = "file:///old.m4b",
+                    durationSeconds = 30.0,
+                    resumeSample = 32_000L,
+                    throughSeconds = 2.0,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = false,
+                    epubFingerprint = "test-fp",
+                ),
+            )
+            val priorLogFile = File(store.bookDirectory(bookRoot), priorState.logFileName)
+            assertTrue(priorLogFile.isFile)
+
+            var nowNanos = 1_000_000_000L
+            val silentNewSourceBackend = object : EnglishTranscriptionBackend {
+                override val modelId = "test-en-model"
+                override val isAbiSupported = true
+                override suspend fun duration(source: String) = 60.0
+                override suspend fun transcribe(
+                    source: String,
+                    fromSample: Long,
+                    preset: SasayakiTranscriptionPreset,
+                    initialVadNoiseFloorDb: Double?,
+                    onDownloadRequired: suspend (Long) -> Unit,
+                    onDownload: suspend (Double) -> Unit,
+                    onBatch: suspend (EnglishTranscriptionBatch) -> Unit,
+                ) {
+                    // Advance past the 15s checkpoint flush interval with only silence/blank tokens.
+                    nowNanos += 20_000_000_000L
+                    onBatch(EnglishTranscriptionBatch(emptyList(), 320_000L, 20.0))
+                    nowNanos += 20_000_000_000L
+                    val blankSeg = EnglishTranscribedSegment(
+                        startMs = 20_000L,
+                        endMs = 22_000L,
+                        rawStartMs = 20_100L,
+                        rawEndMs = 21_900L,
+                        tokens = listOf("   "),
+                        tokenTimesMs = listOf(20_200L),
+                    )
+                    onBatch(EnglishTranscriptionBatch(listOf(blankSeg), 960_000L, 60.0))
+                }
+            }
+            val savedMatches = ArrayList<SasayakiMatchData>()
+            val repo = FakeEnglishRepo(store = store, currentMatch = null, savedMatches = savedMatches)
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = silentNewSourceBackend,
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { nowNanos },
+            )
+
+            // Replace source with a silent file that runs past the 15s checkpoint interval.
+            assertTrue(coordinator.start(bookRoot, "file:///silent-new.m4b"))
+            appScope.advanceUntilIdle()
+
+            assertNotNull("Silent replacement run must report an error", coordinator.state.value.error)
+            assertTrue("Prior log file must remain intact", priorLogFile.isFile)
+            val intact = store.loadStrict(bookRoot, expectedEpubFingerprint = "test-fp")
+            assertNotNull("Prior checkpoint state must NOT be overwritten by silent replacement", intact)
+            assertEquals("file:///old.m4b", intact!!.state.source)
+            assertEquals(listOf(priorSeg), intact.segments)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun viewModelExposesClearForCorruptCheckpointAndCorruptBackupAndRecoversCleanly() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = TestScope(dispatcher)
+        val tempDir = Files.createTempDirectory("en-asr-vm-corrupt-clear").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val dir = store.bookDirectory(bookRoot).apply { mkdirs() }
+            File(dir, "state.json").writeText("{corrupt-state", Charsets.UTF_8)
+            File(dir, "previous-match.json").writeText("{corrupt-backup", Charsets.UTF_8)
+
+            val savedMatches = ArrayList<SasayakiMatchData>()
+            val repo = FakeEnglishRepo(store = store, currentMatch = null, savedMatches = savedMatches)
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = FakeEnglishBackend(0L),
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+            val vm = EnglishTranscriptionViewModel(
+                coordinator = coordinator,
+                repository = repo,
+                japaneseRunningFlow = MutableStateFlow(false),
+                isJapaneseRunning = { false },
+                coroutineScope = appScope,
+            )
+
+            vm.bind(bookRoot, "file:///book.m4b", null) {}
+            appScope.advanceUntilIdle()
+
+            // Even with corrupt state.json (loadState == null), ViewModel must surface Clear recovery!
+            assertTrue("Corrupt checkpoint files must expose hasTranscript=true for Clear recovery", vm.uiState.value.hasTranscript)
+            assertFalse(vm.uiState.value.transcriptMatchesSource)
+
+            vm.requestClear()
+            assertTrue(vm.uiState.value.showClearConfirmation)
+            vm.confirmClear()
+            appScope.advanceUntilIdle()
+
+            assertFalse(vm.uiState.value.hasTranscript)
+            assertFalse(File(dir, "state.json").exists())
+            assertFalse(File(dir, "previous-match.json").exists())
+
+            // After Clear, transcription succeeds normally!
+            vm.start()
+            appScope.advanceUntilIdle()
+            assertNull(vm.uiState.value.error)
+            assertEquals(1, savedMatches.size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pruneOrphanedBookDataReclaimsDeletedBooksAndPreservesActiveBooksViaBooksChangedFlow() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("en-asr-prune-orphans").toFile()
+        try {
+            val booksParent = File(tempDir, "Books").apply { mkdirs() }
+            val activeBook = File(booksParent, "active-book").apply { mkdirs() }
+            val activeLegacyBook = File(booksParent, "active-legacy-book").apply { mkdirs() }
+            val deletedBook = File(booksParent, "deleted-book").apply { mkdirs() }
+            val deletedLegacyBook = File(booksParent, "deleted-legacy-book").apply { mkdirs() }
+            val transcriptsRoot = File(tempDir, "transcripts")
+            val store = EnglishTranscriptStore(transcriptsRoot)
+            val seg = EnglishTranscribedSegment(0L, 1_500L, 100L, 1_400L, listOf(" Hi", "."), listOf(120L, 800L))
+            val srt = SasayakiMatchData(
+                matches = listOf(SasayakiMatch("0", 0.0, 1.5, "Hi.", 0, 0, 3)),
+                unmatched = 0,
+                source = SasayakiMatchSource.Subtitles,
+            )
+
+            // Active book with recorded bookRootPath.
+            store.commitBatch(
+                bookRoot = activeBook,
+                appendedSegments = listOf(seg),
+                previousCommittedBytes = store.prepareLog(activeBook, null),
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "test-en-model",
+                    source = "file:///active.m4b",
+                    durationSeconds = 10.0,
+                    resumeSample = 24_000L,
+                    throughSeconds = 1.5,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = false,
+                ),
+            )
+            // Active legacy book (no bookRootPath in JSON).
+            val activeLegacyDir = store.bookDirectory(activeLegacyBook).apply { mkdirs() }
+            File(activeLegacyDir, "state.json").writeText(
+                """{"schemaVersion":1,"modelId":"m","source":"s","durationSeconds":10.0,"resumeSample":0,"throughSeconds":0.0,"committedSegments":0,"committedBytes":0,"complete":false}""",
+                Charsets.UTF_8,
+            )
+            // Deleted book with recorded bookRootPath.
+            store.savePreviousMatchBackup(deletedBook, srt, epubFingerprint = "fp-del")
+            // Deleted legacy book (no bookRootPath in JSON).
+            val deletedLegacyDir = store.bookDirectory(deletedLegacyBook).apply { mkdirs() }
+            File(deletedLegacyDir, "state.json").writeText(
+                """{"schemaVersion":1,"modelId":"m","source":"s","durationSeconds":10.0,"resumeSample":0,"throughSeconds":0.0,"committedSegments":0,"committedBytes":0,"complete":false}""",
+                Charsets.UTF_8,
+            )
+
+            val booksChanged = MutableStateFlow(0)
+            val cleanup = EnglishTranscriptOrphanCleanup(
+                transcriptsRoot = transcriptsRoot,
+                booksDir = booksParent,
+                booksChanged = booksChanged,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+            )
+            cleanup.start()
+            testScheduler.runCurrent()
+
+            // Before deletion, all four transcript dirs stay intact.
+            assertTrue(store.bookDirectory(activeBook).isDirectory)
+            assertTrue(activeLegacyDir.isDirectory)
+            assertTrue(store.bookDirectory(deletedBook).isDirectory)
+            assertTrue(deletedLegacyDir.isDirectory)
+
+            // Permanently delete books and trigger booksChanged (simulating BookRepository.deleteBook).
+            assertTrue(deletedBook.delete())
+            assertTrue(deletedLegacyBook.delete())
+            booksChanged.value += 1
+            testScheduler.runCurrent()
+
+            assertTrue("Active book transcript must be preserved", store.bookDirectory(activeBook).isDirectory)
+            assertTrue("Active legacy book transcript must be preserved", activeLegacyDir.isDirectory)
+            assertFalse("Deleted book transcript directory must be reclaimed immediately", store.bookDirectory(deletedBook).exists())
+            assertFalse("Deleted legacy book transcript directory must be reclaimed immediately", deletedLegacyDir.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun strictFingerprintIoErrorAbortsStartWithoutOverwritingCheckpointWithNullFingerprint() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = TestScope(dispatcher)
+        val tempDir = Files.createTempDirectory("en-asr-strict-fp").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val priorSeg = EnglishTranscribedSegment(0L, 2_000L, 100L, 1_800L, listOf(" Keep", "."), listOf(120L, 800L))
+            store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(priorSeg),
+                previousCommittedBytes = store.prepareLog(bookRoot, null),
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "test-en-model",
+                    source = "file:///book.m4b",
+                    durationSeconds = 20.0,
+                    resumeSample = 32_000L,
+                    throughSeconds = 2.0,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = false,
+                    epubFingerprint = "fp-real",
+                ),
+            )
+            val baseRepo = FakeEnglishRepo(store = store, currentMatch = null, savedMatches = ArrayList(), fingerprint = "fp-real")
+            var commitCalls = 0
+            val failingFpRepo = object : EnglishTranscriptionRepository by baseRepo {
+                override suspend fun strictBookFingerprint(root: File): String? {
+                    throw IOException("Transient metadata read error")
+                }
+                override suspend fun commitBatch(
+                    root: File,
+                    appendedSegments: List<EnglishTranscribedSegment>,
+                    previousCommittedBytes: Long,
+                    nextStateWithoutBytes: EnglishTranscriptCheckpointState,
+                ): EnglishTranscriptCheckpointState {
+                    commitCalls += 1
+                    return baseRepo.commitBatch(root, appendedSegments, previousCommittedBytes, nextStateWithoutBytes)
+                }
+            }
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = FakeEnglishBackend(0L),
+                repository = failingFpRepo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+            assertTrue(coordinator.start(bookRoot, "file:///book.m4b"))
+            appScope.advanceUntilIdle()
+
+            assertNotNull("Strict fingerprint read error must surface Storage failure", coordinator.state.value.error)
+            assertEquals("No checkpoint write may occur with a fallback null fingerprint", 0, commitCalls)
+            assertEquals("fp-real", store.loadState(bookRoot)?.epubFingerprint)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun clearDoesNotDeleteBackupOnTransientIoReadFailure() {
+        val tempDir = Files.createTempDirectory("en-asr-io-backup").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val dir = store.bookDirectory(bookRoot).apply { mkdirs() }
+            // Creating a directory named previous-match.json forces Files.readAllBytes to throw IOException
+            // (not CorruptBackupException), simulating a transient non-corruption read failure cross-platform.
+            val unreadableBackup = File(dir, "previous-match.json").apply { mkdirs() }
+            assertFalse("Transient I/O error must not flag backup as permanently corrupt", store.hasAnyCheckpointFiles(bookRoot))
+            store.clear(bookRoot)
+            assertTrue("clear() must NOT delete previous-match.json when read failed with non-corruption IOException", unreadableBackup.exists())
         } finally {
             tempDir.deleteRecursively()
         }

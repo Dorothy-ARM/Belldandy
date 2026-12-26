@@ -10,6 +10,29 @@ import kotlin.math.sqrt
 /** Scores sequential 512-sample (32 ms at 16 kHz) windows with speech probability in `[0, 1]`. */
 internal interface EnglishVadScorer {
     fun score(windows: List<FloatArray>): DoubleArray
+
+    /**
+     * Zero-copy window scoring over a contiguous PCM chunk with optional leading [pendingWindow].
+     * Defaults to materializing windows and delegating to [score] for custom scorers/tests.
+     */
+    fun scoreContiguous(
+        pendingWindow: FloatArray?,
+        samples: FloatArray,
+        firstOffset: Int,
+        windowSize: Int,
+        chunkWindowCount: Int,
+    ): DoubleArray {
+        val total = (if (pendingWindow != null) 1 else 0) + chunkWindowCount
+        val windows = ArrayList<FloatArray>(total)
+        if (pendingWindow != null) windows.add(pendingWindow.copyOf())
+        var offset = firstOffset
+        repeat(chunkWindowCount) {
+            windows.add(samples.copyOfRange(offset, offset + windowSize))
+            offset += windowSize
+        }
+        return score(windows)
+    }
+
     fun reset()
 }
 
@@ -61,9 +84,42 @@ internal class EnglishEnergyVadScorer(
             ringCursor = (ringCursor + 1) % historyCapacity
             if (ringCount < historyCapacity) ringCount += 1
         }
+        return probabilitiesForDbs(dbs)
+    }
+
+    override fun scoreContiguous(
+        pendingWindow: FloatArray?,
+        samples: FloatArray,
+        firstOffset: Int,
+        windowSize: Int,
+        chunkWindowCount: Int,
+    ): DoubleArray {
+        val total = (if (pendingWindow != null) 1 else 0) + chunkWindowCount
+        val dbs = DoubleArray(total)
+        var outIdx = 0
+        if (pendingWindow != null) {
+            val db = windowDb(pendingWindow, 0, pendingWindow.size)
+            dbs[outIdx++] = db
+            ring[ringCursor] = db
+            ringCursor = (ringCursor + 1) % historyCapacity
+            if (ringCount < historyCapacity) ringCount += 1
+        }
+        var offset = firstOffset
+        repeat(chunkWindowCount) {
+            val db = windowDb(samples, offset, windowSize)
+            dbs[outIdx++] = db
+            ring[ringCursor] = db
+            ringCursor = (ringCursor + 1) % historyCapacity
+            if (ringCount < historyCapacity) ringCount += 1
+            offset += windowSize
+        }
+        return probabilitiesForDbs(dbs)
+    }
+
+    private fun probabilitiesForDbs(dbs: DoubleArray): DoubleArray {
         val threshold = computeThresholdDb()
         lastThresholdDb = threshold
-        return DoubleArray(windows.size) { i ->
+        return DoubleArray(dbs.size) { i ->
             1.0 / (1.0 + exp(-(dbs[i] - threshold) / softnessDb))
         }
     }
@@ -93,9 +149,8 @@ internal class EnglishEnergyVadScorer(
             sortScratch = DoubleArray(ringCount)
         }
         ring.copyInto(sortScratch, destinationOffset = 0, startIndex = 0, endIndex = ringCount)
-        sortScratch.sort(0, ringCount)
         val idx = ((ringCount - 1) * floorPercentile / 100.0).roundToInt().coerceIn(0, ringCount - 1)
-        val floor = sortScratch[idx]
+        val floor = nthElement(sortScratch, 0, ringCount - 1, idx)
         lastNoiseFloorDb = floor
         val raw = floor + marginDb
         return raw.coerceIn(minThresholdDb, maxThresholdDb)
@@ -104,18 +159,60 @@ internal class EnglishEnergyVadScorer(
     companion object {
         const val SILENCE_FLOOR_DB = -100.0
 
-        fun windowDb(window: FloatArray): Double {
-            if (window.isEmpty()) return SILENCE_FLOOR_DB
+        fun windowDb(window: FloatArray): Double = windowDb(window, 0, window.size)
+
+        fun windowDb(samples: FloatArray, start: Int, length: Int): Double {
+            if (length <= 0) return SILENCE_FLOOR_DB
             var sumSq = 0.0
-            for (v in window) {
+            val end = start + length
+            for (i in start until end) {
+                val v = samples[i]
                 if (!v.isFinite()) continue
                 val d = v.toDouble()
                 sumSq += d * d
             }
             if (!sumSq.isFinite() || sumSq <= 0.0) return SILENCE_FLOOR_DB
-            val rms = sqrt(sumSq / window.size)
+            val rms = sqrt(sumSq / length)
             val db = 20.0 * log10(rms)
             return if (!db.isFinite() || db < SILENCE_FLOOR_DB) SILENCE_FLOOR_DB else db
+        }
+
+        /** O(N) quickselect returning the exact [k]-th smallest element in `arr[lo..hi]`. */
+        internal fun nthElement(arr: DoubleArray, loInit: Int, hiInit: Int, k: Int): Double {
+            var lo = loInit
+            var hi = hiInit
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                // Median-of-three pivot avoids quadratic worst case on monotonic/constant audio.
+                if (arr[mid] < arr[lo]) { val t = arr[lo]; arr[lo] = arr[mid]; arr[mid] = t }
+                if (arr[hi] < arr[lo]) { val t = arr[lo]; arr[lo] = arr[hi]; arr[hi] = t }
+                if (arr[mid] < arr[hi]) { val t = arr[mid]; arr[mid] = arr[hi]; arr[hi] = t }
+                val pivot = arr[hi]
+                var lt = lo
+                var i = lo
+                var gt = hi
+                // 3-way Dutch National Flag partition handles large runs of identical silence floors in O(N).
+                while (i <= gt) {
+                    val v = arr[i]
+                    when {
+                        v < pivot -> {
+                            arr[i] = arr[lt]; arr[lt] = v
+                            lt++; i++
+                        }
+                        v > pivot -> {
+                            arr[i] = arr[gt]; arr[gt] = v
+                            gt--
+                        }
+                        else -> i++
+                    }
+                }
+                when {
+                    k < lt -> hi = lt - 1
+                    k > gt -> lo = gt + 1
+                    else -> return pivot
+                }
+            }
+            return arr[lo]
         }
     }
 }
@@ -196,7 +293,7 @@ internal class EnglishVadSegmenter(
         }
 
         val windowSize = EnglishAsrConstants.VAD_WINDOW_SAMPLES
-        val windows = ArrayList<FloatArray>((samples.size - offset + pendingLen) / windowSize + 1)
+        var pendingReady: FloatArray? = null
         if (pendingLen > 0) {
             val need = windowSize - pendingLen
             if (samples.size - offset < need) {
@@ -206,23 +303,36 @@ internal class EnglishVadSegmenter(
             }
             samples.copyInto(pending, destinationOffset = pendingLen, startIndex = offset, endIndex = offset + need)
             offset += need
-            windows.add(pending.copyOf())
+            pendingReady = pending
             pendingLen = 0
         }
-        while (offset + windowSize <= samples.size) {
-            windows.add(samples.copyOfRange(offset, offset + windowSize))
-            offset += windowSize
+        val firstChunkOffset = offset
+        val chunkWindowCount = (samples.size - offset) / windowSize
+        offset += chunkWindowCount * windowSize
+        val totalWindows = (if (pendingReady != null) 1 else 0) + chunkWindowCount
+        val remOffset = offset
+        val remLen = samples.size - remOffset
+        if (totalWindows == 0) {
+            if (remLen > 0) {
+                samples.copyInto(pending, destinationOffset = 0, startIndex = remOffset, endIndex = samples.size)
+                pendingLen = remLen
+            }
+            return emptyList()
         }
-        if (offset < samples.size) {
-            val rem = samples.size - offset
-            samples.copyInto(pending, destinationOffset = 0, startIndex = offset, endIndex = samples.size)
-            pendingLen = rem
-        }
-        if (windows.isEmpty()) return emptyList()
 
-        val scores = scorer.score(windows)
-        check(scores.size == windows.size) {
-            "VAD scorer returned ${scores.size} probabilities for ${windows.size} windows"
+        val scores = scorer.scoreContiguous(
+            pendingWindow = pendingReady,
+            samples = samples,
+            firstOffset = firstChunkOffset,
+            windowSize = windowSize,
+            chunkWindowCount = chunkWindowCount,
+        )
+        if (remLen > 0) {
+            samples.copyInto(pending, destinationOffset = 0, startIndex = remOffset, endIndex = samples.size)
+            pendingLen = remLen
+        }
+        check(scores.size == totalWindows) {
+            "VAD scorer returned ${scores.size} probabilities for $totalWindows windows"
         }
 
         val out = ArrayList<EnglishSpeechSegment>()

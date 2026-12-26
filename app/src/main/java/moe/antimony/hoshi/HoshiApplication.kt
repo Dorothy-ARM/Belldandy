@@ -1,5 +1,6 @@
 package moe.antimony.hoshi
 
+import moe.antimony.hoshi.features.english.sasayaki.transcription.EnglishTranscriptOrphanCleanup
 import moe.antimony.hoshi.features.english.update.cleanDisabledUpdateState
 import android.app.Application
 import android.content.Context
@@ -47,6 +48,7 @@ class HoshiApplication : Application(), Configuration.Provider, SingletonImageLo
     @Inject @IoDispatcher internal lateinit var ioDispatcher: CoroutineDispatcher
     @Inject internal lateinit var bookRepository: Lazy<BookRepository>
     @Inject internal lateinit var bookCoverThumbnailStore: Lazy<BookCoverThumbnailStore>
+    @Inject internal lateinit var englishTranscriptOrphanCleanup: Lazy<EnglishTranscriptOrphanCleanup>
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -60,6 +62,7 @@ class HoshiApplication : Application(), Configuration.Provider, SingletonImageLo
         nonfatalDiagnosticsLogger.start()
         applicationScope.launch { webViewDebuggingSettings.initialize() }
         applicationScope.launch { legacySasayakiResourceCleanup.clean() }
+        applicationScope.launch(ioDispatcher) { englishTranscriptOrphanCleanup.get().start() }
         applicationScope.launch(ioDispatcher) {
             bookRepository.get().migrateCacheGroups(cacheDir, noBackupFilesDir.resolve("book-cache-group-v1"))
         }

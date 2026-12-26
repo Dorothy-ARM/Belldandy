@@ -1,12 +1,17 @@
 package moe.antimony.hoshi.features.english.sasayaki.transcription
 
+import android.os.Process
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -140,6 +145,11 @@ internal suspend fun <I, O> runOrderedParallelPipeline(
         closer.cancel()
         workQueue.cancel()
         completedQueue.cancel()
+        withContext(NonCancellable) {
+            producer.join()
+            workerJobs.forEach { it.join() }
+            closer.join()
+        }
     }
 }
 
@@ -227,6 +237,7 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
             throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Recognition)
         }
 
+        val workerPool = createBackgroundWorkerDispatcher(parallelism.workerCount)
         try {
             val vadScorer = EnglishEnergyVadScorer(initialNoiseFloorDb = initialVadNoiseFloorDb)
             val vad = EnglishVadSegmenter(vadScorer, maxSegmentMs = MAX_VERDANDI_SEGMENT_MS)
@@ -239,7 +250,7 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
                 workerCount = parallelism.workerCount,
                 maxInFlight = maxInFlight,
                 producerDispatcher = ioDispatcher,
-                workerDispatcher = defaultDispatcher,
+                workerDispatcher = workerPool,
                 produce = { submit ->
                     try {
                         decoder.decode(source, fromSeconds) { chunk ->
@@ -371,6 +382,7 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
         } catch (error: LinkageError) {
             throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Recognition)
         } finally {
+            workerPool.close()
             engine.close()
         }
     }
@@ -393,6 +405,28 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
         private const val SILENCE_PROGRESS_STEP_SAMPLES = 5L * TRANSCRIPTION_SAMPLE_RATE
         // Keep Zipformer2 Stage-0 O(T^2) attention compact (~9 MB/worker vs 16 MB at 20s).
         internal const val MAX_VERDANDI_SEGMENT_MS = 15_000
+
+        /**
+         * Creates a bounded daemon thread pool at Android background OS priority so heavy native
+         * SIMD decoding never starves the UI thread, RenderThread, or shared `Dispatchers.Default`.
+         */
+        internal fun createBackgroundWorkerDispatcher(workerCount: Int): kotlinx.coroutines.ExecutorCoroutineDispatcher {
+            val threads = workerCount.coerceAtLeast(1)
+            val counter = AtomicInteger(0)
+            val executor = Executors.newFixedThreadPool(threads) { runnable ->
+                Thread(
+                    {
+                        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+                        runnable.run()
+                    },
+                    "verdandi-worker-${counter.incrementAndGet()}",
+                ).apply {
+                    isDaemon = true
+                    priority = Thread.MIN_PRIORITY
+                }
+            }
+            return executor.asCoroutineDispatcher()
+        }
 
         internal fun threadsForPreset(preset: SasayakiTranscriptionPreset): Int =
             parallelismForPreset(preset, Runtime.getRuntime().availableProcessors()).intraOpThreads

@@ -273,4 +273,40 @@ class EnglishAsrCoreTest {
         )
         assertEquals(2, fast2.workerCount)
     }
+
+    @Test
+    fun energyVadQuickselectMatchesExactSortedPercentileAndContiguousScoring() {
+        val random = java.util.Random(42L)
+        for (size in listOf(1, 2, 7, 64, 937)) {
+            val data = DoubleArray(size) {
+                if (random.nextInt(5) == 0) EnglishEnergyVadScorer.SILENCE_FLOOR_DB
+                else -90.0 + random.nextDouble() * 85.0
+            }
+            val sorted = data.sortedArray()
+            for (k in listOf(0, size / 10, size / 2, size - 1)) {
+                val copy = data.copyOf()
+                assertEquals(sorted[k], EnglishEnergyVadScorer.nthElement(copy, 0, size - 1, k), 0.0)
+            }
+        }
+        val sampleRate = EnglishAsrConstants.SAMPLE_RATE
+        val pcm = FloatArray(sampleRate * 2) { i ->
+            (0.18 * sin(2.0 * PI * 320.0 * i / sampleRate)).toFloat()
+        }
+        val scorerA = EnglishEnergyVadScorer()
+        val scorerB = EnglishEnergyVadScorer()
+        val windowSize = EnglishAsrConstants.VAD_WINDOW_SAMPLES
+        val pending = pcm.copyOfRange(0, windowSize)
+        val count = (pcm.size - windowSize) / windowSize
+        val expected = scorerA.score(
+            listOf(pending.copyOf()) + List(count) { idx ->
+                val off = windowSize + idx * windowSize
+                pcm.copyOfRange(off, off + windowSize)
+            },
+        )
+        val actual = scorerB.scoreContiguous(pending, pcm, windowSize, windowSize, count)
+        assertEquals(expected.size, actual.size)
+        for (i in expected.indices) {
+            assertEquals(expected[i], actual[i], 1e-12)
+        }
+    }
 }

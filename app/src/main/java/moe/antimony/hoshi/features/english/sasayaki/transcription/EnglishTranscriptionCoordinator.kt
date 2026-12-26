@@ -132,10 +132,12 @@ internal class EnglishTranscriptionCoordinator internal constructor(
         }
         val registration = try {
             workRegistry.register(root) {
+                // BookWorkRegistry.delete is also invoked for local EPUB removal, sync EPUB
+                // replacement, and deletions that abort before touching files. Only cancel active
+                // work and suppress late writes here; never wipe checkpoints or subtitle backups.
                 deleted.set(true)
                 deletionJob.cancel()
                 job.cancelAndJoin()
-                runCatching { repository.clearAllBookData(root) }
             }
         } catch (error: Exception) {
             deletionJob.cancel()
@@ -243,16 +245,18 @@ internal class EnglishTranscriptionCoordinator internal constructor(
         var epubFingerprint: String? = null
         var checkpointNeeded = false
         var hasSavedTranscript = false
+        var hasRecognizedWord = false
         var completed = false
 
         val segments = ArrayList<EnglishTranscribedSegment>()
+        val segmentsLock = Any()
         val uncommittedSegments = ArrayList<EnglishTranscribedSegment>()
         var result: SasayakiMatchData? = null
         var error: UiText? = null
         var failureStage = "audio_duration"
         var alignment: EnglishTranscriptionAlignmentSession? = null
         var alignedSegmentCount = -1
-        val alignRequests = Channel<List<EnglishTranscribedSegment>>(Channel.CONFLATED)
+        val alignRequests = Channel<Unit>(Channel.CONFLATED)
         val taskJob = currentCoroutineContext()[Job]!!
 
         suspend fun align(snapshot: List<EnglishTranscribedSegment>, finalPass: Boolean) {
@@ -310,12 +314,15 @@ internal class EnglishTranscriptionCoordinator internal constructor(
 
         val matching = launch {
             var lastMatchAt: Long? = null
-            for (pending in alignRequests) {
+            for (ignored in alignRequests) {
                 lastMatchAt?.let { previous ->
                     val waitMs = ((ALIGN_THROTTLE_NANOS - (clock.nowNanos() - previous)) / 1_000_000L).coerceAtLeast(0L)
                     if (waitMs > 0L) delay(waitMs)
                 }
-                val snapshot = alignRequests.tryReceive().getOrNull() ?: pending
+                // Drain any coalesced signal and take a single snapshot right when alignment runs.
+                alignRequests.tryReceive()
+                val snapshot = synchronized(segmentsLock) { segments.toList() }
+                if (snapshot.isEmpty() || snapshot.size == alignedSegmentCount) continue
                 lastMatchAt = clock.nowNanos()
                 try {
                     align(snapshot, finalPass = false)
@@ -382,9 +389,16 @@ internal class EnglishTranscriptionCoordinator internal constructor(
             effectiveDuration = duration
 
             failureStage = "load_checkpoint"
-            epubFingerprint = runCatching { repository.bookFingerprint(root) }.getOrNull()
+            val strictFingerprint = try {
+                repository.strictBookFingerprint(root)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                throw err.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Storage)
+            }
+            epubFingerprint = strictFingerprint
             val saved = try {
-                repository.loadTranscript(root)
+                repository.loadTranscript(root, expectedEpubFingerprint = strictFingerprint)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
@@ -405,7 +419,8 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                 lastCommittedThrough = saved.throughSeconds
                 lastCommittedVadNoiseFloorDb = saved.state.vadNoiseFloorDb
                 lastCommittedComplete = saved.isComplete
-                segments.addAll(saved.segments)
+                synchronized(segmentsLock) { segments.addAll(saved.segments) }
+                hasRecognizedWord = saved.segments.any { seg -> seg.tokens.any { it.isNotBlank() } }
                 resumeBaseState = saved.state
                 hasSavedTranscript = true
             } else {
@@ -417,6 +432,9 @@ internal class EnglishTranscriptionCoordinator internal constructor(
             val startPosition = through
             var firstBatchAt: Long? = null
             var lastPersist = clock.nowNanos()
+            var lastProgressEmitAt = Long.MIN_VALUE
+            var lastDownloadEmitAt = Long.MIN_VALUE
+            var lastDownloadFraction = -1.0
 
             mutableState.update {
                 it.copy(
@@ -452,22 +470,35 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                     },
                     onDownload = { fraction ->
                         currentCoroutineContext().ensureActive()
-                        mutableState.update {
-                            it.copy(
-                                stage = if (fraction >= 1.0) {
-                                    SasayakiTranscriptionStage.Preparing
-                                } else {
-                                    SasayakiTranscriptionStage.Downloading
-                                },
-                                download = fraction.coerceIn(0.0, 1.0),
-                            )
+                        val clamped = fraction.coerceIn(0.0, 1.0)
+                        val now = clock.nowNanos()
+                        val stageChanged = (clamped >= 1.0) != (lastDownloadFraction >= 1.0) || lastDownloadFraction < 0.0
+                        val shouldEmit = stageChanged ||
+                            clamped - lastDownloadFraction >= 0.01 ||
+                            now - lastDownloadEmitAt >= DOWNLOAD_UI_INTERVAL_NANOS
+                        if (shouldEmit) {
+                            lastDownloadEmitAt = now
+                            lastDownloadFraction = clamped
+                            mutableState.update {
+                                it.copy(
+                                    stage = if (clamped >= 1.0) {
+                                        SasayakiTranscriptionStage.Preparing
+                                    } else {
+                                        SasayakiTranscriptionStage.Downloading
+                                    },
+                                    download = clamped,
+                                )
+                            }
                         }
                     },
                     onBatch = { batch ->
                         currentCoroutineContext().ensureActive()
                         if (batch.segments.isNotEmpty()) {
-                            segments.addAll(batch.segments)
+                            synchronized(segmentsLock) { segments.addAll(batch.segments) }
                             uncommittedSegments.addAll(batch.segments)
+                            if (!hasRecognizedWord && batch.segments.any { seg -> seg.tokens.any { it.isNotBlank() } }) {
+                                hasRecognizedWord = true
+                            }
                             val maxSegSec = batch.segments.maxOf { seg ->
                                 maxOf(
                                     seg.endMs,
@@ -482,9 +513,14 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                         }
                         batch.vadNoiseFloorDb?.takeIf(Double::isFinite)?.let { vadNoiseFloorDb = it }
                         through = batch.throughSeconds.coerceIn(through, duration)
-                        checkpointNeeded = true
+                        // Never overwrite an earlier incompatible checkpoint before recognizing real speech.
+                        val canPersistProgress = resumeBaseState != null || hasRecognizedWord
+                        if (canPersistProgress) {
+                            checkpointNeeded = true
+                        }
                         val now = clock.nowNanos()
-                        if (firstBatchAt == null) firstBatchAt = now
+                        val isFirstBatch = firstBatchAt == null
+                        if (isFirstBatch) firstBatchAt = now
                         val elapsed = (now - requireNotNull(firstBatchAt)) / 1e9
                         val processed = through - startPosition
                         val remaining = if (elapsed > 3.0 && processed > 15.0) {
@@ -492,19 +528,26 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                         } else {
                             null
                         }
-                        mutableState.update {
-                            it.copy(
-                                stage = SasayakiTranscriptionStage.Transcribing,
-                                through = through,
-                                duration = duration,
-                                remainingSeconds = remaining,
-                                hasTranscript = true,
-                            )
+                        if (isFirstBatch ||
+                            lastProgressEmitAt == Long.MIN_VALUE ||
+                            now - lastProgressEmitAt >= TRANSCRIBE_UI_INTERVAL_NANOS ||
+                            through >= duration
+                        ) {
+                            lastProgressEmitAt = now
+                            mutableState.update {
+                                it.copy(
+                                    stage = SasayakiTranscriptionStage.Transcribing,
+                                    through = through,
+                                    duration = duration,
+                                    remainingSeconds = remaining,
+                                    hasTranscript = hasSavedTranscript || canPersistProgress,
+                                )
+                            }
                         }
                         if (batch.segments.isNotEmpty()) {
-                            alignRequests.trySend(segments.toList())
+                            alignRequests.trySend(Unit)
                         }
-                        if (now - lastPersist >= CHECKPOINT_INTERVAL_NANOS) {
+                        if (canPersistProgress && now - lastPersist >= CHECKPOINT_INTERVAL_NANOS) {
                             try {
                                 failureStage = "checkpoint_save"
                                 persistCheckpoint(isComplete = false)
@@ -522,6 +565,16 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                 through = duration
             } else {
                 through = duration
+            }
+            if (!hasRecognizedWord) {
+                // Never mark an empty/silence-only transcription as complete, which would lock the
+                // user into Realign against an empty transcript until manual Clear.
+                completed = false
+                checkpointNeeded = false
+                throw EnglishTranscriptionException(
+                    EnglishTranscriptionFailureKind.BookMatch,
+                    IOException("No speech could be recognized in this audio."),
+                )
             }
             checkpointNeeded = true
             completed = true
@@ -599,5 +652,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
     companion object {
         private const val ALIGN_THROTTLE_NANOS = 15_000_000_000L
         private const val CHECKPOINT_INTERVAL_NANOS = 15_000_000_000L
+        private const val TRANSCRIBE_UI_INTERVAL_NANOS = 250_000_000L
+        private const val DOWNLOAD_UI_INTERVAL_NANOS = 150_000_000L
     }
 }

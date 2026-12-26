@@ -9,6 +9,7 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
@@ -33,6 +34,7 @@ internal data class EnglishTranscriptCheckpointState(
     val vadNoiseFloorDb: Double? = null,
     val logFileName: String = DEFAULT_LOG_FILE,
     val effectiveDurationSeconds: Double? = null,
+    val bookRootPath: String? = null,
 ) {
     val effectiveLimitSeconds: Double
         get() = maxOf(durationSeconds, effectiveDurationSeconds ?: 0.0)
@@ -61,6 +63,7 @@ private data class PreviousMatchBackupEnvelope(
     val epubFingerprint: String? = null,
     val replacedMatchSha256: String? = null,
     val pendingReplacedMatchSha256: String? = null,
+    val bookRootPath: String? = null,
     val match: SasayakiMatchData,
 )
 
@@ -134,36 +137,148 @@ internal class EnglishTranscriptStore(
         return parsed
     }
 
-    fun load(bookRoot: File, expectedEpubFingerprint: String? = null): LoadedEnglishTranscript? {
+    fun load(bookRoot: File, expectedEpubFingerprint: String? = null): LoadedEnglishTranscript? =
+        runCatching { loadStrict(bookRoot, expectedEpubFingerprint) }.getOrNull()
+
+    /**
+     * Strict checkpoint loader used by transcription start/resume.
+     *
+     * Returns `null` ONLY when no checkpoint exists on disk or when an existing valid checkpoint
+     * belongs to a different EPUB fingerprint. Throws [IOException] on transient I/O errors,
+     * corrupt JSON, truncated logs, or invalid segment data so the caller never mistakes an
+     * unreadable checkpoint for "no transcript" and destroys prior generation logs.
+     */
+    internal class CorruptBackupException(message: String) : IOException(message)
+
+    fun hasAnyCheckpointFiles(bookRoot: File): Boolean {
         val dir = bookDirectory(bookRoot)
-        val state = loadState(bookRoot, expectedEpubFingerprint) ?: return null
+        if (!dir.isDirectory) return false
+        if (File(dir, STATE_FILE).exists()) return true
+        if (dir.listFiles()?.any { it.isFile && isSafeLogFileName(it.name) } == true) return true
+        val backupFile = File(dir, PREVIOUS_MATCH_FILE)
+        if (!backupFile.exists()) return false
+        return try {
+            loadPreviousMatchBackupEntryStrict(bookRoot, expectedEpubFingerprint = null)
+            false
+        } catch (_: CorruptBackupException) {
+            true
+        } catch (_: IOException) {
+            // Transient I/O read failure must NOT be misclassified as permanent corruption.
+            false
+        }
+    }
+
+    /**
+     * Reclaims transcript directories whose owning book directory under [booksParentDir] has been
+     * permanently deleted, while never touching books that still exist on disk (including books
+     * undergoing local EPUB removal or sync replacement) and failing closed on directory read errors.
+     */
+    fun pruneOrphanedBookData(booksParentDir: File?) {
+        if (!transcriptsRoot.isDirectory) return
+        val transcriptDirs = transcriptsRoot.listFiles()?.filter { it.isDirectory }.orEmpty()
+        if (transcriptDirs.isEmpty()) return
+        val parentPath = runCatching { booksParentDir?.canonicalFile?.toPath() }.getOrNull() ?: return
+        if (!Files.isDirectory(parentPath)) return
+        // Enumerate existing book directories strictly; abort pruning on any I/O error.
+        val activeBookKeys = try {
+            val keys = HashSet<String>()
+            Files.newDirectoryStream(parentPath).use { stream ->
+                for (entry in stream) {
+                    if (Files.isDirectory(entry)) {
+                        keys.add(bookKey(entry.toFile()))
+                    }
+                }
+            }
+            keys
+        } catch (_: Exception) {
+            return
+        }
+        transcriptDirs.forEach { dir ->
+            val recordedPath = readRecordedBookRootPath(dir)
+            if (recordedPath != null) {
+                val candidatePath = runCatching { File(recordedPath).toPath().normalize() }.getOrNull() ?: return@forEach
+                if (!candidatePath.startsWith(parentPath) || candidatePath == parentPath) return@forEach
+                if (Files.notExists(candidatePath)) {
+                    runCatching { dir.deleteRecursively() }
+                }
+            } else if (dir.name !in activeBookKeys) {
+                // Legacy pre-migration directory with no recorded bookRootPath: safe to reclaim
+                // only when its book key is absent from the cleanly enumerated Books/ directory.
+                runCatching { dir.deleteRecursively() }
+            }
+        }
+    }
+
+    private fun readRecordedBookRootPath(dir: File): String? {
+        val stateFile = File(dir, STATE_FILE)
+        runCatching {
+            if (stateFile.isFile) {
+                json.decodeFromString<EnglishTranscriptCheckpointState>(stateFile.readText(Charsets.UTF_8)).bookRootPath
+            } else {
+                null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        val backupFile = File(dir, PREVIOUS_MATCH_FILE)
+        return runCatching {
+            if (backupFile.isFile) {
+                json.decodeFromString<PreviousMatchBackupEnvelope>(backupFile.readText(Charsets.UTF_8)).bookRootPath
+            } else {
+                null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    fun loadStrict(bookRoot: File, expectedEpubFingerprint: String? = null): LoadedEnglishTranscript? {
+        val dir = bookDirectory(bookRoot)
+        val stateFile = File(dir, STATE_FILE)
+        val stateText = try {
+            Files.readAllBytes(stateFile.toPath()).toString(Charsets.UTF_8)
+        } catch (_: NoSuchFileException) {
+            return null
+        } catch (error: Exception) {
+            throw IOException("Failed to read English transcript checkpoint state", error)
+        }
+        val state = try {
+            json.decodeFromString<EnglishTranscriptCheckpointState>(stateText)
+                .also(::validateState)
+        } catch (error: Exception) {
+            throw IOException("Failed to validate English transcript checkpoint state", error)
+        }
+        if (expectedEpubFingerprint != null && state.epubFingerprint != expectedEpubFingerprint) {
+            return null
+        }
         val segFile = File(dir, state.logFileName)
         if (state.committedSegments == 0) {
             return LoadedEnglishTranscript(state, emptyList())
         }
-        if (!segFile.isFile || segFile.length() < state.committedBytes) return null
+        if (!segFile.isFile || segFile.length() < state.committedBytes) {
+            throw IOException("English transcript log is missing or shorter than committed checkpoint")
+        }
         val segments = ArrayList<EnglishTranscribedSegment>(state.committedSegments)
         val limitSeconds = state.effectiveLimitSeconds
-        val ok = try {
+        try {
             FileInputStream(segFile).use { fis ->
                 val bounded = BoundedInputStream(fis, state.committedBytes)
                 BufferedReader(InputStreamReader(bounded, Charsets.UTF_8), 32_768).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
                         if (line.isBlank()) continue
-                        val parsed = runCatching {
-                            json.decodeFromString<PersistedEnglishSegment>(line).toDomain()
-                        }.getOrNull() ?: return@use false
-                        if (!isValidSegment(parsed, limitSeconds)) return@use false
+                        val parsed = json.decodeFromString<PersistedEnglishSegment>(line).toDomain()
+                        if (!isValidSegment(parsed, limitSeconds)) {
+                            throw IOException("Invalid English transcript segment in checkpoint log")
+                        }
                         segments.add(parsed)
                     }
-                    true
                 }
             }
-        } catch (_: Exception) {
-            false
+        } catch (error: IOException) {
+            throw error
+        } catch (error: Exception) {
+            throw IOException("Failed to read English transcript checkpoint log", error)
         }
-        if (!ok || segments.size != state.committedSegments) return null
+        if (segments.size != state.committedSegments) {
+            throw IOException("English transcript segment count mismatch: expected ${state.committedSegments}, got ${segments.size}")
+        }
         return LoadedEnglishTranscript(state, segments)
     }
 
@@ -224,6 +339,9 @@ internal class EnglishTranscriptStore(
             }
         }
 
+        val canonicalBookPath = nextStateWithoutBytes.bookRootPath
+            ?: runCatching { bookRoot.canonicalPath }.getOrNull()
+        val hasRecognizedWords = appendedSegments.any { seg -> seg.tokens.any { it.isNotBlank() } }
         var newCommittedBytes = previousCommittedBytes
         if (previousCommittedBytes == 0L) {
             val targetLogName = if (appendedSegments.isNotEmpty()) {
@@ -241,12 +359,14 @@ internal class EnglishTranscriptStore(
                 committedBytes = newCommittedBytes,
                 logFileName = targetLogName,
                 effectiveDurationSeconds = effectiveDurationField,
+                bookRootPath = canonicalBookPath,
             )
             validateState(committed)
             atomicWriteText(File(dir, STATE_FILE), json.encodeToString(committed))
-            // Only remove superseded generation logs after state.json atomically flipped.
-            val keepFileName = if (appendedSegments.isNotEmpty()) targetLogName else null
-            pruneStaleLogFiles(dir, keepFileName)
+            // Only remove superseded generation logs after real recognized speech segments flip.
+            if (hasRecognizedWords) {
+                pruneStaleLogFiles(dir, targetLogName)
+            }
             return committed
         }
 
@@ -268,6 +388,7 @@ internal class EnglishTranscriptStore(
         val committed = nextStateWithoutBytes.copy(
             committedBytes = newCommittedBytes,
             effectiveDurationSeconds = effectiveDurationField,
+            bookRootPath = canonicalBookPath,
         )
         validateState(committed)
         atomicWriteText(File(dir, STATE_FILE), json.encodeToString(committed))
@@ -311,6 +432,7 @@ internal class EnglishTranscriptStore(
             epubFingerprint = epubFingerprint,
             replacedMatchSha256 = replacedMatchSha256,
             pendingReplacedMatchSha256 = pendingReplacedMatchSha256,
+            bookRootPath = runCatching { bookRoot.canonicalPath }.getOrNull(),
             match = match,
         )
         atomicWriteText(File(dir, PREVIOUS_MATCH_FILE), json.encodeToString(envelope))
@@ -319,10 +441,28 @@ internal class EnglishTranscriptStore(
     fun loadPreviousMatchBackupEntry(
         bookRoot: File,
         expectedEpubFingerprint: String? = null,
+    ): PreviousMatchBackup? =
+        runCatching { loadPreviousMatchBackupEntryStrict(bookRoot, expectedEpubFingerprint) }.getOrNull()
+
+    /**
+     * Strict backup loader used before overwriting an existing English transcription match.
+     *
+     * Returns `null` ONLY if no backup file exists or if a valid envelope belongs to a different
+     * EPUB fingerprint. Throws [IOException] if an existing backup file cannot be read or decoded,
+     * preventing silent ownership-hash desynchronization on transient I/O errors.
+     */
+    fun loadPreviousMatchBackupEntryStrict(
+        bookRoot: File,
+        expectedEpubFingerprint: String? = null,
     ): PreviousMatchBackup? {
         val file = File(bookDirectory(bookRoot), PREVIOUS_MATCH_FILE)
-        if (!file.isFile) return null
-        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return null
+        val text = try {
+            Files.readAllBytes(file.toPath()).toString(Charsets.UTF_8)
+        } catch (_: NoSuchFileException) {
+            return null
+        } catch (error: Exception) {
+            throw IOException("Failed to read previous match backup", error)
+        }
         val envelope = runCatching { json.decodeFromString<PreviousMatchBackupEnvelope>(text) }.getOrNull()
         if (envelope != null) {
             if (expectedEpubFingerprint != null && envelope.epubFingerprint != expectedEpubFingerprint) {
@@ -334,9 +474,12 @@ internal class EnglishTranscriptStore(
                 pendingReplacedMatchSha256 = envelope.pendingReplacedMatchSha256,
             )
         }
-        if (expectedEpubFingerprint != null) return null
-        val legacy = runCatching { json.decodeFromString<SasayakiMatchData>(text) }.getOrNull() ?: return null
-        return PreviousMatchBackup(match = legacy, replacedMatchSha256 = null, pendingReplacedMatchSha256 = null)
+        val legacy = runCatching { json.decodeFromString<SasayakiMatchData>(text) }.getOrNull()
+        if (legacy != null) {
+            if (expectedEpubFingerprint != null) return null
+            return PreviousMatchBackup(match = legacy, replacedMatchSha256 = null, pendingReplacedMatchSha256 = null)
+        }
+        throw CorruptBackupException("Corrupt previous match backup file: ${file.absolutePath}")
     }
 
     fun loadPreviousMatchBackup(bookRoot: File, expectedEpubFingerprint: String? = null): SasayakiMatchData? =
@@ -354,6 +497,22 @@ internal class EnglishTranscriptStore(
         val dir = bookDirectory(bookRoot)
         Files.deleteIfExists(File(dir, STATE_FILE).toPath())
         pruneStaleLogFiles(dir, keepFileName = null)
+        // Preserve any valid restorable subtitle backup (including on transient I/O errors),
+        // deleting previous-match.json ONLY when it was read cleanly and proved permanently corrupt.
+        val backupFile = File(dir, PREVIOUS_MATCH_FILE)
+        if (backupFile.exists()) {
+            val permanentlyCorrupt = try {
+                loadPreviousMatchBackupEntryStrict(bookRoot, expectedEpubFingerprint = null)
+                false
+            } catch (_: CorruptBackupException) {
+                true
+            } catch (_: IOException) {
+                false
+            }
+            if (permanentlyCorrupt) {
+                Files.deleteIfExists(backupFile.toPath())
+            }
+        }
         if (dir.isDirectory && dir.list().isNullOrEmpty()) {
             dir.delete()
         }
