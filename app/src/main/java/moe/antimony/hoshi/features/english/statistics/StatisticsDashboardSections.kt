@@ -56,19 +56,23 @@ internal fun TodayStatisticsSection(
     targetEditor: StatisticsTargetSettingsUi,
     onEvent: (StatisticsEvent) -> Unit,
     modifier: Modifier = Modifier,
-    usesWords: Boolean = false,
+    displayMetric: StatisticsDisplayMetric = StatisticsDisplayMetric.Characters,
     selectedLanguageId: String? = null,
 ) {
+    val isAllLanguages = displayMetric == StatisticsDisplayMetric.Duration
+    val usesWords = displayMetric == StatisticsDisplayMetric.Words
     StatisticsSection(
         title = stringResource(R.string.statistics_today),
         modifier = modifier,
-        action = {
-            Box {
-                TextButton(onClick = { onEvent(StatisticsEvent.OpenTargetSettings) }) {
-                    Icon(Icons.Rounded.Edit, null, Modifier.size(18.dp))
-                    Text(stringResource(R.string.statistics_daily_target), Modifier.padding(start = 6.dp))
+        action = if (isAllLanguages) null else {
+            {
+                Box {
+                    TextButton(onClick = { onEvent(StatisticsEvent.OpenTargetSettings) }) {
+                        Icon(Icons.Rounded.Edit, null, Modifier.size(18.dp))
+                        Text(stringResource(R.string.statistics_daily_target), Modifier.padding(start = 6.dp))
+                    }
+                    if (targetEditor.isEditorVisible) StatisticsGoalPicker(targetEditor, onEvent, usesWords = usesWords)
                 }
-                if (targetEditor.isEditorVisible) StatisticsGoalPicker(targetEditor, onEvent, usesWords = usesWords)
             }
         },
     ) {
@@ -79,22 +83,22 @@ internal fun TodayStatisticsSection(
                         today = today,
                         settings = targetEditor.values,
                         modifier = Modifier.weight(1f),
-                        usesWords = usesWords,
+                        displayMetric = displayMetric,
                         selectedLanguageId = selectedLanguageId,
                         onSelectLanguage = { onEvent(StatisticsEvent.SelectLanguage(it)) },
                     )
-                    StatisticsHistoryGrid(history, targetEditor.values, today.date, Modifier.weight(1f), usesWords = usesWords)
+                    StatisticsHistoryGrid(history, targetEditor.values, today.date, Modifier.weight(1f), displayMetric = displayMetric)
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DailyGoalGauge(
                         today = today,
                         settings = targetEditor.values,
-                        usesWords = usesWords,
+                        displayMetric = displayMetric,
                         selectedLanguageId = selectedLanguageId,
                         onSelectLanguage = { onEvent(StatisticsEvent.SelectLanguage(it)) },
                     )
-                    StatisticsHistoryGrid(history, targetEditor.values, today.date, usesWords = usesWords)
+                    StatisticsHistoryGrid(history, targetEditor.values, today.date, displayMetric = displayMetric)
                 }
             }
         }
@@ -138,14 +142,20 @@ private fun DailyGoalGauge(
     today: TodayStatisticsUi,
     settings: StatisticsTargetSettings,
     modifier: Modifier = Modifier,
-    usesWords: Boolean = false,
+    displayMetric: StatisticsDisplayMetric = StatisticsDisplayMetric.Characters,
     selectedLanguageId: String? = null,
     onSelectLanguage: (String) -> Unit = {},
 ) {
+    val isAllLanguages = displayMetric == StatisticsDisplayMetric.Duration
+    val usesWords = displayMetric == StatisticsDisplayMetric.Words
     val countGoal = settings.effectiveDailyTargetType(usesWords) == DailyTargetType.Characters
     val displayedCount = statisticsDisplayCount(today.totalCharacters, usesWords)
     val seconds = today.readingSeconds.roundToInt().coerceAtLeast(0)
-    val showAllLanguageBreakdown = selectedLanguageId == null && shouldShowLanguageBreakdown(today.languageShares)
+    val showAllLanguageBreakdown = if (isAllLanguages) {
+        today.languageShares.isNotEmpty()
+    } else {
+        selectedLanguageId == null && shouldShowLanguageBreakdown(today.languageShares)
+    }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
@@ -156,32 +166,35 @@ private fun DailyGoalGauge(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val ringSize = (maxWidth * 0.36f).coerceAtMost(128.dp)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                ) {
-                    GoalProgressRing(statisticsDailyGoalProgress(today, settings, usesWords), today.targetPercent, Modifier.size(ringSize))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TodayMetric(
-                            label = stringResource(if (usesWords) R.string.statistics_target_type_words else R.string.statistics_target_type_characters),
-                            value = formatStatisticsGroupedCount(displayedCount),
-                            target = if (countGoal) formatStatisticsGroupedCount(settings.effectiveDailyCountTarget(usesWords)) else null,
-                            detail = if (usesWords && today.totalCharacters > 0) {
-                                formatStatisticsCharacters(today.totalCharacters)
-                            } else {
-                                null
-                            },
-                        )
-                        TodayMetric(
-                            label = stringResource(if (countGoal) R.string.statistics_target_type_duration else R.string.statistics_today_clock),
-                            value = if (countGoal) formatStatisticsDuration(today.readingSeconds)
-                                else stringResource(R.string.statistics_goal_clock_format, seconds / 60, seconds % 60),
-                            target = if (countGoal) null else stringResource(
-                                R.string.statistics_goal_clock_format, settings.dailyDurationTargetMinutes, 0,
-                            ),
-                        )
+            if (isAllLanguages) {
+                TodayMetric(
+                    label = stringResource(R.string.statistics_reading_time),
+                    value = formatStatisticsDuration(today.readingSeconds),
+                    target = null,
+                )
+            } else {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val ringSize = (maxWidth * 0.36f).coerceAtMost(128.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        GoalProgressRing(statisticsDailyGoalProgress(today, settings, usesWords), today.targetPercent, Modifier.size(ringSize))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            TodayMetric(
+                                label = stringResource(if (usesWords) R.string.statistics_target_type_words else R.string.statistics_target_type_characters),
+                                value = formatStatisticsGroupedCount(displayedCount),
+                                target = if (countGoal) formatStatisticsGroupedCount(settings.effectiveDailyCountTarget(usesWords)) else null,
+                            )
+                            TodayMetric(
+                                label = stringResource(if (countGoal) R.string.statistics_target_type_duration else R.string.statistics_today_clock),
+                                value = if (countGoal) formatStatisticsDuration(today.readingSeconds)
+                                    else stringResource(R.string.statistics_goal_clock_format, seconds / 60, seconds % 60),
+                                target = if (countGoal) null else stringResource(
+                                    R.string.statistics_goal_clock_format, settings.dailyDurationTargetMinutes, 0,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -200,7 +213,6 @@ private fun TodayMetric(
     label: String,
     value: String,
     target: String?,
-    detail: String? = null,
 ) {
     Column {
         Text(label, style = MaterialTheme.typography.labelLarge, color = hoshiSurfaces.muted)
@@ -224,13 +236,6 @@ private fun TodayMetric(
                     autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 16.sp),
                 )
             }
-        }
-        detail?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.bodySmall,
-                color = hoshiSurfaces.muted,
-            )
         }
     }
 }
@@ -287,13 +292,12 @@ internal fun statisticsLanguageLabel(languageId: String?): String = when (langua
 @Composable
 internal fun formatStatisticsLanguageShare(share: StatisticsLanguageShare): String {
     val label = statisticsLanguageLabel(share.languageId)
-    val charsText = formatStatisticsCharacters(share.characters)
-    return if (isWordMetricLanguage(share.languageId) && share.characters > 0) {
-        val wordsText = formatStatisticsWords(statisticsDisplayCount(share.characters, usesWords = true))
-        stringResource(R.string.statistics_language_share_words_format, label, charsText, wordsText)
+    val amountText = if (isWordMetricLanguage(share.languageId)) {
+        formatStatisticsWords(statisticsDisplayCount(share.characters, usesWords = true))
     } else {
-        stringResource(R.string.statistics_language_share_chars_format, label, charsText)
+        formatStatisticsCharacters(share.characters)
     }
+    return stringResource(R.string.statistics_language_share_chars_format, label, amountText)
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

@@ -16,6 +16,18 @@ internal enum class DailyTargetType {
     Duration,
 }
 
+internal sealed interface StatisticsLanguageScope {
+    data object FollowProfile : StatisticsLanguageScope
+    data object All : StatisticsLanguageScope
+    data class Language(val languageId: String) : StatisticsLanguageScope
+}
+
+internal enum class StatisticsDisplayMetric {
+    Characters,
+    Words,
+    Duration,
+}
+
 internal data class StatisticsDateRange(
     val start: LocalDate,
     val end: LocalDate,
@@ -206,10 +218,14 @@ internal data class StatisticsUiState(
     val loadError: UiText? = null,
     val availableLanguages: List<String> = emptyList(),
     val selectedLanguageId: String? = null,
+    val displayMetric: StatisticsDisplayMetric = StatisticsDisplayMetric.Characters,
     val unclassifiedBooks: List<UnclassifiedStatisticsBook> = emptyList(),
 ) {
     val usesWords: Boolean
-        get() = isWordMetricLanguage(selectedLanguageId)
+        get() = displayMetric == StatisticsDisplayMetric.Words
+
+    val isAllLanguagesSummary: Boolean
+        get() = displayMetric == StatisticsDisplayMetric.Duration
 }
 
 internal sealed interface StatisticsEvent {

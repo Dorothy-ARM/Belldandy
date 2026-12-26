@@ -1500,10 +1500,8 @@
     <string name="statistics_language_other">Other</string>
     <string name="statistics_language_unclassified">Unclassified</string>
     <string name="statistics_duration_under_minute">&lt; 1m</string>
-    <string name="statistics_chars_with_approx_words_format">%1$s chars (≈ %2$s)</string>
-    <string name="statistics_words_with_chars_format">%1$s (%2$s chars)</string>
+    <string name="statistics_reading_days_title">Reading days</string>
     <string name="statistics_language_share_chars_format">%1$s %2$s</string>
-    <string name="statistics_language_share_words_format">%1$s %2$s (≈ %3$s)</string>
     <plurals name="statistics_unclassified_banner_title">
         <item quantity="one">%1$d book missing language info</item>
         <item quantity="other">%1$d books missing language info</item>
@@ -1523,7 +1521,7 @@
     <string name="statistics_book_language_source_title">Inferred from title</string>
     <string name="statistics_book_language_source_unknown">Missing language metadata</string>
     <string name="english_typography_prompt_title">Improve English reading layout?</string>
-    <string name="english_typography_prompt_message">This English profile is currently using a Japanese font or vertical layout. Switch to System Serif, horizontal layout, left alignment, and comfortable English spacing?</string>
+    <string name="english_typography_prompt_message">Switch this English profile to comfortable English typography (horizontal layout, left alignment, balanced font size, wider margins, and comfortable spacing)?</string>
     <string name="english_typography_prompt_apply">Apply English Preset</string>
     <string name="english_typography_prompt_keep">Keep Current</string>
 </resources>

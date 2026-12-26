@@ -1426,10 +1426,8 @@
     <string name="statistics_language_other">其他语言</string>
     <string name="statistics_language_unclassified">未分类</string>
     <string name="statistics_duration_under_minute">不足 1 分钟</string>
-    <string name="statistics_chars_with_approx_words_format">%1$s 字符（约 %2$s）</string>
-    <string name="statistics_words_with_chars_format">%1$s（%2$s 字符）</string>
+    <string name="statistics_reading_days_title">阅读天数</string>
     <string name="statistics_language_share_chars_format">%1$s %2$s</string>
-    <string name="statistics_language_share_words_format">%1$s %2$s（约 %3$s）</string>
     <plurals name="statistics_unclassified_banner_title">
         <item quantity="other">%1$d 本书缺少语言信息</item>
     </plurals>
@@ -1447,7 +1445,7 @@
     <string name="statistics_book_language_source_title">根据书名推断</string>
     <string name="statistics_book_language_source_unknown">缺少语言信息</string>
     <string name="english_typography_prompt_title">优化英语书排版？</string>
-    <string name="english_typography_prompt_message">当前英语档案仍在使用日语字体或竖排设置。是否一键切换为系统衬线体、横排、左对齐与更舒适的英语行距和段距？</string>
+    <string name="english_typography_prompt_message">将当前英语档案切换为更舒适的英语阅读排版（横排、左对齐、适中字号与页边距、宽松行距和段距）？</string>
     <string name="english_typography_prompt_apply">应用英语推荐排版</string>
     <string name="english_typography_prompt_keep">保留当前设置</string>
 </resources>

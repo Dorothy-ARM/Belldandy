@@ -39,6 +39,7 @@ import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
 import moe.antimony.hoshi.LocalHoshiUiDependencies
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.profiles.ProfileState
 import moe.antimony.hoshi.features.bookshelf.BookshelfViewModel
 import moe.antimony.hoshi.features.anki.AnkiView
@@ -255,6 +256,13 @@ fun AppShell(
         }
     }
 
+    val useExtendedStatistics = profileState.profiles.any {
+        it.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId
+    } && (
+        profileState.globalActiveProfile.dictionaryLanguageId == ContentLanguageProfile.JapaneseLanguageId ||
+            profileState.globalActiveProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId
+        )
+
     // Subscribe only while Settings is visible. These are read-only DataStore projections;
     // page-specific operations and profile-bound data stay with the destination.
     val menu by rememberUpdatedState(
@@ -319,7 +327,7 @@ fun AppShell(
                     onPendingLookupConsumed = currentOnPendingDictionaryLookupConsumed,
                     modifier = Modifier.fillMaxSize(),
                 )
-                AppRoute.StatisticsRoute -> if (profileState.effectiveProfile.dictionaryLanguageId == "en") {
+                AppRoute.StatisticsRoute -> if (useExtendedStatistics) {
                     EnglishStatisticsView(
                         onOpenBook = { folder -> statisticsBackStack.add(AppRoute.StatisticsBookRoute(folder)) },
                         layoutSpec = checkNotNull(LocalMainShellLayoutSpec.current),
@@ -342,12 +350,12 @@ fun AppShell(
                         }
                     },
                 )
-                AppRoute.StatisticsSettingsRoute -> if (profileState.effectiveProfile.dictionaryLanguageId == "en") {
+                AppRoute.StatisticsSettingsRoute -> if (useExtendedStatistics) {
                     EnglishStatisticsSettingsView(onClose = ::popRoute)
                 } else {
                     StatisticsSettingsView(onClose = ::popRoute)
                 }
-                is AppRoute.StatisticsBookRoute -> if (profileState.effectiveProfile.dictionaryLanguageId == "en") {
+                is AppRoute.StatisticsBookRoute -> if (useExtendedStatistics) {
                     EnglishStatisticsBookView(folder = route.folder, onClose = ::popRoute)
                 } else {
                     StatisticsBookView(folder = route.folder, onClose = ::popRoute)

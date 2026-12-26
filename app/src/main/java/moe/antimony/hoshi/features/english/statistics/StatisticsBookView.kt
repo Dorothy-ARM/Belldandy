@@ -292,11 +292,7 @@ private fun StatisticsSessionRow(
         supportingContent = {
             Text(
                 if (usesWords) {
-                    stringResource(
-                        R.string.statistics_words_with_chars_format,
-                        formatStatisticsWords(statisticsDisplayCount(statistic.charactersRead, usesWords = true)),
-                        formatStatisticsGroupedCount(statistic.charactersRead),
-                    )
+                    formatStatisticsWords(statisticsDisplayCount(statistic.charactersRead, usesWords = true))
                 } else {
                     formatStatisticsGroupedCount(statistic.charactersRead)
                 },

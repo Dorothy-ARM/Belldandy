@@ -179,7 +179,7 @@ internal fun StatisticsView(
                     heatmapScrollState = heatmapScrollState,
                     targetEditor = uiState.settings,
                     onEvent = viewModel::onEvent,
-                    usesWords = uiState.usesWords,
+                    displayMetric = uiState.displayMetric,
                     selectedLanguageId = uiState.selectedLanguageId,
                 )
             },
@@ -188,7 +188,7 @@ internal fun StatisticsView(
                     currentRange = range,
                     today = uiState.today.date,
                     onEvent = viewModel::onEvent,
-                    usesWords = uiState.usesWords,
+                    displayMetric = uiState.displayMetric,
                     selectedLanguageId = uiState.selectedLanguageId,
                 ) { page ->
                     if (page.distributionRows.isNotEmpty()) {
@@ -197,7 +197,6 @@ internal fun StatisticsView(
                             visibleCount = visibleBooks,
                             onShowMore = { visibleBooks += BookPageSize },
                             onOpenBook = onOpenBook,
-                            selectedLanguageId = uiState.selectedLanguageId,
                         )
                     }
                 }

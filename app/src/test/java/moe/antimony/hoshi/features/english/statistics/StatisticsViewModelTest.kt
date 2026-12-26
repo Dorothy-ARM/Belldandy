@@ -635,6 +635,98 @@ class StatisticsViewModelTest {
         }
     }
 
+    @Test
+    fun profileScopedStatisticsIsolatesJapaneseFromEnglishAndUsesDurationInAllLanguages() = runBlocking {
+        val defaultLang = MutableStateFlow<String?>("ja")
+        val data = snapshot(
+            day(
+                "2026-06-29",
+                contributions = listOf(
+                    contribution("ja-1", "JP Book", 6_000, 1_800.0).copy(languageId = "ja"),
+                ),
+            ),
+            day(
+                "2026-06-30",
+                contributions = listOf(
+                    contribution("en-1", "EN Book", 21_019, 420.0).copy(languageId = "en"),
+                ),
+            ),
+        )
+        viewModel(
+            repository = FakeStatisticsRepository(data),
+            defaultLanguage = defaultLang,
+            initialDefaultLanguageId = "ja",
+        ).use { vm ->
+            vm.reload()
+            // Japanese profile defaults strictly to Japanese: English reading today does not leak into JP totals or streaks.
+            val jaState = vm.uiState.value
+            assertEquals("ja", jaState.selectedLanguageId)
+            assertEquals(StatisticsDisplayMetric.Characters, jaState.displayMetric)
+            assertEquals(false, jaState.usesWords)
+            assertEquals(0, jaState.today.totalCharacters)
+            assertEquals(0.0, jaState.today.readingSeconds, 0.0)
+            assertEquals(0, jaState.today.targetPercent)
+            assertEquals(listOf("ja", "en"), jaState.availableLanguages)
+
+            // Reloading never jumps back to All Languages.
+            vm.reload()
+            assertEquals("ja", vm.uiState.value.selectedLanguageId)
+
+            // Switching global profile to English follows English immediately and uses Words metric.
+            defaultLang.value = "en"
+            val enState = vm.uiState.value
+            assertEquals("en", enState.selectedLanguageId)
+            assertEquals(StatisticsDisplayMetric.Words, enState.displayMetric)
+            assertEquals(true, enState.usesWords)
+            assertEquals(21_019, enState.today.totalCharacters)
+            assertEquals(420, enState.today.targetPercent)
+            assertEquals(1, enState.history.metDays)
+
+            // Selecting All Languages switches to Duration summary: no mixed-unit goals, streaks, or speeds.
+            vm.onEvent(StatisticsEvent.SelectLanguage(null))
+            val allState = vm.uiState.value
+            assertNull(allState.selectedLanguageId)
+            assertEquals(StatisticsDisplayMetric.Duration, allState.displayMetric)
+            assertEquals(true, allState.isAllLanguagesSummary)
+            assertEquals(false, allState.usesWords)
+            assertEquals(0, allState.today.targetPercent)
+            assertEquals(0, allState.today.dailyStreakDays)
+            assertEquals(0, allState.today.averageSpeedPerHour)
+            assertEquals(0, allState.currentRange.summary.targetDays)
+            assertEquals(0, allState.currentRange.summary.targetProgressPercent)
+            assertEquals(0, allState.currentRange.summary.averageSpeedPerHour)
+            assertEquals(0, allState.history.metDays)
+            assertEquals(0, allState.history.currentStreak.count)
+            assertEquals(0, allState.history.longestStreak.count)
+            assertEquals(2, allState.history.readingDays)
+            assertEquals(LocalDate.parse("2026-06-29"), allState.history.bestDay?.date)
+            vm.onEvent(StatisticsEvent.OpenTargetSettings)
+            assertEquals(false, vm.uiState.value.settings.isEditorVisible)
+        }
+    }
+
+    @Test
+    fun emptyTargetProfileLanguageStaysSelectedWithoutFallingBackToAll() = runBlocking {
+        val defaultLang = MutableStateFlow<String?>("en")
+        val japaneseOnly = snapshot(
+            day("2026-06-30", contributions = listOf(contribution("ja-1", "JP Book", 5_000, 1_200.0).copy(languageId = "ja"))),
+        )
+        viewModel(
+            repository = FakeStatisticsRepository(japaneseOnly),
+            defaultLanguage = defaultLang,
+            initialDefaultLanguageId = "en",
+        ).use { vm ->
+            vm.reload()
+            val state = vm.uiState.value
+            assertEquals(listOf("ja", "en"), state.availableLanguages)
+            assertEquals("en", state.selectedLanguageId)
+            assertEquals(StatisticsDisplayMetric.Words, state.displayMetric)
+            assertEquals(0, state.today.totalCharacters)
+            assertEquals(0.0, state.today.readingSeconds, 0.0)
+            assertEquals(0, state.history.readingDays)
+        }
+    }
+
     private fun viewModel(
         snapshot: StatisticsSnapshot,
         settings: StatisticsTargetSettings = StatisticsTargetSettings(),
@@ -653,6 +745,8 @@ class StatisticsViewModelTest {
         settings: StatisticsTargetSettings = StatisticsTargetSettings(),
         resetMinutes: MutableStateFlow<Int> = MutableStateFlow(0),
         dateProvider: StatisticsDateProvider = FakeStatisticsDateProvider(LocalDate.parse("2026-06-30")),
+        defaultLanguage: MutableStateFlow<String?> = MutableStateFlow(null),
+        initialDefaultLanguageId: String? = null,
         beforeUpdate: () -> Unit = {},
     ): ViewModelHandle {
         val scope = CoroutineScope(Dispatchers.Unconfined + Job())
@@ -666,6 +760,8 @@ class StatisticsViewModelTest {
                 dateProvider = dateProvider,
                 calculationDispatcher = Dispatchers.Unconfined,
                 coroutineScope = scope,
+                defaultLanguage = defaultLanguage,
+                initialDefaultLanguageId = initialDefaultLanguageId,
             ),
             scope,
         )

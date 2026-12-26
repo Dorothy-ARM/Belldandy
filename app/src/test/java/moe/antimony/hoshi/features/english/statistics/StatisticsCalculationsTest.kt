@@ -458,6 +458,21 @@ class StatisticsCalculationsTest {
         assertEquals(1, history.metDays)
         assertEquals(1, history.currentStreak.count)
         assertEquals(LocalDate.parse("2026-06-30"), history.bestDay?.date)
+
+        val durationHistory = statisticsHistorySummary(
+            mixedDays,
+            LocalDate.parse("2026-06-30"),
+            settings,
+            displayMetric = StatisticsDisplayMetric.Duration,
+        )
+        assertEquals(0, durationHistory.metDays)
+        assertEquals(0, durationHistory.currentStreak.count)
+        assertEquals(2, durationHistory.readingDays)
+        assertEquals(LocalDate.parse("2026-06-29"), durationHistory.bestDay?.date)
+
+        val durationHeat = readingHeatLevels(mixedDays, displayMetric = StatisticsDisplayMetric.Duration)
+        assertEquals(7, durationHeat.getValue(LocalDate.parse("2026-06-29")))
+        assertEquals(1, durationHeat.getValue(LocalDate.parse("2026-06-30")))
     }
 
     private fun day(

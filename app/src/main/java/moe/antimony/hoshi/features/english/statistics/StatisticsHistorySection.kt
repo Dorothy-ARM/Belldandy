@@ -41,9 +41,31 @@ internal fun StatisticsHistoryGrid(
     settings: StatisticsTargetSettings,
     today: LocalDate,
     modifier: Modifier = Modifier,
-    usesWords: Boolean = false,
+    displayMetric: StatisticsDisplayMetric = StatisticsDisplayMetric.Characters,
 ) {
     val shortDatePattern = stringResource(R.string.statistics_history_short_date_pattern)
+    if (displayMetric == StatisticsDisplayMetric.Duration) {
+        Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            HistoryMetricRow(
+                HistoryMetricValue(
+                    icon = Icons.Rounded.EventAvailable,
+                    title = stringResource(R.string.statistics_reading_days_title),
+                    value = formatStatisticsDays(history.readingDays),
+                    detail = null,
+                ),
+                HistoryMetricValue(
+                    icon = Icons.Rounded.Star,
+                    title = stringResource(R.string.statistics_best_day),
+                    value = formatStatisticsDuration(history.bestDay?.readingSeconds ?: 0.0),
+                    detail = history.bestDay?.let { best ->
+                        formatStatisticsHistoryDate(best.date, today, shortDatePattern)
+                    },
+                ),
+            )
+        }
+        return
+    }
+    val usesWords = displayMetric == StatisticsDisplayMetric.Words
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HistoryMetricRow(
             HistoryMetricValue(
@@ -94,12 +116,7 @@ internal fun StatisticsHistoryGrid(
                     DailyTargetType.Duration -> formatStatisticsDuration(history.bestDay?.readingSeconds ?: 0.0)
                 },
                 detail = history.bestDay?.let { best ->
-                    val dateText = formatStatisticsHistoryDate(best.date, today, shortDatePattern)
-                    if (usesWords && settings.effectiveDailyTargetType(usesWords) == DailyTargetType.Characters && best.totalCharacters > 0) {
-                        "$dateText · ${formatStatisticsCharacters(best.totalCharacters)}"
-                    } else {
-                        dateText
-                    }
+                    formatStatisticsHistoryDate(best.date, today, shortDatePattern)
                 },
             ),
         )

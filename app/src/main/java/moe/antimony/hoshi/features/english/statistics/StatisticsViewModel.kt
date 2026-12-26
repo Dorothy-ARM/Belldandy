@@ -17,13 +17,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.di.DefaultDispatcher
 import moe.antimony.hoshi.features.reader.ReaderSettingsRepository
 import moe.antimony.hoshi.features.sync.SyncReloadScheduler
+import moe.antimony.hoshi.profiles.ProfileRepository
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.ui.UiText
 import moe.antimony.hoshi.ui.ErrorDiagnosticEvents
@@ -39,12 +43,15 @@ internal class StatisticsViewModel internal constructor(
     private val dateProvider: StatisticsDateProvider,
     private val calculationDispatcher: CoroutineDispatcher,
     private val coroutineScope: CoroutineScope?,
+    private val defaultLanguage: Flow<String?> = flowOf(null),
+    initialDefaultLanguageId: String? = null,
 ) : ViewModel() {
     @Inject
     constructor(
         repository: StatisticsRepository,
         settingsRepository: StatisticsSettingsRepository,
         readerSettingsRepository: ReaderSettingsRepository,
+        profileRepository: ProfileRepository,
         dateProvider: StatisticsDateProvider,
         @DefaultDispatcher calculationDispatcher: CoroutineDispatcher,
     ) : this(
@@ -55,13 +62,22 @@ internal class StatisticsViewModel internal constructor(
         dateProvider = dateProvider,
         calculationDispatcher = calculationDispatcher,
         coroutineScope = null,
+        defaultLanguage = profileRepository.state
+            .map { it.globalActiveProfile.dictionaryLanguageId }
+            .distinctUntilChanged(),
+        initialDefaultLanguageId = profileRepository.state.value.globalActiveProfile.dictionaryLanguageId,
     )
 
     private val scope: CoroutineScope
         get() = coroutineScope ?: viewModelScope
 
     private val snapshot = MutableStateFlow<StatisticsSnapshot?>(null)
-    private val selection = MutableStateFlow(StatisticsSelectionState(today = dateProvider.currentDate(0)))
+    private val selection = MutableStateFlow(
+        StatisticsSelectionState(
+            today = dateProvider.currentDate(0),
+            defaultLanguageId = initialDefaultLanguageId?.takeIf(::isKnownStatisticsLanguageId),
+        ),
+    )
     private val isLoading = MutableStateFlow(true)
     private val _uiState = MutableStateFlow(
         buildStatisticsUiState(
@@ -88,6 +104,27 @@ internal class StatisticsViewModel internal constructor(
         observationJob = scope.launch {
             try {
                 coroutineScope {
+                    launch {
+                        defaultLanguage
+                            .map { it?.takeIf(::isKnownStatisticsLanguageId) }
+                            .distinctUntilChanged()
+                            .collect { profileLanguageId ->
+                                selection.update { current ->
+                                    if (current.defaultLanguageId == profileLanguageId) {
+                                        current
+                                    } else {
+                                        current.copy(
+                                            defaultLanguageId = profileLanguageId,
+                                            languageScope = StatisticsLanguageScope.FollowProfile,
+                                            referenceDate = null,
+                                            selectedBucketKey = null,
+                                            isTargetEditorVisible = false,
+                                            targetError = null,
+                                        )
+                                    }
+                                }
+                            }
+                    }
                     launch {
                         combine(repository.changes.revisions, resetMinutes) { _, minutes -> minutes }
                             .collect { minutes ->
@@ -183,12 +220,20 @@ internal class StatisticsViewModel internal constructor(
             try {
                 val loaded = repository.loadSnapshot()
                 if (generation == reloadGeneration) {
-                    val availableLanguages = availableStatisticsLanguages(loaded.days)
-                    val showLanguageFilter = showStatisticsLanguageFilter(availableLanguages)
                     selection.update { current ->
-                        val selected = current.selectedLanguageId
-                        if (selected != null && (!showLanguageFilter || selected !in availableLanguages)) {
-                            current.copy(selectedLanguageId = null, referenceDate = null, selectedBucketKey = null)
+                        val availableLanguages = availableStatisticsLanguages(loaded.days, current.defaultLanguageId)
+                        val showLanguageFilter = showStatisticsLanguageFilter(availableLanguages)
+                        val explicit = current.languageScope as? StatisticsLanguageScope.Language
+                        if (explicit != null &&
+                            explicit.languageId != current.defaultLanguageId &&
+                            (!showLanguageFilter || explicit.languageId !in availableLanguages)
+                        ) {
+                            val fallbackScope = if (current.defaultLanguageId != null) {
+                                StatisticsLanguageScope.FollowProfile
+                            } else {
+                                StatisticsLanguageScope.All
+                            }
+                            current.copy(languageScope = fallbackScope, referenceDate = null, selectedBucketKey = null)
                         } else {
                             current
                         }
@@ -233,8 +278,19 @@ internal class StatisticsViewModel internal constructor(
                 it.copy(dailyDurationTargetMinutes = event.minutes).coerceStatisticsTargetSettings()
             }
             is StatisticsEvent.SelectLanguage -> selection.update { current ->
-                if (event.languageId == current.selectedLanguageId) current
-                else current.copy(selectedLanguageId = event.languageId, referenceDate = null, selectedBucketKey = null)
+                val nextScope = if (event.languageId == null) {
+                    StatisticsLanguageScope.All
+                } else {
+                    StatisticsLanguageScope.Language(event.languageId)
+                }
+                if (nextScope == current.languageScope) current
+                else current.copy(
+                    languageScope = nextScope,
+                    referenceDate = null,
+                    selectedBucketKey = null,
+                    isTargetEditorVisible = false,
+                    targetError = null,
+                )
             }
             is StatisticsEvent.SelectRangeMode -> selection.update { current ->
                 current.copy(rangeMode = event.mode, referenceDate = null, selectedBucketKey = null)
@@ -322,7 +378,8 @@ internal class StatisticsViewModel internal constructor(
 private data class StatisticsSelectionState(
     val today: LocalDate,
     val resetMinutes: Int? = null,
-    val selectedLanguageId: String? = null,
+    val defaultLanguageId: String? = null,
+    val languageScope: StatisticsLanguageScope = StatisticsLanguageScope.FollowProfile,
     val rangeMode: StatisticsRangeMode = StatisticsRangeMode.Week,
     val referenceDate: LocalDate? = null,
     val selectedBucketKey: String? = null,
@@ -339,13 +396,27 @@ private fun buildStatisticsUiState(
 ): StatisticsUiState {
     val snapshot = loadedSnapshot ?: StatisticsSnapshot(days = emptyList(), availableYears = emptyList())
     val today = selection.today
-    val availableLanguages = availableStatisticsLanguages(snapshot.days)
+    val availableLanguages = availableStatisticsLanguages(snapshot.days, selection.defaultLanguageId)
     val showLanguageFilter = showStatisticsLanguageFilter(availableLanguages)
-    val effectiveLanguageId = selection.selectedLanguageId
-        ?.takeIf { showLanguageFilter && it in availableLanguages }
+    val effectiveLanguageId = when (val scope = selection.languageScope) {
+        StatisticsLanguageScope.FollowProfile ->
+            selection.defaultLanguageId?.takeIf { it in availableLanguages }
+        StatisticsLanguageScope.All -> null
+        is StatisticsLanguageScope.Language ->
+            scope.languageId.takeIf { it in availableLanguages && (showLanguageFilter || it == selection.defaultLanguageId) }
+                ?: selection.defaultLanguageId?.takeIf { it in availableLanguages }
+    }
     val unclassifiedBooks = unclassifiedBooksInDays(snapshot.days)
-    val usesWords = isWordMetricLanguage(effectiveLanguageId)
-    val cached = previous?.takeIf { it.selectedLanguageId == effectiveLanguageId }
+    val usesDurationForAllLanguages = availableLanguages.size > 1 ||
+        moe.antimony.hoshi.content.ContentLanguageProfile.EnglishLanguageId in availableLanguages
+    val displayMetric = when {
+        effectiveLanguageId == null && usesDurationForAllLanguages -> StatisticsDisplayMetric.Duration
+        isWordMetricLanguage(effectiveLanguageId) -> StatisticsDisplayMetric.Words
+        else -> StatisticsDisplayMetric.Characters
+    }
+    val cached = previous?.takeIf {
+        it.selectedLanguageId == effectiveLanguageId && it.displayMetric == displayMetric
+    }
     val scopedDays = filterStatisticsDaysByLanguage(snapshot.days, effectiveLanguageId)
     val daysByDate = scopedDays.associateBy { it.date }
     val rangeMode = selection.rangeMode
@@ -368,13 +439,13 @@ private fun buildStatisticsUiState(
             return@associateWith prepared
         }
         val days = activity.filter { range.contains(it.date) }
-        val summary = overviewRangeSummary(activity, settings, rangeMode, pageAnchor, today, usesWords = usesWords)
+        val summary = overviewRangeSummary(activity, settings, rangeMode, pageAnchor, today, displayMetric = displayMetric)
         val detailDays = bucket?.let { selected -> days.filter { selected.contains(it.date) } } ?: days
         StatisticsChartPage(
             range = range,
             points = trendPoints(rangeMode, range, days),
             averageSeconds = summary.averageReadingSecondsPerBucket,
-            summary = if (bucket == null) summary else aggregateRange(detailDays, settings, usesWords),
+            summary = if (bucket == null) summary else aggregateRange(detailDays, settings, displayMetric),
             selectedBucket = bucket,
             distributionRows = distributionRows(detailDays),
         )
@@ -382,21 +453,21 @@ private fun buildStatisticsUiState(
     return StatisticsUiState(
         hasSnapshot = loadedSnapshot != null,
         isLoading = isLoading,
-        today = cached?.today ?: todaySummary(daysByDate, today, settings, usesWords),
+        today = cached?.today ?: todaySummary(daysByDate, today, settings, displayMetric),
         settings = StatisticsTargetSettingsUi(
             values = settings.coerceStatisticsTargetSettings(),
-            isEditorVisible = selection.isTargetEditorVisible,
+            isEditorVisible = selection.isTargetEditorVisible && displayMetric != StatisticsDisplayMetric.Duration,
             error = selection.targetError,
         ),
         heatmap = cached?.heatmap ?: run {
-            val heatLevels = readingHeatLevels(activity, usesWords)
+            val heatLevels = readingHeatLevels(activity, displayMetric)
             StatisticsHeatmapUi(
                 windowRange = StatisticsDateRange(statisticsStartOfWeek(firstDate), today),
                 days = activity.map { StatisticsHeatmapDayUi(it.date, heatLevels[it.date] ?: 0) },
             )
         },
         currentRange = CurrentRangeStatisticsUi(rangeMode, pageCount, selectedPage, pages),
-        history = cached?.history ?: statisticsHistorySummary(scopedDays, today, settings, usesWords),
+        history = cached?.history ?: statisticsHistorySummary(scopedDays, today, settings, displayMetric),
         emptyState = cached?.emptyState ?: StatisticsEmptyState(
             hasAnyStatistics = snapshot.days.isNotEmpty(),
             hasPartialReadError = snapshot.skippedCorruptBookIds.isNotEmpty(),
@@ -412,6 +483,7 @@ private fun buildStatisticsUiState(
         ),
         availableLanguages = availableLanguages,
         selectedLanguageId = effectiveLanguageId,
+        displayMetric = displayMetric,
         unclassifiedBooks = unclassifiedBooks,
     )
 }

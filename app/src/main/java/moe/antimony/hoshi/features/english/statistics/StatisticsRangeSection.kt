@@ -61,10 +61,12 @@ internal fun StatisticsReadingTimeSection(
     today: java.time.LocalDate,
     onEvent: (StatisticsEvent) -> Unit,
     modifier: Modifier = Modifier,
-    usesWords: Boolean = false,
+    displayMetric: StatisticsDisplayMetric = StatisticsDisplayMetric.Characters,
     selectedLanguageId: String? = null,
     books: @Composable (StatisticsChartPage) -> Unit = {},
 ) {
+    val isAllLanguages = displayMetric == StatisticsDisplayMetric.Duration
+    val usesWords = displayMetric == StatisticsDisplayMetric.Words
     val onSelectBucket: (String?) -> Unit = { onEvent(StatisticsEvent.SelectTrendBucket(it)) }
     val pager = rememberStatisticsChartPagerState(currentRange, selectedLanguageId = selectedLanguageId) {
         onEvent(StatisticsEvent.SelectPeriodPage(it))
@@ -121,26 +123,29 @@ internal fun StatisticsReadingTimeSection(
                     onSelectBucket = onSelectBucket,
                 )
             }
-            val countSupportingText = when {
-                usesWords && summary.totalCharacters > 0 -> formatStatisticsCharacters(summary.totalCharacters)
-                selectedLanguageId == null && shouldShowLanguageBreakdown(summary.languageShares) ->
-                    summary.languageShares.map { formatStatisticsLanguageShare(it) }.joinToString(" · ")
-                else -> null
+            if (isAllLanguages) {
+                if (summary.languageShares.isNotEmpty()) {
+                    StatisticsLanguageShareRow(
+                        shares = summary.languageShares,
+                        onSelectLanguage = { onEvent(StatisticsEvent.SelectLanguage(it)) },
+                        modifier = Modifier.settingsSegment().padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+            } else {
+                StatisticsSummaryRow(
+                    Icons.Rounded.TextFields,
+                    stringResource(if (usesWords) R.string.statistics_words_read else R.string.statistics_characters_read),
+                    formatStatisticsGroupedCount(statisticsDisplayCount(summary.totalCharacters, usesWords)),
+                )
+                StatisticsSummaryRow(
+                    Icons.Rounded.Speed,
+                    stringResource(R.string.statistics_average_speed),
+                    stringResource(
+                        R.string.statistics_speed_value_format,
+                        formatStatisticsGroupedCount(statisticsDisplayCount(summary.averageSpeedPerHour, usesWords)),
+                    ),
+                )
             }
-            StatisticsSummaryRow(
-                Icons.Rounded.TextFields,
-                stringResource(if (usesWords) R.string.statistics_words_read else R.string.statistics_characters_read),
-                formatStatisticsGroupedCount(statisticsDisplayCount(summary.totalCharacters, usesWords)),
-                supportingText = countSupportingText,
-            )
-            StatisticsSummaryRow(
-                Icons.Rounded.Speed,
-                stringResource(R.string.statistics_average_speed),
-                stringResource(
-                    R.string.statistics_speed_value_format,
-                    formatStatisticsGroupedCount(statisticsDisplayCount(summary.averageSpeedPerHour, usesWords)),
-                ),
-            )
             if (!showTotal) {
                 StatisticsSummaryRow(Icons.Rounded.Schedule, stringResource(R.string.statistics_total_time), formatStatisticsDuration(summary.readingSeconds))
             }
@@ -257,20 +262,10 @@ private fun StatisticsSummaryRow(
     icon: ImageVector,
     label: String,
     value: String,
-    supportingText: String? = null,
 ) {
     SettingsItem(
         leadingContent = { Icon(icon, null) },
         headlineContent = { Text(label) },
-        supportingContent = supportingText?.let { text ->
-            {
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
         trailingContent = {
             Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         },

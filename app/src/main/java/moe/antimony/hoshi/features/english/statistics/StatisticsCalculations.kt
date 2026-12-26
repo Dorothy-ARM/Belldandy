@@ -21,12 +21,18 @@ internal fun statisticsDisplayCount(rawCharacters: Int, usesWords: Boolean): Int
 internal fun normalizedContributionLanguageId(languageId: String?): String =
     languageId?.takeIf { it.isNotBlank() } ?: StatisticsUnknownLanguageId
 
-internal fun availableStatisticsLanguages(days: List<StatisticsDayAggregate>): List<String> {
+internal fun availableStatisticsLanguages(
+    days: List<StatisticsDayAggregate>,
+    guaranteedLanguageId: String? = null,
+): List<String> {
     val present = days.asSequence()
         .flatMap { it.bookContributions.asSequence() }
         .filter { it.characters > 0 || it.readingSeconds > 0.0 }
         .map { normalizedContributionLanguageId(it.languageId) }
-        .toSet()
+        .toMutableSet()
+    if (isKnownStatisticsLanguageId(guaranteedLanguageId)) {
+        present += requireNotNull(guaranteedLanguageId)
+    }
     val ordered = ContentLanguageProfile.Supported
         .map { it.id }
         .filter { it in present }
@@ -164,12 +170,30 @@ internal fun overviewRangeSummary(
     today: LocalDate,
     locale: Locale = Locale.getDefault(),
     usesWords: Boolean = false,
+): StatisticsRangeSummary = overviewRangeSummary(
+    days = days,
+    settings = settings,
+    mode = mode,
+    anchor = anchor,
+    today = today,
+    locale = locale,
+    displayMetric = if (usesWords) StatisticsDisplayMetric.Words else StatisticsDisplayMetric.Characters,
+)
+
+internal fun overviewRangeSummary(
+    days: List<StatisticsDayAggregate>,
+    settings: StatisticsTargetSettings,
+    mode: StatisticsRangeMode,
+    anchor: LocalDate,
+    today: LocalDate,
+    locale: Locale = Locale.getDefault(),
+    displayMetric: StatisticsDisplayMetric,
 ): StatisticsRangeSummary {
     val activity = days.filter { !it.date.isAfter(today) && it.isActiveReadingDay() }
     val firstActivity = activity.minOfOrNull { it.date }
     fun period(reference: LocalDate): Pair<StatisticsRangeSummary, Double> {
         val range = selectedStatisticsRange(mode, reference, today, firstActivity, locale)
-        val summary = aggregateRange(activity.filter { range.contains(it.date) }, settings, usesWords)
+        val summary = aggregateRange(activity.filter { range.contains(it.date) }, settings, displayMetric)
         val elapsedEnd = minOf(range.end, today)
         val count = when (mode) {
             StatisticsRangeMode.Year, StatisticsRangeMode.All ->
@@ -191,8 +215,28 @@ internal fun statisticsHistorySummary(
     today: LocalDate,
     settings: StatisticsTargetSettings,
     usesWords: Boolean = false,
+): StatisticsHistoryUi = statisticsHistorySummary(
+    days = days,
+    today = today,
+    settings = settings,
+    displayMetric = if (usesWords) StatisticsDisplayMetric.Words else StatisticsDisplayMetric.Characters,
+)
+
+internal fun statisticsHistorySummary(
+    days: List<StatisticsDayAggregate>,
+    today: LocalDate,
+    settings: StatisticsTargetSettings,
+    displayMetric: StatisticsDisplayMetric,
 ): StatisticsHistoryUi {
     val activity = days.filter { !it.date.isAfter(today) && it.isActiveReadingDay() }.sortedBy { it.date }
+    if (displayMetric == StatisticsDisplayMetric.Duration) {
+        val best = activity.maxByOrNull { it.readingSeconds }
+        return StatisticsHistoryUi(
+            readingDays = activity.size,
+            bestDay = best,
+        )
+    }
+    val usesWords = displayMetric == StatisticsDisplayMetric.Words
     var current = StatisticsGoalStreak()
     var longest = StatisticsGoalStreak()
     var metDays = 0
@@ -242,9 +286,30 @@ internal fun aggregateRange(
     days: List<StatisticsDayAggregate>,
     settings: StatisticsTargetSettings,
     usesWords: Boolean = false,
+): StatisticsRangeSummary = aggregateRange(
+    days = days,
+    settings = settings,
+    displayMetric = if (usesWords) StatisticsDisplayMetric.Words else StatisticsDisplayMetric.Characters,
+)
+
+internal fun aggregateRange(
+    days: List<StatisticsDayAggregate>,
+    settings: StatisticsTargetSettings,
+    displayMetric: StatisticsDisplayMetric,
 ): StatisticsRangeSummary {
     val totalCharacters = days.sumOf { it.totalCharacters }
     val readingSeconds = days.sumOf { it.readingSeconds }
+    if (displayMetric == StatisticsDisplayMetric.Duration) {
+        return StatisticsRangeSummary(
+            totalCharacters = totalCharacters,
+            readingSeconds = readingSeconds,
+            averageSpeedPerHour = 0,
+            targetDays = 0,
+            targetProgressPercent = 0,
+            languageShares = languageSharesForDays(days),
+        )
+    }
+    val usesWords = displayMetric == StatisticsDisplayMetric.Words
     return StatisticsRangeSummary(
         totalCharacters = totalCharacters,
         readingSeconds = readingSeconds,
@@ -264,8 +329,32 @@ internal fun todaySummary(
     today: LocalDate,
     settings: StatisticsTargetSettings,
     usesWords: Boolean = false,
+): TodayStatisticsUi = todaySummary(
+    daysByDate = daysByDate,
+    today = today,
+    settings = settings,
+    displayMetric = if (usesWords) StatisticsDisplayMetric.Words else StatisticsDisplayMetric.Characters,
+)
+
+internal fun todaySummary(
+    daysByDate: Map<LocalDate, StatisticsDayAggregate>,
+    today: LocalDate,
+    settings: StatisticsTargetSettings,
+    displayMetric: StatisticsDisplayMetric,
 ): TodayStatisticsUi {
     val aggregate = daysByDate[today] ?: emptyDayAggregate(today)
+    if (displayMetric == StatisticsDisplayMetric.Duration) {
+        return TodayStatisticsUi(
+            date = today,
+            targetPercent = 0,
+            totalCharacters = aggregate.totalCharacters,
+            readingSeconds = aggregate.readingSeconds,
+            averageSpeedPerHour = 0,
+            dailyStreakDays = 0,
+            languageShares = languageSharesForDays(listOf(aggregate)),
+        )
+    }
+    val usesWords = displayMetric == StatisticsDisplayMetric.Words
     return TodayStatisticsUi(
         date = today,
         targetPercent = (aggregate.targetRatio(settings, usesWords) * 100.0).roundToInt(),
@@ -431,15 +520,31 @@ internal const val ReadingHeatActiveLevelCount = 7
 internal fun readingHeatLevels(
     days: List<StatisticsDayAggregate>,
     usesWords: Boolean = false,
+): Map<LocalDate, Int> = readingHeatLevels(
+    days = days,
+    displayMetric = if (usesWords) StatisticsDisplayMetric.Words else StatisticsDisplayMetric.Characters,
+)
+
+internal fun readingHeatLevels(
+    days: List<StatisticsDayAggregate>,
+    displayMetric: StatisticsDisplayMetric,
 ): Map<LocalDate, Int> {
+    fun heatScore(day: StatisticsDayAggregate): Int = when (displayMetric) {
+        StatisticsDisplayMetric.Duration -> when {
+            day.readingSeconds <= 0.0 -> 0
+            else -> day.readingSeconds.roundToInt().coerceAtLeast(1)
+        }
+        StatisticsDisplayMetric.Words -> statisticsDisplayCount(day.totalCharacters, usesWords = true)
+        StatisticsDisplayMetric.Characters -> statisticsDisplayCount(day.totalCharacters, usesWords = false)
+    }
     val activeCounts = days
-        .map { day -> statisticsDisplayCount(day.totalCharacters, usesWords) }
+        .map(::heatScore)
         .filter { count -> count > 0 }
         .distinct()
         .sorted()
     val levelByCount = activeCounts.adaptiveHeatLevels()
     return days.associate { day ->
-        day.date to (levelByCount[statisticsDisplayCount(day.totalCharacters, usesWords)] ?: 0)
+        day.date to (levelByCount[heatScore(day)] ?: 0)
     }
 }
 

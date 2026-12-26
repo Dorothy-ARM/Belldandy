@@ -46,7 +46,6 @@ internal fun StatisticsBooksSection(
     onShowMore: () -> Unit,
     onOpenBook: (String) -> Unit,
     modifier: Modifier = Modifier,
-    selectedLanguageId: String? = null,
 ) {
     StatisticsSection(stringResource(R.string.statistics_books), modifier) {
         if (rows.isEmpty()) {
@@ -62,7 +61,6 @@ internal fun StatisticsBooksSection(
             rows.take(visibleCount).forEach { row ->
                 DistributionRow(
                     row = row,
-                    selectedLanguageId = selectedLanguageId,
                     onClick = { onOpenBook(row.folder) },
                 )
             }
@@ -80,7 +78,6 @@ internal fun StatisticsBooksSection(
 @Composable
 private fun DistributionRow(
     row: BookDistributionRow,
-    selectedLanguageId: String?,
     onClick: () -> Unit,
 ) {
     SettingsItem(
@@ -107,19 +104,10 @@ private fun DistributionRow(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    val isEnglishBook = isWordMetricLanguage(row.languageId)
-                    val countText = when {
-                        isEnglishBook && selectedLanguageId == null -> stringResource(
-                            R.string.statistics_chars_with_approx_words_format,
-                            formatStatisticsGroupedCount(row.characters),
-                            formatStatisticsWords(statisticsDisplayCount(row.characters, usesWords = true)),
-                        )
-                        isEnglishBook -> stringResource(
-                            R.string.statistics_words_with_chars_format,
-                            formatStatisticsWords(statisticsDisplayCount(row.characters, usesWords = true)),
-                            formatStatisticsGroupedCount(row.characters),
-                        )
-                        else -> formatStatisticsCharacters(row.characters)
+                    val countText = if (isWordMetricLanguage(row.languageId)) {
+                        formatStatisticsWords(statisticsDisplayCount(row.characters, usesWords = true))
+                    } else {
+                        formatStatisticsCharacters(row.characters)
                     }
                     Text(
                         countText,
