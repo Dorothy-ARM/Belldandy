@@ -184,11 +184,28 @@ object EnglishSasayakiMatcher {
             cueIndex += 1
         }
 
+        val normalized = enforceStrictlyIncreasingStartTimes(matches)
         return SasayakiMatchData(
-            matches = matches,
-            unmatched = cues.size - matches.size,
+            matches = normalized,
+            unmatched = cues.size - normalized.size,
             source = SasayakiMatchSource.Subtitles,
         )
+    }
+
+    private fun enforceStrictlyIncreasingStartTimes(matches: List<SasayakiMatch>): List<SasayakiMatch> {
+        if (matches.isEmpty()) return matches
+        val result = ArrayList<SasayakiMatch>(matches.size)
+        var prevRawStartTime = Double.NEGATIVE_INFINITY
+        var prevEmittedStartTime = Double.NEGATIVE_INFINITY
+        for (match in matches) {
+            if (!match.startTime.isFinite() || !match.endTime.isFinite() || match.startTime < prevRawStartTime) continue
+            val adjustedStartTime = if (match.startTime <= prevEmittedStartTime) prevEmittedStartTime + 0.001 else match.startTime
+            if (adjustedStartTime >= match.endTime) continue
+            prevRawStartTime = match.startTime
+            prevEmittedStartTime = adjustedStartTime
+            result += if (adjustedStartTime == match.startTime) match else match.copy(startTime = adjustedStartTime)
+        }
+        return result
     }
 
     private fun selectStartAlignment(

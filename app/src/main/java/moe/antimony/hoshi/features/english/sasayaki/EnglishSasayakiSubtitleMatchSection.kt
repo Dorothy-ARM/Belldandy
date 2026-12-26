@@ -34,7 +34,6 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.SasayakiMatchData
 import moe.antimony.hoshi.importing.FileImportContent
 import moe.antimony.hoshi.importing.ImportFileType
-import moe.antimony.hoshi.importing.importDisplayName
 import moe.antimony.hoshi.importing.localizedImportMessage
 import moe.antimony.hoshi.importing.validateImportFile
 
@@ -50,11 +49,12 @@ internal fun EnglishSasayakiSubtitleMatchSection(
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var matchUiState by remember { mutableStateOf(SasayakiSubtitleMatchUiState()) }
+    var isValidating by remember { mutableStateOf(false) }
     val selectSrtMessage = stringResource(R.string.sasayaki_select_srt_file)
     val selectedSrtFallback = stringResource(R.string.sasayaki_selected_srt)
     val matchFailedMessage = stringResource(R.string.sasayaki_match_failed)
 
-    SideEffect { onMatchingChange(matchUiState.isMatching) }
+    SideEffect { onMatchingChange(matchUiState.isMatching || isValidating) }
     val currentMatchingChange by rememberUpdatedState(onMatchingChange)
     DisposableEffect(Unit) {
         onDispose { currentMatchingChange(false) }
@@ -108,20 +108,27 @@ internal fun EnglishSasayakiSubtitleMatchSection(
     }
 
     val importer = rememberLauncherForActivityResult(FileImportContent()) { uri ->
-        if (uri == null || !enabled || matchUiState.isMatching) return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.validateImportFile(uri, ImportFileType.SasayakiSubtitle)
-        }.onFailure { error ->
-            matchUiState = matchUiState.finishMatching(
-                errorMessage = error.localizedImportMessage(context, selectSrtMessage),
-            )
-            return@rememberLauncherForActivityResult
+        if (uri == null || !enabled || matchUiState.isMatching || isValidating) return@rememberLauncherForActivityResult
+        isValidating = true
+        scope.launch {
+            val validatedName = try {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.validateImportFile(uri, ImportFileType.SasayakiSubtitle)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                matchUiState = matchUiState.finishMatching(
+                    errorMessage = error.localizedImportMessage(context, selectSrtMessage),
+                )
+                return@launch
+            } finally {
+                isValidating = false
+            }
+            val transition = matchUiState.acceptFile(validatedName.ifBlank { selectedSrtFallback })
+            matchUiState = transition.state
+            if (transition.shouldStartMatching) startMatching(uri)
         }
-        val transition = matchUiState.acceptFile(
-            context.contentResolver.importDisplayName(uri).ifBlank { selectedSrtFallback },
-        )
-        matchUiState = transition.state
-        if (transition.shouldStartMatching) startMatching(uri)
     }
 
     SasayakiResourceCard {
@@ -132,12 +139,12 @@ internal fun EnglishSasayakiSubtitleMatchSection(
             SasayakiInlineActionRow(
                 label = stringResource(R.string.sasayaki_file),
                 value = matchUiState.selectedFileName ?: stringResource(R.string.sasayaki_no_file_selected),
-                action = if (matchUiState.isMatching) {
+                action = if (matchUiState.isMatching || isValidating) {
                     stringResource(R.string.sasayaki_matching)
                 } else {
                     stringResource(R.string.action_open)
                 },
-                actionEnabled = enabled && dependencies != null && !matchUiState.isMatching,
+                actionEnabled = enabled && dependencies != null && !matchUiState.isMatching && !isValidating,
                 onAction = { importer.launch(ImportFileType.SasayakiSubtitle.mimeTypes) },
             )
         }

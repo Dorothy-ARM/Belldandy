@@ -120,6 +120,136 @@ class SasayakiEnglishAlignerTest {
     }
 
     @Test
+    fun enforcesMonotonicTimestampsForCueTimelineLookup() {
+        val srt = """
+            1
+            00:00:05,000 --> 00:00:08,000
+            Second sentence in the story.
+
+            2
+            00:00:01,000 --> 00:00:04,000
+            First sentence in the story.
+        """.trimIndent()
+        val parsed = EnglishSasayakiParser.parseEnglishCues(srt.toByteArray(Charsets.UTF_8))
+        assertEquals(listOf(1.0, 5.0), parsed.map { it.startTime })
+
+        val book = EpubBook(
+            title = "Timeline Order",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>First sentence in the story. Second sentence in the story. Third sentence in the story.</p></body></html>",
+                ),
+            ),
+        )
+        // Direct aligner call with out-of-order cue timestamps must still emit monotonic startTime for CueTimeline.
+        val invertedCues = listOf(
+            SasayakiCue("0", 1.0, 4.0, "First sentence in the story."),
+            SasayakiCue("1", 9.0, 12.0, "Second sentence in the story."),
+            SasayakiCue("2", 6.0, 8.0, "Third sentence in the story."),
+        )
+        val matched = SasayakiEnglishAligner.match(book, invertedCues)
+        for (i in 1 until matched.matches.size) {
+            assertTrue(
+                "Emitted matches must have monotonic startTime for CueTimeline binary search",
+                matched.matches[i].startTime >= matched.matches[i - 1].startTime,
+            )
+        }
+        val timeline = CueTimeline(matched)
+        assertEquals("0", timeline.cueAt(2.0)?.id)
+        assertEquals("1", timeline.cueAt(10.0)?.id)
+    }
+
+    @Test
+    fun equalStartTimeDialoguePreservesOriginalOrderAndAdvancesStrictlyInCueTimeline() {
+        val srt = """
+            1
+            00:00:09,000 --> 00:00:11,000
+            Fourth sentence at the end.
+
+            2
+            00:00:02,000 --> 00:00:05,000
+            First speaker line at two seconds.
+
+            3
+            00:00:02,000 --> 00:00:04,500
+            Second speaker line also at two seconds.
+
+            4
+            00:00:02,000 --> 00:00:04,000
+            Third speaker line also at two seconds.
+        """.trimIndent()
+        val parsed = EnglishSasayakiParser.parseEnglishCues(srt.toByteArray(Charsets.UTF_8))
+        assertEquals(
+            listOf(
+                "First speaker line at two seconds.",
+                "Second speaker line also at two seconds.",
+                "Third speaker line also at two seconds.",
+                "Fourth sentence at the end.",
+            ),
+            parsed.map { it.text },
+        )
+
+        val book = EpubBook(
+            title = "Equal Timestamp Dialogue",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>First speaker line at two seconds. Second speaker line also at two seconds. Third speaker line also at two seconds. Fourth sentence at the end.</p></body></html>",
+                ),
+            ),
+        )
+        val matched = SasayakiEnglishAligner.match(book, parsed)
+        assertEquals(4, matched.matches.size)
+        for (i in 1 until matched.matches.size) {
+            assertTrue(
+                "Emitted matches must have strictly increasing startTime so CueTimeline.nextCue never loops",
+                matched.matches[i].startTime > matched.matches[i - 1].startTime,
+            )
+        }
+        val timeline = CueTimeline(matched)
+        var cursor = matched.matches[0].startTime
+        for (i in 1 until matched.matches.size) {
+            val nextTime = timeline.nextCue(cursor)
+            assertEquals(matched.matches[i].startTime, nextTime!!, 1e-6)
+            assertEquals(matched.matches[i].id, timeline.cueAt(nextTime)?.id)
+            cursor = nextTime
+        }
+
+        // Also verify non-English fallback matcher enforces strictly increasing startTime across 3 equal-timestamp cues.
+        val jpBook = EpubBook(
+            title = "日本語同刻字幕",
+            language = "ja",
+            chapters = listOf(
+                EpubChapter(
+                    id = "ch1",
+                    href = "ch1.xhtml",
+                    mediaType = "application/xhtml+xml",
+                    html = "<html><body><p>最初の発言です。二番目の発言です。三番目の発言です。</p></body></html>",
+                ),
+            ),
+        )
+        val jpCues = listOf(
+            SasayakiCue("0", 2.0, 5.0, "最初の発言です。"),
+            SasayakiCue("1", 2.0, 4.5, "二番目の発言です。"),
+            SasayakiCue("2", 2.0, 4.0, "三番目の発言です。"),
+        )
+        val jpMatched = EnglishSasayakiMatcher.match(jpBook, jpCues)
+        assertEquals(3, jpMatched.matches.size)
+        val jpTimeline = CueTimeline(jpMatched)
+        val jpSecond = jpTimeline.nextCue(jpMatched.matches[0].startTime)
+        assertEquals(jpMatched.matches[1].startTime, jpSecond!!, 1e-6)
+        val jpThird = jpTimeline.nextCue(jpSecond)
+        assertEquals(jpMatched.matches[2].startTime, jpThird!!, 1e-6)
+    }
+
+    @Test
     fun backfillsShortExactOpeningDialogueBeforeFirstAnchorWhileRejectingAmbiguousLines() {
         val book = EpubBook(
             title = "Short Opening Dialogue",

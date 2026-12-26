@@ -694,22 +694,31 @@ internal object SasayakiEnglishAligner {
             }
         }
 
-        // Final invariant enforcement: strictly ordered, non-overlapping, in-bounds chapter coordinates.
+        // Final invariant enforcement: strictly ordered, non-overlapping, in-bounds chapter
+        // coordinates AND strictly increasing startTime so CueTimeline binary search & nextCue
+        // always advance cleanly.
         val matches = ArrayList<SasayakiMatch>(projectedCues.size)
         val matchedCueIndices = ArrayList<Int>(projectedCues.size)
         val matchedAbsEnds = ArrayList<Int>(projectedCues.size)
         var prevAbsEnd = initialBookCursor.coerceIn(0, bookSource.size)
+        var prevRawStartTime = Double.NEGATIVE_INFINITY
+        var prevEmittedStartTime = Double.NEGATIVE_INFINITY
         for (i in projectedCues.indices) {
             val span = placements[i] ?: continue
             val len = span.end - span.start
             if (len <= 0 || span.start < span.chapter.start || span.end > span.chapter.end) continue
             if (span.start < prevAbsEnd) continue
-            prevAbsEnd = span.end
             val cue = projectedCues[i].cue
+            if (!cue.startTime.isFinite() || !cue.endTime.isFinite() || cue.startTime < prevRawStartTime) continue
+            val adjustedStartTime = if (cue.startTime <= prevEmittedStartTime) prevEmittedStartTime + 0.001 else cue.startTime
+            if (adjustedStartTime >= cue.endTime) continue
+            prevAbsEnd = span.end
+            prevRawStartTime = cue.startTime
+            prevEmittedStartTime = adjustedStartTime
             val chapterLocalStart = span.start - span.chapter.start
             matches += SasayakiMatch(
                 id = if (useChapterOffsetIds) "${span.chapter.chapterIndex}-$chapterLocalStart" else cue.id,
-                startTime = cue.startTime,
+                startTime = adjustedStartTime,
                 endTime = cue.endTime,
                 text = cue.text,
                 chapterIndex = span.chapter.chapterIndex,

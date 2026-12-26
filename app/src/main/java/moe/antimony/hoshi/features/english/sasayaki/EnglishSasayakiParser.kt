@@ -13,11 +13,24 @@ object EnglishSasayakiParser {
             .trim()
         if (normalized.isEmpty()) return emptyList()
 
-        return normalized
+        val cues = normalized
             .split(blockSeparatorRegex)
             .mapIndexedNotNull { index, rawBlock ->
                 parseBlock(index = index, block = rawBlock)
             }
+        var monotonic = true
+        for (i in 1 until cues.size) {
+            if (cues[i].startTime < cues[i - 1].startTime) {
+                monotonic = false
+                break
+            }
+        }
+        return if (monotonic) {
+            cues
+        } else {
+            // Kotlin's sortedWith uses stable TimSort, preserving original dialogue order for equal startTime.
+            cues.sortedWith(compareBy<SasayakiCue> { it.startTime })
+        }
     }
 
     private fun parseBlock(index: Int, block: String): SasayakiCue? {
