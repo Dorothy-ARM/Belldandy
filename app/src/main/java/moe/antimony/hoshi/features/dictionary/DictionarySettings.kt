@@ -155,6 +155,10 @@ class DictionarySettingsRepository(
             }
         }
 
+    internal suspend fun invalidateCache() {
+        lock.withLock { version.value++ }
+    }
+
     suspend fun update(transform: (DictionarySettings) -> DictionarySettings) =
         updateProfiles(all = false, transform)
 

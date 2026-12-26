@@ -1448,4 +1448,8 @@
     <string name="english_typography_prompt_message">将当前英语档案切换为更舒适的英语阅读排版（横排、左对齐、适中字号与页边距、宽松行距和段距）？</string>
     <string name="english_typography_prompt_apply">应用英语推荐排版</string>
     <string name="english_typography_prompt_keep">保留当前设置</string>
+    <string name="backup_books_wrong_archive">请选择不含辞典或 ッツ 数据的 Hoshi 书籍备份。</string>
+    <string name="backup_dictionaries_wrong_archive">请选择不含书籍或 ッツ 数据的 Hoshi 辞典备份。</string>
+    <string name="backup_archive_empty">备份中没有文件。</string>
+    <string name="sasayaki_playback_save_failed">有声书播放进度保存失败。</string>
 </resources>

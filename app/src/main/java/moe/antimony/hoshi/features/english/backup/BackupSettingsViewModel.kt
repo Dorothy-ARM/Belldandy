@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 @HiltViewModel
 internal class BackupSettingsViewModel @Inject constructor(
-    private val coordinator: BackupCoordinator,
+    val coordinator: BackupCoordinator,
 ) : ViewModel() {
     val uiState: StateFlow<BackupUiState> = coordinator.state
 

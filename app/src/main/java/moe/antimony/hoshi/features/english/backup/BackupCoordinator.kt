@@ -3,6 +3,11 @@ package moe.antimony.hoshi.features.english.backup
 import android.content.ContentResolver
 import android.net.Uri
 import androidx.annotation.StringRes
+import androidx.work.WorkManager
+import androidx.work.await
+import dagger.Lazy
+import java.io.File
+import java.io.InputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -22,10 +27,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.di.ApplicationScope
+import moe.antimony.hoshi.di.CacheDir
 import moe.antimony.hoshi.di.IoDispatcher
+import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.dictionary.DictionaryRepository
 import moe.antimony.hoshi.features.backup.HoshiBackupRepository
+import moe.antimony.hoshi.features.dictionary.DictionaryMutationCoordinator
+import moe.antimony.hoshi.features.dictionary.DictionaryMutationOperation
+import moe.antimony.hoshi.features.dictionary.DictionarySettingsRepository
+import moe.antimony.hoshi.features.english.sasayaki.transcription.EnglishTranscriptionCoordinator
+import moe.antimony.hoshi.features.sasayaki.SasayakiPlaybackController
+import moe.antimony.hoshi.features.sasayaki.SasayakiPlaybackServiceRuntime
+import moe.antimony.hoshi.features.sasayaki.SasayakiTranscriptionCoordinator
+import moe.antimony.hoshi.features.sync.GoogleDriveSyncLifecycle
 import moe.antimony.hoshi.features.sync.GoogleDriveSyncManager
+import moe.antimony.hoshi.features.sync.syncKey
+import moe.antimony.hoshi.features.tts.TtsPlaybackController
 import moe.antimony.hoshi.features.sync.SyncSettingsRepository
 import moe.antimony.hoshi.importing.ImportFileType
 import moe.antimony.hoshi.importing.UnsupportedImportFileTypeException
@@ -59,8 +76,17 @@ internal class BackupCoordinator internal constructor(
     private val writeBooks: suspend (Uri) -> Unit,
     private val writeDictionaries: suspend (Uri) -> Unit,
     private val writeTtu: suspend (Uri) -> Unit,
-    private val readBooks: suspend (Uri) -> Unit,
-    private val readDictionaries: suspend (Uri) -> Unit,
+    private val cacheDir: File,
+    private val openArchive: (Uri) -> InputStream,
+    private val readBooks: suspend (File) -> Unit,
+    private val readDictionaries: suspend (File) -> Unit,
+    private val lifecycleGate: BackupSyncLifecycleGate,
+    private val cancelBackgroundSync: suspend () -> Unit,
+    private val stopReaders: suspend () -> Unit,
+    private val stopPlayback: suspend () -> Unit,
+    private val stopTranscriptions: suspend () -> Unit,
+    private val dictionaryMutationCoordinator: DictionaryMutationCoordinator,
+    private val invalidateDictionarySettings: suspend () -> Unit,
     private val readTtu: suspend (Uri) -> Int,
     private val stopSync: suspend () -> Unit,
     private val resetSyncConnection: suspend () -> Unit,
@@ -74,6 +100,16 @@ internal class BackupCoordinator internal constructor(
         sync: GoogleDriveSyncManager,
         settings: SyncSettingsRepository,
         dictionaries: DictionaryRepository,
+        dictionaryMutations: DictionaryMutationCoordinator,
+        dictionarySettings: DictionarySettingsRepository,
+        @CacheDir cacheDir: File,
+        lifecycleGate: BackupSyncLifecycleGate,
+        workManager: Lazy<WorkManager>,
+        books: BookRepository,
+        playback: Lazy<SasayakiPlaybackServiceRuntime>,
+        tts: Lazy<TtsPlaybackController>,
+        english: Lazy<EnglishTranscriptionCoordinator>,
+        japanese: Lazy<SasayakiTranscriptionCoordinator>,
         @ApplicationScope scope: CoroutineScope,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
@@ -83,8 +119,28 @@ internal class BackupCoordinator internal constructor(
         writeBooks = { repository.exportBooks(resolver, it) },
         writeDictionaries = { repository.exportDictionaries(resolver, it) },
         writeTtu = { repository.exportTtuBookData(resolver, it) },
-        readBooks = { repository.restoreBooks(resolver, it) },
-        readDictionaries = { repository.restoreDictionaries(resolver, it) },
+        cacheDir = cacheDir,
+        openArchive = { resolver.openInputStream(it) ?: error("Unable to open backup file.") },
+        readBooks = { file -> withContext(ioDispatcher) { file.inputStream().use { repository.restoreBooks(it) } } },
+        readDictionaries = { file -> withContext(ioDispatcher) { file.inputStream().use { repository.restoreDictionaries(it) } } },
+        lifecycleGate = lifecycleGate,
+        cancelBackgroundSync = { workManager.get().cancelUniqueWork(GoogleDriveSyncLifecycle.BackgroundWork).await() },
+        stopReaders = {
+            val roots = withContext(ioDispatcher) { books.loadAllBooks() }
+            for (root in roots) sync.stopReader?.invoke(root.name.syncKey())
+        },
+        stopPlayback = {
+            playback.get().stopPlayback()
+            tts.get().stopAndJoinForBackup()
+            SasayakiPlaybackController.flushReleasedSaves()
+        },
+        stopTranscriptions = {
+            english.get().cancelAndJoinForBackup()
+            val task = japanese.get().state.value
+            if (task.running) task.root?.let { books.workRegistry.delete(it) {} }
+        },
+        dictionaryMutationCoordinator = dictionaryMutations,
+        invalidateDictionarySettings = dictionarySettings::invalidateCache,
         readTtu = { repository.restoreTtuBookData(resolver, it) },
         stopSync = sync::stop,
         resetSyncConnection = { sync.resetConnection(restoringBackup = true) },
@@ -97,13 +153,24 @@ internal class BackupCoordinator internal constructor(
     val state = mutableState.asStateFlow()
     private var nextMessageId = 0L
 
+    // ApplicationScope and the shell both run on Main.immediate.
+    val isRestoringBooks = lifecycleGate.isRestoringBooks
+    private val readerHosts = mutableSetOf<suspend () -> Unit>()
+
+    fun registerReaderHost(closeActiveReaders: suspend () -> Unit): AutoCloseable {
+        readerHosts.add(closeActiveReaders)
+        return AutoCloseable { readerHosts.remove(closeActiveReaders) }
+    }
+
     fun exportBooks(uri: Uri) = perform(BackupOperation.Exporting, R.string.backup_books_save_failed) {
         writeBooks(uri)
         success(R.string.backup_books_saved)
     }
 
     fun exportDictionaries(uri: Uri) = perform(BackupOperation.Exporting, R.string.backup_dictionaries_save_failed) {
-        writeDictionaries(uri)
+        dictionaryMutationCoordinator.runExclusiveQueued(DictionaryMutationOperation.Edit) {
+            writeDictionaries(uri)
+        }
         success(R.string.backup_dictionaries_saved)
     }
 
@@ -113,14 +180,19 @@ internal class BackupCoordinator internal constructor(
     }
 
     fun restoreBooks(uri: Uri) = perform(BackupOperation.Restoring, R.string.backup_books_restore_failed) {
-        restoreLibrary(uri)
+        restoreArchive(uri, BackupArchive.Books, ::restoreLibrary)
         success(R.string.backup_books_restored)
     }
 
     fun restoreDictionaries(uri: Uri) = perform(BackupOperation.Restoring, R.string.backup_dictionaries_restore_failed) {
-        withContext(ioDispatcher) { validate(uri, ImportFileType.HoshiBackup) }
-        readDictionaries(uri)
-        withContext(ioDispatcher) { rebuildDictionaries() }
+        restoreArchive(uri, BackupArchive.Dictionaries) { file ->
+            dictionaryMutationCoordinator.runExclusiveQueued(DictionaryMutationOperation.Edit) {
+                readDictionaries(file)
+                markDictionariesChanged()
+                invalidateDictionarySettings()
+                withContext(ioDispatcher) { rebuildDictionaries() }
+            }
+        }
         success(R.string.backup_dictionaries_restored)
     }
 
@@ -133,41 +205,60 @@ internal class BackupCoordinator internal constructor(
         }
     }
 
-    private suspend fun restoreLibrary(uri: Uri) {
+    private suspend fun restoreArchive(uri: Uri, expected: BackupArchive, restore: suspend (File) -> Unit) {
+        withContext(ioDispatcher) { validate(uri, ImportFileType.HoshiBackup) }
+        withInspectedBackup(cacheDir, ioDispatcher, expected, { openArchive(uri) }, restore)
+    }
+
+    private suspend fun restoreLibrary(file: File) {
         val owner = currentCoroutineContext()
         var syncTouched = false
         var restoreCompleted = false
+        lifecycleGate.enterBooksRestore()
         try {
-            withContext(ioDispatcher) { validate(uri, ImportFileType.HoshiBackup) }
+            cancelBackgroundSync()
             owner.ensureActive()
             // stop can suspend after marking the manager stopped.
             syncTouched = true
             stopSync()
             owner.ensureActive()
-            readBooks(uri)
+            stopReaders()
+            readerHosts.toList().forEach { closeActiveReaders -> closeActiveReaders() }
+            stopPlayback()
+            stopTranscriptions()
+            owner.ensureActive()
+            readBooks(file)
             owner.ensureActive()
             resetSyncConnection()
             owner.ensureActive()
             restoreCompleted = true
         } finally {
-            if (syncTouched) withContext(NonCancellable) {
-                val summary = UiText.Resource(R.string.backup_books_restore_failed)
+            withContext(NonCancellable) {
                 try {
-                    if (!restoreCompleted) disableSync()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Throwable) {
-                    ErrorDiagnosticEvents.buffer.record(summary, error)
+                    if (syncTouched) restartSync(restoreCompleted, owner)
                 } finally {
-                    try {
-                        startSync()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Throwable) {
-                        if (restoreCompleted && owner.isActive) throw error
-                        ErrorDiagnosticEvents.buffer.record(summary, error)
-                    }
+                    lifecycleGate.exitBooksRestore()
                 }
+            }
+        }
+    }
+
+    private suspend fun restartSync(restoreCompleted: Boolean, owner: kotlin.coroutines.CoroutineContext) {
+        val summary = UiText.Resource(R.string.backup_books_restore_failed)
+        try {
+            if (!restoreCompleted) disableSync()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            ErrorDiagnosticEvents.buffer.record(summary, error)
+        } finally {
+            try {
+                startSync()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (restoreCompleted && owner.isActive) throw error
+                ErrorDiagnosticEvents.buffer.record(summary, error)
             }
         }
     }
@@ -197,6 +288,7 @@ internal class BackupCoordinator internal constructor(
             } catch (error: Throwable) {
                 ensureActive()
                 val summary = when {
+                    error is BackupArchiveException -> error.reason
                     error is UnsupportedImportFileTypeException &&
                         (operation == BackupOperation.Restoring || operation == BackupOperation.ImportingTtu) -> error.messageRes
                     else -> failure

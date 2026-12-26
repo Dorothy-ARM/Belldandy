@@ -345,6 +345,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
             try {
                 val loaded = repository.loadState(activeRoot)
                 val hasDiskFiles = loaded != null || repository.hasAnyTranscriptFiles(activeRoot)
+                val usable = loaded?.takeIf { coordinator.matchesCurrentAudio(it) }
                 val canRestoreBackup = repository.hasRestorablePreviousSubtitles(activeRoot)
                 val modelBytes = repository.downloadedModelBytes()
                 val persistedMatch = if (revertMatchToPersisted) {
@@ -353,7 +354,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
                     null
                 }
                 if (generation == loadGeneration) {
-                    transcript = loaded?.let {
+                    transcript = usable?.let {
                         TranscriptSummary(
                             through = it.throughSeconds,
                             duration = it.durationSeconds,

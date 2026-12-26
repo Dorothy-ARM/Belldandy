@@ -401,6 +401,41 @@ class DictionarySearchViewModelTest {
     }
 
     @Test
+    fun dictionaryMutationVersionInvalidatesRetainedSearchResultsAndRefreshesQuery() {
+        val repository = FakeDictionarySearchRepository(
+            lookupResults = listOf(lookupResult("猫")),
+            dictionaryStyles = mapOf("JMdict" to ".term {}"),
+        )
+        val versions = MutableStateFlow(0L)
+        val viewModel = DictionarySearchViewModel(
+            repository = repository,
+            history = history(),
+            coroutineScope = CoroutineScope(Dispatchers.Unconfined),
+            ioDispatcher = Dispatchers.Unconfined,
+            changeVersions = versions,
+        )
+        viewModel.updateQuery("猫")
+        viewModel.runLookup()
+        viewModel.setPopups(listOf(popup("old")))
+        viewModel.recordLookupRedirected(1)
+        assertTrue(viewModel.uiState.value.hasSearched)
+        val readyBefore = repository.ensureReadyCount
+
+        versions.value = 1L
+
+        val state = viewModel.uiState.value
+        assertEquals("猫", state.query)
+        assertEquals("", state.lastQuery)
+        assertEquals(emptyList<LookupResult>(), state.results)
+        assertFalse(state.hasSearched)
+        assertEquals(emptyMap<String, String>(), state.dictionaryStyles)
+        assertEquals(emptyList<LookupPopupItem>(), state.popups)
+        assertEquals(0, state.backCount)
+        assertEquals(0, state.forwardCount)
+        assertEquals(readyBefore + 1, repository.ensureReadyCount)
+    }
+
+    @Test
     fun rootIframeRedirectReplacesResultsAndUpdatesHistory() {
         val repository = FakeDictionarySearchRepository(
             lookupResults = listOf(lookupResult("犬")),

@@ -26,6 +26,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -36,6 +37,15 @@ import moe.antimony.hoshi.importing.FileImportContent
 import moe.antimony.hoshi.importing.ImportFileType
 import moe.antimony.hoshi.importing.localizedImportMessage
 import moe.antimony.hoshi.importing.validateImportFile
+
+internal suspend fun commitSubtitleMatch(save: suspend () -> Unit, notify: () -> Unit) {
+    currentCoroutineContext().ensureActive()
+    // A dispatcher hop back to a cancelled panel must not discard a successful commit.
+    withContext(NonCancellable + Dispatchers.IO) {
+        save()
+        withContext(NonCancellable + Dispatchers.Main.immediate) { notify() }
+    }
+}
 
 @Composable
 internal fun EnglishSasayakiSubtitleMatchSection(
@@ -56,6 +66,8 @@ internal fun EnglishSasayakiSubtitleMatchSection(
 
     SideEffect { onMatchingChange(matchUiState.isMatching || isValidating) }
     val currentMatchingChange by rememberUpdatedState(onMatchingChange)
+    val currentOnMatchUpdated by rememberUpdatedState(onMatchUpdated)
+    val currentRoot by rememberUpdatedState(dependencies?.bookEntry?.root)
     DisposableEffect(Unit) {
         onDispose { currentMatchingChange(false) }
     }
@@ -90,13 +102,13 @@ internal fun EnglishSasayakiSubtitleMatchSection(
                 require(nextMatch.matches.isNotEmpty()) {
                     resources.getString(R.string.sasayaki_no_matched_subtitles)
                 }
-                withContext(Dispatchers.IO) {
-                    currentCoroutineContext().ensureActive()
-                    activeDependencies.bookRepository.saveSasayakiMatch(activeDependencies.bookEntry.root, nextMatch)
-                }
-                nextMatch
-            }.onSuccess { nextMatch ->
-                onMatchUpdated(nextMatch)
+                val targetBookRoot = activeDependencies.bookEntry.root
+                if (currentRoot != targetBookRoot) return@launch
+                commitSubtitleMatch(
+                    save = { activeDependencies.bookRepository.saveSasayakiMatch(targetBookRoot, nextMatch) },
+                    notify = { if (currentRoot == targetBookRoot) currentOnMatchUpdated(nextMatch) },
+                )
+            }.onSuccess {
                 matchUiState = matchUiState.finishMatching(errorMessage = null)
             }.onFailure { error ->
                 if (error is CancellationException) throw error

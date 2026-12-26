@@ -1,6 +1,13 @@
 package moe.antimony.hoshi.features.english.sasayaki.transcription
 
+import android.content.ContentResolver
+import android.os.ParcelFileDescriptor
+import androidx.core.net.toUri
 import android.os.Process
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.security.MessageDigest
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -39,6 +46,7 @@ internal interface EnglishTranscriptionBackend {
     val isAbiSupported: Boolean
 
     suspend fun duration(source: String): Double
+    suspend fun audioFingerprint(source: String): String? = null
 
     suspend fun transcribe(
         source: String,
@@ -153,8 +161,27 @@ internal suspend fun <I, O> runOrderedParallelPipeline(
     }
 }
 
+internal fun sampledAudioFingerprint(channel: FileChannel): String? {
+    val size = channel.size()
+    if (size <= 0L) return null
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update(ByteBuffer.allocate(Long.SIZE_BYTES).putLong(size).array())
+    val sampleSize = minOf(size, 64 * 1024L).toInt()
+    val buffer = ByteBuffer.allocate(sampleSize)
+    val offsets = listOf(0L, ((size - sampleSize) / 2L).coerceAtLeast(0L), size - sampleSize).distinct()
+    for (offset in offsets) {
+        buffer.clear()
+        while (buffer.hasRemaining()) {
+            if (channel.read(buffer, offset + buffer.position()) <= 0) return null
+        }
+        digest.update(buffer.array())
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
 @Singleton
 internal class EnglishZipformerTranscriptionBackend @Inject constructor(
+    private val resolver: ContentResolver,
     private val decoder: AndroidSasayakiAudioDecoder,
     private val resources: EnglishTranscriptionResources,
     private val runtime: SasayakiRuntimeRepository,
@@ -168,6 +195,26 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
         get() = resources.isAbiSupported()
 
     override suspend fun duration(source: String): Double = decoder.duration(source)
+
+    override suspend fun audioFingerprint(source: String): String? = withContext(ioDispatcher) {
+        try {
+            val uri = source.toUri()
+            val stream = when (uri.scheme) {
+                "content" -> ParcelFileDescriptor.AutoCloseInputStream(
+                    resolver.openFileDescriptor(uri, "r") ?: return@withContext null,
+                )
+                "file" -> FileInputStream(uri.path ?: return@withContext null)
+                null -> FileInputStream(source)
+                else -> return@withContext null
+            }
+            stream.use { sampledAudioFingerprint(it.channel) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A non-seekable provider can still support playback and transcription.
+            null
+        }
+    }
 
     override suspend fun transcribe(
         source: String,

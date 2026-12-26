@@ -5,6 +5,8 @@ import moe.antimony.hoshi.features.english.update.cleanDisabledUpdateState
 import android.app.Application
 import android.content.Context
 import androidx.hilt.work.HiltWorkerFactory
+import androidx.lifecycle.ProcessLifecycleOwner
+import moe.antimony.hoshi.features.english.backup.BackupSyncLifecycleGate
 import androidx.work.Configuration
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -42,6 +44,7 @@ class HoshiApplication : Application(), Configuration.Provider, SingletonImageLo
     @Inject internal lateinit var webViewDebuggingSettings: WebViewDebuggingSettings
     @Inject internal lateinit var dictionaryAutoUpdateScheduler: Lazy<DictionaryAutoUpdateScheduler>
     @Inject internal lateinit var updateScheduler: Lazy<UpdateScheduler>
+    @Inject internal lateinit var backupSyncLifecycleGate: Lazy<BackupSyncLifecycleGate>
     @Inject internal lateinit var googleDriveSyncLifecycle: Lazy<GoogleDriveSyncLifecycle>
     @Inject internal lateinit var ankiQueueLifecycle: Lazy<AnkiQueueLifecycle>
     @Inject internal lateinit var workerFactory: HiltWorkerFactory
@@ -75,7 +78,9 @@ class HoshiApplication : Application(), Configuration.Provider, SingletonImageLo
             }
         }
         dictionaryAutoUpdateScheduler.get().registerProcessForegroundChecks()
-        googleDriveSyncLifecycle.get().register()
+        val gate = backupSyncLifecycleGate.get()
+        gate.attach(ProcessLifecycleOwner.get().lifecycle)
+        googleDriveSyncLifecycle.get().register(gate.lifecycle)
         ankiQueueLifecycle.get().register()
     }
 

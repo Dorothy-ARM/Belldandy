@@ -35,7 +35,11 @@ internal data class EnglishTranscriptCheckpointState(
     val logFileName: String = DEFAULT_LOG_FILE,
     val effectiveDurationSeconds: Double? = null,
     val bookRootPath: String? = null,
+    val audioFingerprint: String? = null,
 ) {
+    fun matchesAudio(current: String?): Boolean =
+        audioFingerprint == null || current == null || audioFingerprint == current
+
     val effectiveLimitSeconds: Double
         get() = maxOf(durationSeconds, effectiveDurationSeconds ?: 0.0)
 

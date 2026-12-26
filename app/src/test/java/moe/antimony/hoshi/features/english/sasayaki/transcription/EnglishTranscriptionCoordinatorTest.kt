@@ -237,7 +237,7 @@ class EnglishTranscriptionCoordinatorTest {
             assertTrue(repo.hasRestorablePreviousSubtitles(bookRoot))
 
             // User imports a brand-new external subtitle file B.
-            repo.saveMatch(bookRoot, srtB)
+            repo.saveMatch(bookRoot, srtB, "test-fp")
             assertFalse(repo.hasRestorablePreviousSubtitles(bookRoot))
             assertNull(coordinator.restorePreviousMatch(bookRoot))
             assertEquals(srtB, repo.currentMatchSnapshot)
@@ -439,11 +439,16 @@ class EnglishTranscriptionCoordinatorTest {
         private val requireDownloadBytes: Long,
         private val entered: CompletableDeferred<Unit>? = null,
         private val hold: CompletableDeferred<Unit>? = null,
+        private val audioFingerprintProvider: () -> String? = { null },
     ) : EnglishTranscriptionBackend {
         override val modelId: String = "test-en-model"
         override val isAbiSupported: Boolean = true
+        var transcribeCalls: Int = 0
+            private set
 
         override suspend fun duration(source: String): Double = 20.0
+
+        override suspend fun audioFingerprint(source: String): String? = audioFingerprintProvider()
 
         override suspend fun transcribe(
             source: String,
@@ -454,6 +459,7 @@ class EnglishTranscriptionCoordinatorTest {
             onDownload: suspend (Double) -> Unit,
             onBatch: suspend (EnglishTranscriptionBatch) -> Unit,
         ) {
+            transcribeCalls += 1
             if (requireDownloadBytes > 0L) {
                 onDownloadRequired(requireDownloadBytes)
                 onDownload(0.5)
@@ -518,7 +524,13 @@ class EnglishTranscriptionCoordinatorTest {
             clearAllBookDataCalls += 1
             store.clearAllBookData(root)
         }
-        override suspend fun saveMatch(root: File, match: SasayakiMatchData, isFinalPass: Boolean): Boolean {
+        override suspend fun saveMatch(
+            root: File,
+            match: SasayakiMatchData,
+            expectedEpubFingerprint: String,
+            isFinalPass: Boolean,
+        ): Boolean {
+            if (expectedEpubFingerprint != fingerprint) return false
             val existing = currentMatch
             if (!isFinalPass && existing != null && existing.matches.isNotEmpty()) {
                 return false
@@ -1838,6 +1850,113 @@ class EnglishTranscriptionCoordinatorTest {
             assertFalse("Transient I/O error must not flag backup as permanently corrupt", store.hasAnyCheckpointFiles(bookRoot))
             store.clear(bookRoot)
             assertTrue("clear() must NOT delete previous-match.json when read failed with non-corruption IOException", unreadableBackup.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun backupCancellationSuppressesLateMatchWriteAndBlocksStartWhileRestoring() = runTest {
+        val tempDir = Files.createTempDirectory("en-asr-backup-quiesce").toFile()
+        try {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val appScope = TestScope(dispatcher)
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val savedMatches = mutableListOf<SasayakiMatchData>()
+            val repo = FakeEnglishRepo(store, currentMatch = null, savedMatches = savedMatches, fingerprint = "fp-old")
+            val entered = CompletableDeferred<Unit>()
+            val hold = CompletableDeferred<Unit>()
+            var restoring = true
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = FakeEnglishBackend(0L, entered = entered, hold = hold),
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+                restoringBooks = { restoring },
+            )
+            assertFalse("Start must be rejected while books restore is active", coordinator.start(bookRoot, "file:///book.m4b"))
+
+            restoring = false
+            assertTrue(coordinator.start(bookRoot, "file:///book.m4b"))
+            appScope.runCurrent()
+            entered.await()
+
+            coordinator.cancelAndJoinForBackup()
+            appScope.advanceUntilIdle()
+
+            assertFalse(coordinator.state.value.running)
+            assertTrue("Cancelled transcription must not overwrite restored library", savedMatches.isEmpty())
+            assertFalse(repo.saveMatch(bookRoot, SasayakiMatchData(emptyList(), 0), expectedEpubFingerprint = "fp-replaced"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sampledAudioFingerprintDetectsReplacedContentAndInvalidatesStaleCheckpoint() = runTest {
+        val tempDir = Files.createTempDirectory("en-asr-audio-fp").toFile()
+        try {
+            val fileA = File(tempDir, "a.bin").apply { writeBytes(ByteArray(200_000) { 1 }) }
+            val fileB = File(tempDir, "b.bin").apply {
+                val bytes = ByteArray(200_000) { 1 }
+                bytes[100_000] = 2 // Middle content differs while length, head, and tail match.
+                writeBytes(bytes)
+            }
+            val fpA = java.nio.channels.FileChannel.open(fileA.toPath()).use { sampledAudioFingerprint(it) }
+            val fpB = java.nio.channels.FileChannel.open(fileB.toPath()).use { sampledAudioFingerprint(it) }
+            assertNotNull(fpA)
+            assertNotNull(fpB)
+            assertTrue("Middle-byte difference must produce distinct audio fingerprints", fpA != fpB)
+
+            // Same URI & duration but changed audioFingerprint must NOT skip re-transcription.
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val appScope = TestScope(dispatcher)
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val seg = EnglishTranscribedSegment(0L, 1_000L, 0L, 1_000L, listOf(" Old"), listOf(100L))
+            val prevBytes = store.prepareLog(bookRoot, null)
+            store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(seg),
+                previousCommittedBytes = prevBytes,
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "test-en-model",
+                    source = "content://audio/same",
+                    durationSeconds = 20.0,
+                    resumeSample = 320_000L,
+                    throughSeconds = 20.0,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = true,
+                    epubFingerprint = "test-fp",
+                    audioFingerprint = fpA,
+                ),
+            )
+            var currentAudioFp: String? = fpB
+            val backend = FakeEnglishBackend(0L, audioFingerprintProvider = { currentAudioFp })
+            val repo = FakeEnglishRepo(store, currentMatch = null, savedMatches = mutableListOf(), fingerprint = "test-fp")
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = backend,
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+            assertFalse(coordinator.matchesCurrentAudio(requireNotNull(store.loadState(bookRoot, "test-fp"))))
+            assertTrue(coordinator.start(bookRoot, "content://audio/same"))
+            appScope.advanceUntilIdle()
+            assertEquals("Mismatched audio fingerprint must re-run transcription", 1, backend.transcribeCalls)
+            assertEquals(fpB, store.loadState(bookRoot, "test-fp")?.audioFingerprint)
+
+            // Legacy checkpoint without audioFingerprint stays compatible.
+            val legacyState = requireNotNull(store.loadState(bookRoot, "test-fp")).copy(audioFingerprint = null)
+            assertTrue(coordinator.matchesCurrentAudio(legacyState))
         } finally {
             tempDir.deleteRecursively()
         }

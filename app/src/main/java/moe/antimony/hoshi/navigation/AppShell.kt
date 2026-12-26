@@ -38,6 +38,7 @@ import androidx.navigation3.scene.Scene
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
 import moe.antimony.hoshi.LocalHoshiUiDependencies
+import moe.antimony.hoshi.features.english.backup.BackupSettingsViewModel
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.profiles.ProfileState
@@ -117,6 +118,7 @@ fun AppShell(
     onHardwareKeyEventHandlerChange: (((KeyEvent) -> Boolean)?) -> Unit = {},
 ) {
     val appContainer = LocalHoshiUiDependencies.current
+    val backupCoordinator = hiltViewModel<BackupSettingsViewModel>().coordinator
     val profileState by appContainer.profileRepository.state.collectAsStateWithLifecycle()
     val dictionarySettingsRepository = appContainer.dictionarySettingsRepository
     val pendingImportRouteCoordinator = remember { PendingImportRouteCoordinator() }
@@ -183,6 +185,18 @@ fun AppShell(
         appContainer.profileActivationService.clearLoadedProfile()
     }
 
+    DisposableEffect(backupCoordinator) {
+        val stacks = listOf(booksBackStack, dictionaryBackStack, statisticsBackStack, settingsBackStack)
+        fun closeReaders() {
+            stacks.forEach { it.removeReaderRoutes() }
+            clearLoadedReaderProfile()
+            visitedBooks.clear()
+        }
+        if (backupCoordinator.isRestoringBooks.value) closeReaders()
+        val registration = backupCoordinator.registerReaderHost { closeReaders() }
+        onDispose { registration.close() }
+    }
+
     fun clearReaderRoutesOutsideBooks() {
         statisticsBackStack.removeReaderRoutes(onReaderRouteRemoved = ::clearLoadedReaderProfile)
     }
@@ -211,6 +225,7 @@ fun AppShell(
     }
 
     fun openReader(bookId: String, skipSyncOnOpen: Boolean) {
+        if (backupCoordinator.isRestoringBooks.value) return
         launchRoute.dismiss()
         clearReaderRoutesOutsideBooks()
         selectedTab = MainTab.Books
@@ -218,6 +233,7 @@ fun AppShell(
     }
 
     fun returnToSasayakiReader(bookId: String) {
+        if (backupCoordinator.isRestoringBooks.value) return
         launchRoute.dismiss()
         clearReaderRoutesOutsideBooks()
         selectedTab = MainTab.Books

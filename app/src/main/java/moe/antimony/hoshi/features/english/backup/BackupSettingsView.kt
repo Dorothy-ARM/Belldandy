@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.english.backup
 
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import moe.antimony.hoshi.R
@@ -48,6 +50,20 @@ import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.ui.resolve
 import moe.antimony.hoshi.ui.theme.hoshiSurfaces
 
+internal suspend fun showBackupSnackbar(
+    show: suspend () -> Unit,
+    changingConfigurations: () -> Boolean,
+    consume: () -> Unit,
+) {
+    try {
+        show()
+    } catch (cancelled: CancellationException) {
+        if (!changingConfigurations()) consume()
+        throw cancelled
+    }
+    consume()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BackupSettingsView(
@@ -57,13 +73,17 @@ internal fun BackupSettingsView(
     val viewModel = hiltViewModel<BackupSettingsViewModel>()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val activity = LocalActivity.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel) {
         viewModel.uiState.map { it.snackbarMessage }.distinctUntilChanged().collect { message ->
             if (message != null) {
-                viewModel.consumeSnackbar(message.id)
-                snackbarHostState.showSnackbar(message.text.resolve(context))
+                showBackupSnackbar(
+                    show = { snackbarHostState.showSnackbar(message.text.resolve(context)) },
+                    changingConfigurations = { activity?.isChangingConfigurations == true },
+                    consume = { viewModel.consumeSnackbar(message.id) },
+                )
             }
         }
     }

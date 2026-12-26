@@ -29,6 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.di.ApplicationScope
+import moe.antimony.hoshi.features.english.backup.BackupSyncLifecycleGate
 import moe.antimony.hoshi.di.IoDispatcher
 import moe.antimony.hoshi.epub.BookWorkRegistry
 import moe.antimony.hoshi.epub.SasayakiMatchData
@@ -77,6 +78,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher,
     private val clock: SasayakiTranscriptionClock = SasayakiTranscriptionClock(System::nanoTime),
+    private val restoringBooks: () -> Boolean = { false },
 ) {
     @Inject
     constructor(
@@ -84,6 +86,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
         repository: EnglishTranscriptionRepository,
         workRegistry: BookWorkRegistry,
         japaneseCoordinator: SasayakiTranscriptionCoordinator,
+        lifecycleGate: BackupSyncLifecycleGate,
         @ApplicationScope scope: CoroutineScope,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
         clock: SasayakiTranscriptionClock,
@@ -95,12 +98,14 @@ internal class EnglishTranscriptionCoordinator internal constructor(
         scope = scope,
         ioDispatcher = ioDispatcher,
         clock = clock,
+        restoringBooks = { lifecycleGate.isRestoringBooks.value },
     )
 
     private data class ActiveTask(
         val id: Long,
         val root: File,
         val job: Job,
+        val cancelForRemoval: suspend () -> Unit,
     )
 
     private val gate = Mutex()
@@ -113,6 +118,14 @@ internal class EnglishTranscriptionCoordinator internal constructor(
     val isAbiSupported: Boolean get() = backend.isAbiSupported
     val modelId: String get() = backend.modelId
 
+    suspend fun matchesCurrentAudio(state: EnglishTranscriptCheckpointState): Boolean =
+        state.audioFingerprint == null || state.matchesAudio(backend.audioFingerprint(state.source))
+
+    suspend fun cancelAndJoinForBackup() = gate.withLock {
+        activeTask.get()?.cancelForRemoval?.invoke()
+        mutableState.value = EnglishTranscriptionTaskState()
+    }
+
     private val hasActiveTask: Boolean
         get() = activeTask.get()?.job?.isCompleted == false
 
@@ -121,7 +134,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
         source: String,
         preset: SasayakiTranscriptionPreset = SasayakiTranscriptionPreset.Balanced,
     ): Boolean = gate.withLock {
-        if (hasActiveTask || isJapaneseRunning()) return false
+        if (restoringBooks() || hasActiveTask || isJapaneseRunning()) return false
         val taskId = nextTaskId.incrementAndGet()
         val deleted = AtomicBoolean(false)
         val deletionJob = Job()
@@ -130,15 +143,14 @@ internal class EnglishTranscriptionCoordinator internal constructor(
             entered.set(true)
             run(root, source, deleted, deletionJob, preset)
         }
+        // Deletion and restore suppress final writes, but leave the previous checkpoint intact.
+        val cancelForRemoval: suspend () -> Unit = {
+            deleted.set(true)
+            deletionJob.cancel()
+            job.cancelAndJoin()
+        }
         val registration = try {
-            workRegistry.register(root) {
-                // BookWorkRegistry.delete is also invoked for local EPUB removal, sync EPUB
-                // replacement, and deletions that abort before touching files. Only cancel active
-                // work and suppress late writes here; never wipe checkpoints or subtitle backups.
-                deleted.set(true)
-                deletionJob.cancel()
-                job.cancelAndJoin()
-            }
+            workRegistry.register(root, cancelForRemoval)
         } catch (error: Exception) {
             deletionJob.cancel()
             job.cancel()
@@ -150,7 +162,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
             )
             return false
         }
-        val handle = ActiveTask(taskId, root, job)
+        val handle = ActiveTask(taskId, root, job, cancelForRemoval)
         activeTask.set(handle)
         mutableState.value = EnglishTranscriptionTaskState(
             root = root,
@@ -243,6 +255,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
         var lastCommittedVadNoiseFloorDb: Double? = null
         var lastCommittedComplete: Boolean? = null
         var epubFingerprint: String? = null
+        var audioFingerprint: String? = null
         var checkpointNeeded = false
         var hasSavedTranscript = false
         var hasRecognizedWord = false
@@ -363,6 +376,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                     committedBytes = 0L,
                     complete = isComplete,
                     epubFingerprint = epubFingerprint,
+                    audioFingerprint = audioFingerprint,
                     vadNoiseFloorDb = vadNoiseFloorDb,
                     logFileName = logFileName,
                     effectiveDurationSeconds = effectiveDuration.takeIf { it > duration },
@@ -397,6 +411,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                 throw err.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.Storage)
             }
             epubFingerprint = strictFingerprint
+            audioFingerprint = backend.audioFingerprint(source)
             val saved = try {
                 repository.loadTranscript(root, expectedEpubFingerprint = strictFingerprint)
             } catch (cancelled: CancellationException) {
@@ -406,10 +421,12 @@ internal class EnglishTranscriptionCoordinator internal constructor(
             }?.takeIf {
                 it.state.modelId == backend.modelId &&
                     it.state.source == source &&
+                    it.state.matchesAudio(audioFingerprint) &&
                     abs(it.durationSeconds - duration) < 0.05
             }
 
             if (saved != null) {
+                if (audioFingerprint == null) audioFingerprint = saved.state.audioFingerprint
                 through = saved.throughSeconds
                 resumeSample = saved.resumeSample
                 vadNoiseFloorDb = saved.state.vadNoiseFloorDb
@@ -620,7 +637,9 @@ internal class EnglishTranscriptionCoordinator internal constructor(
                 }
                 result?.takeUnless { deleted.get() }?.let { match ->
                     try {
-                        val persisted = repository.saveMatch(root, match, isFinalPass = completed)
+                        val persisted = epubFingerprint != null && repository.saveMatch(
+                            root, match, expectedEpubFingerprint = epubFingerprint, isFinalPass = completed,
+                        )
                         if (!persisted) {
                             result = null
                         }

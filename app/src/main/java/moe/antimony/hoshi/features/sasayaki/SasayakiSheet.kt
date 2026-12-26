@@ -176,7 +176,7 @@ internal fun SasayakiSheet(
 
     ReaderBottomPanel(
         onDismiss = onDismiss,
-        dismissEnabled = !isImporting,
+        dismissEnabled = !isImporting && !subtitleMatching,
         modifier = modifier,
     ) {
         Box(

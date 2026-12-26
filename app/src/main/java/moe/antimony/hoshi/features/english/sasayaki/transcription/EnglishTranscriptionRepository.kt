@@ -51,7 +51,12 @@ internal interface EnglishTranscriptionRepository {
     suspend fun clearTranscript(root: File)
     suspend fun clearAllBookData(root: File)
     suspend fun loadCurrentMatch(root: File): SasayakiMatchData? = null
-    suspend fun saveMatch(root: File, match: SasayakiMatchData, isFinalPass: Boolean = true): Boolean
+    suspend fun saveMatch(
+        root: File,
+        match: SasayakiMatchData,
+        expectedEpubFingerprint: String,
+        isFinalPass: Boolean = true,
+    ): Boolean
     suspend fun hasRestorablePreviousSubtitles(root: File): Boolean
     suspend fun restorePreviousMatch(root: File): SasayakiMatchData?
     suspend fun openAlignment(root: File): EnglishTranscriptionAlignmentSession
@@ -82,9 +87,10 @@ internal object EnglishTranscriptionMatchStorage {
         match: SasayakiMatchData,
         epubFingerprint: String?,
         isFinalPass: Boolean,
+        currentFingerprint: suspend (File) -> String? = { epubFingerprint },
     ): Boolean = books.storageLock.withLock {
         try {
-            check(root.isDirectory) { "Book directory no longer exists" }
+            if (!root.isDirectory || currentFingerprint(root) != epubFingerprint) return@withLock false
             val existing = readExistingMatchStrict(root)
             // Never clobber an existing non-empty match (external SRT or completed prior-engine
             // transcription) with an incomplete partial match when the user pauses mid-run.
@@ -307,14 +313,20 @@ internal class AndroidEnglishTranscriptionRepository @Inject constructor(
         books.loadSasayakiMatch(root)
     }
 
-    override suspend fun saveMatch(root: File, match: SasayakiMatchData, isFinalPass: Boolean): Boolean =
+    override suspend fun saveMatch(
+        root: File,
+        match: SasayakiMatchData,
+        expectedEpubFingerprint: String,
+        isFinalPass: Boolean,
+    ): Boolean =
         withContext(ioDispatcher) {
             EnglishTranscriptionMatchStorage.saveMatch(
                 books = books,
                 store = store,
                 root = root,
                 match = match,
-                epubFingerprint = strictBookFingerprint(root),
+                epubFingerprint = expectedEpubFingerprint,
+                currentFingerprint = ::strictBookFingerprint,
                 isFinalPass = isFinalPass,
             )
         }

@@ -1524,4 +1524,8 @@
     <string name="english_typography_prompt_message">Switch this English profile to comfortable English typography (horizontal layout, left alignment, balanced font size, wider margins, and comfortable spacing)?</string>
     <string name="english_typography_prompt_apply">Apply English Preset</string>
     <string name="english_typography_prompt_keep">Keep Current</string>
+    <string name="backup_books_wrong_archive">Select a Hoshi books backup without dictionary or TTU data.</string>
+    <string name="backup_dictionaries_wrong_archive">Select a Hoshi dictionaries backup without book or TTU data.</string>
+    <string name="backup_archive_empty">The backup contains no files.</string>
+    <string name="sasayaki_playback_save_failed">Could not save audiobook playback progress.</string>
 </resources>

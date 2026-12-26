@@ -11,7 +11,14 @@ import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import moe.antimony.hoshi.R
+import moe.antimony.hoshi.ui.withErrorDetails
 import kotlinx.coroutines.CoroutineScope
 import moe.antimony.hoshi.ui.UiText
 import java.io.File
@@ -71,7 +78,7 @@ internal class SasayakiPlaybackController(
     bookCoverFile: File?,
     private var matchData: SasayakiMatchData?,
     initialPlayback: SasayakiPlaybackData?,
-    persistenceScope: CoroutineScope,
+    private val persistenceScope: CoroutineScope,
     private val getCurrentChapterIndex: () -> Int?,
     onCue: (SasayakiMatch, Boolean, SasayakiCueRevealSource) -> Unit,
     onClearCue: () -> Unit,
@@ -88,8 +95,20 @@ internal class SasayakiPlaybackController(
     private val cueAudioExporter = SasayakiCueAudioExporter(
         context = appContext,
     )
+    private var persistenceSaveError by mutableStateOf<UiText?>(null)
     private val playbackPersistence = SasayakiPlaybackPersistenceState(
-        playbackRepository = playbackRepository,
+        playbackRepository = object : SasayakiPlaybackRepository by playbackRepository {
+            override suspend fun save(playback: SasayakiPlaybackData) {
+                persistenceSaveError = try {
+                    playbackRepository.save(playback)
+                    null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    UiText.Resource(R.string.sasayaki_playback_save_failed).withErrorDetails(error)
+                }
+            }
+        },
         audioSourceRepository = audioSourceRepository,
         initialPlayback = initialPlayback,
         persistenceScope = persistenceScope,
@@ -166,7 +185,7 @@ internal class SasayakiPlaybackController(
     override val currentTime: Double get() = playbackState.currentTime
     override val duration: Double get() = playbackState.duration
     override val isPlaying: Boolean get() = playbackState.isPlaying
-    override val errorMessage: UiText? get() = audioAvailability.errorMessage
+    override val errorMessage: UiText? get() = audioAvailability.errorMessage ?: persistenceSaveError
     override var autoScroll: Boolean
         get() = cuePresentation.autoScroll
         set(value) {
@@ -477,6 +496,12 @@ internal class SasayakiPlaybackController(
         released = true
         clearPageRange()
         teardownPlayer(clearCue = true)
+        // The service drops its controller synchronously, even when the reader has detached.
+        val flush = persistenceScope.launch(start = CoroutineStart.UNDISPATCHED) { flushSaves() }
+        if (!flush.isCompleted) {
+            releasedSaves.add(flush)
+            flush.invokeOnCompletion { releasedSaves.remove(flush) }
+        }
     }
 
     internal fun onPlaybackServiceStopped() {
@@ -702,8 +727,12 @@ internal class SasayakiPlaybackController(
         updateMediaSentence(currentTime)
     }
 
-    private companion object {
-        const val SasayakiCueFallbackSkipSeconds = 15
+    companion object {
+        private val releasedSaves = java.util.concurrent.ConcurrentHashMap.newKeySet<Job>()
+
+        suspend fun flushReleasedSaves() = releasedSaves.toList().joinAll()
+
+        private const val SasayakiCueFallbackSkipSeconds = 15
     }
 }
 

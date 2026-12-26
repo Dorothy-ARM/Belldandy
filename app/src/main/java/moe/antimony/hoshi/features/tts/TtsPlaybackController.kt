@@ -529,6 +529,13 @@ class TtsPlaybackController internal constructor(
         output.pause()
     }
     private fun fail(failure: TtsError) { pause(); mutableState.value = state.value.copy(error = failure) }
+    internal suspend fun stopAndJoinForBackup() {
+        val pending = listOfNotNull(job, prefetch, presentationJob)
+        stop()
+        pending.forEach { it.cancel() }
+        pending.forEach { it.join() }
+    }
+
     fun stop() {
         sentenceFinished = false
         stopAfterSentence = false

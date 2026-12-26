@@ -242,9 +242,12 @@ fun ReaderWebView(
     val englishTranscriptionViewModel: EnglishTranscriptionViewModel = hiltViewModel()
     val sasayakiSubtitleExportViewModel: SasayakiSubtitleExportViewModel = hiltViewModel()
     SasayakiSubtitleExportHost(sasayakiSubtitleExportViewModel)
+    val currentBookRoot by rememberUpdatedState(bookRoot)
     val onSasayakiMatchUpdated: (SasayakiMatchData) -> Unit = { data ->
-        sasayakiSheetMatchData = data
-        pendingSasayakiMatchUpdate = PendingSasayakiMatchUpdate(data)
+        if (bookRoot != null && currentBookRoot == bookRoot && !bookDeleted) {
+            sasayakiSheetMatchData = data
+            pendingSasayakiMatchUpdate = PendingSasayakiMatchUpdate(data)
+        }
     }
     LaunchedEffect(isEnglishContentProfile, bookRoot) {
         if (isEnglishContentProfile) {

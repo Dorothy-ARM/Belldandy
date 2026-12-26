@@ -2812,6 +2812,7 @@ async function mineEntryAtIndex(entryIndex, formatId, buttonsContainer = null) {
     const mineSlots = formats.map(format => buttonSlotInContainer(buttonsContainer, 'mine', entryIndex, format.id)).filter(Boolean);
 
     lastSelection = getPopupSelectionText();
+    const minedDuplicateValues = duplicateValuesForEntry(entry, entryIndex);
     mineSlots.forEach(slot => {
         slot.dataset.mining = 'true';
         applyButtonSlotVisualState(slot);
@@ -2845,7 +2846,12 @@ async function mineEntryAtIndex(entryIndex, formatId, buttonsContainer = null) {
         }
         return;
     }
-    const checkDuplicate = () => refreshAnkiDuplicateStates(entryIndex, buttonsContainer, entry);
+    const checkDuplicate = () => {
+        const values = window.lookupEntries?.[entryIndex] === entry
+            ? duplicateValuesForEntry(entry, entryIndex)
+            : minedDuplicateValues;
+        return refreshAnkiDuplicateStates(entryIndex, buttonsContainer, entry, values);
+    };
 
     if (window.useAnkiConnect) {
         await checkDuplicate();
@@ -2917,7 +2923,12 @@ function syncShowNotesButton(container, entryIndex, format, visible) {
     setButtonSlotHidden(existing, !visible);
 }
 
-async function refreshAnkiDuplicateStates(entryIndex, buttonsContainer, entry = window.lookupEntries?.[entryIndex]) {
+async function refreshAnkiDuplicateStates(
+    entryIndex,
+    buttonsContainer,
+    entry = window.lookupEntries?.[entryIndex],
+    precomputedValues = null,
+) {
     const formats = Array.isArray(window.ankiFormats) ? window.ankiFormats : [];
     if (!entry) return false;
     if (formats.length === 0) return false;
@@ -2925,7 +2936,8 @@ async function refreshAnkiDuplicateStates(entryIndex, buttonsContainer, entry = 
     ankiDuplicateRequests.set(buttonsContainer, request);
     let states;
     try {
-        states = await webkit.messageHandlers.duplicateCheck.postMessage(duplicateValuesForEntry(entry, entryIndex));
+        const values = precomputedValues ?? duplicateValuesForEntry(entry, entryIndex);
+        states = await webkit.messageHandlers.duplicateCheck.postMessage(values);
     } catch {
         states = null;
     }

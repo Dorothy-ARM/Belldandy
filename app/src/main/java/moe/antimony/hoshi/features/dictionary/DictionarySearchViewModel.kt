@@ -14,7 +14,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -93,11 +97,13 @@ internal class DictionarySearchViewModel : ViewModel {
     constructor(
         repository: DictionarySearchRepository,
         history: DictionaryLookupHistory,
+        mutations: DictionaryMutationCoordinator,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         repository = repository,
         history = history,
         coroutineScope = null,
+        changeVersions = mutations.state.map { it.completedChangeVersion },
         ioDispatcher = ioDispatcher,
         marker = Unit,
     )
@@ -107,7 +113,9 @@ internal class DictionarySearchViewModel : ViewModel {
         history: DictionaryLookupHistory,
         coroutineScope: CoroutineScope,
         ioDispatcher: CoroutineDispatcher,
+        changeVersions: Flow<Long> = flowOf(0L),
     ) : this(
+        changeVersions = changeVersions,
         repository = repository,
         history = history,
         coroutineScope = coroutineScope,
@@ -119,6 +127,7 @@ internal class DictionarySearchViewModel : ViewModel {
         repository: DictionarySearchRepository,
         history: DictionaryLookupHistory,
         coroutineScope: CoroutineScope?,
+        changeVersions: Flow<Long>,
         ioDispatcher: CoroutineDispatcher,
         @Suppress("UNUSED_PARAMETER") marker: Unit,
     ) : super() {
@@ -128,6 +137,9 @@ internal class DictionarySearchViewModel : ViewModel {
         this.ioDispatcher = ioDispatcher
         injectedScope = coroutineScope
         collectInitialState()
+        scope.launch {
+            changeVersions.distinctUntilChanged().drop(1).collect { invalidateLookup() }
+        }
     }
 
     private val _uiState = MutableStateFlow(DictionarySearchUiState())
@@ -214,6 +226,10 @@ internal class DictionarySearchViewModel : ViewModel {
         if (previousProfileId == profileId) return
         observedEffectiveProfileId = profileId
         if (previousProfileId == null) return
+        invalidateLookup()
+    }
+
+    private fun invalidateLookup() {
         if (repository !== defaultRepository) resetSearch()
 
         lookupVersion += 1

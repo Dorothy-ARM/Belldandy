@@ -2900,3 +2900,109 @@ test('rapid back-back-forward navigation before rAF drains preserves intermediat
     assert.equal(window.hoshiPopupGeometry.scrollTop(), 260);
     assert.equal(document.scrollingElement.scrollTop, 260);
 });
+
+test('delayed AnkiDroid duplicate check keeps selected-sense snapshot across fast redirect and back navigation', async () => {
+    const timers = [];
+    const duplicatePayloads = [];
+    const setup = popupContext({
+        duplicateStates: (payload) => {
+            duplicatePayloads.push(payload);
+            const hasSense = Boolean(payload?.selectionDetails && JSON.parse(payload.selectionDetails).selectedSenseHtml);
+            return { word: { isDuplicate: hasSense, hasRemoteNote: hasSense } };
+        },
+        mineEntry: () => true,
+    });
+    const { context } = setup;
+    const { window, document } = context;
+    const create = document.createElement;
+    document.createElement = tag => {
+        const element = create(tag);
+        Object.defineProperty(element, 'innerHTML', {
+            get() { return this.children.map(c => c.src || c.textContent || c.innerHTML).join(''); },
+        });
+        return element;
+    };
+    context.setTimeout = (fn, delay) => {
+        timers.push({ fn, delay });
+        return timers.length;
+    };
+    window.setTimeout = context.setTimeout;
+    window.hoshiSelection = { options: { language: 'en' } };
+    window.useAnkiConnect = false;
+    window.allowDupes = false;
+    window.preventAccidentalDuplicates = false;
+    window.ankiBackendAvailable = true;
+    window.usesSelectedSense = true;
+    window.ankiFormats = [{ id: 'word', icon: 'square', isValid: true }];
+
+    const entryA = {
+        expression: 'run',
+        reading: '',
+        matched: 'run',
+        glossaries: [{
+            dictionary: 'Demo',
+            glossaryIndex: 0,
+            definitionTags: 'v',
+            content: JSON.stringify([{
+                type: 'structured-content',
+                content: [
+                    { tag: 'div', content: 'move swiftly' },
+                    { tag: 'div', content: 'manage a business' },
+                ],
+            }]),
+            senses: [
+                { nodePath: [0, -1, 0], sessionSenseId: 'g0:p0.-1.0', displayIndex: 1 },
+                { nodePath: [0, -1, 1], sessionSenseId: 'g0:p0.-1.1', displayIndex: 2 },
+            ],
+        }],
+        frequencies: [],
+        pitches: [],
+        rules: [],
+    };
+    const entryB = {
+        expression: 'walk',
+        reading: '',
+        matched: 'walk',
+        glossaries: [{ dictionary: 'Demo', glossaryIndex: 0, definitionTags: 'v', content: '"move on foot"' }],
+        frequencies: [],
+        pitches: [],
+        rules: [],
+    };
+
+    window.lookupEntries = [entryA];
+    window.entryCount = 1;
+    window.renderPopup();
+    await flushAsyncWork();
+
+    // Select sense 1 on entry A.
+    vm.runInContext("selectedSenses[0] = { dictName: 'Demo', glossaryIndex: 0, senseId: 'g0:p0.-1.0' }", context);
+    const buttonsContainerA = descendants(setup.entriesContainer).find(el => el.className === 'header-buttons');
+    const mineBtnA = descendants(buttonsContainerA).find(el => el.dataset?.kind === 'mine' && el.dataset?.formatId === 'word');
+    assert.ok(buttonsContainerA);
+    assert.ok(mineBtnA);
+
+    duplicatePayloads.length = 0;
+    await context.mineEntryAtIndex(0, 'word', buttonsContainerA);
+
+    // Navigate away to entry B BEFORE the 1000ms delayed AnkiDroid duplicate check runs.
+    context.redirect(1, 0, 'walk', entryB, 'key-b');
+    await flushAsyncWork();
+
+    // Now fire the 1000ms timer from entry A while entry B is currently displayed.
+    duplicatePayloads.length = 0;
+    const delayed = timers.filter(t => t.delay === 1000);
+    assert.equal(delayed.length, 1);
+    await delayed[0].fn();
+    await flushAsyncWork();
+
+    assert.equal(duplicatePayloads.length, 1);
+    const details = JSON.parse(duplicatePayloads[0].selectionDetails);
+    assert.match(details.selectedSenseHtml, /move swiftly/);
+
+    // Navigate back to entry A: mine button must reflect duplicate and remain disabled.
+    window.navigateBack();
+    await flushAsyncWork();
+    const restoredBtnA = descendants(setup.entriesContainer).find(el => el.dataset?.kind === 'mine' && el.dataset?.formatId === 'word');
+    assert.equal(restoredBtnA.dataset.state, 'duplicate');
+    assert.equal(restoredBtnA.disabled, true);
+});
