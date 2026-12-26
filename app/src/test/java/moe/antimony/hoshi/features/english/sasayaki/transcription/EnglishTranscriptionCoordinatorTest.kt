@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookWorkRegistry
@@ -901,45 +902,84 @@ class EnglishTranscriptionCoordinatorTest {
             val root = File(temp, "book").apply { mkdirs() }
             val registry = BookWorkRegistry()
             val writes = mutableListOf<SasayakiMatchData>()
-            val enteredPause = CompletableDeferred<Unit>()
+            val firstAlignDone = CompletableDeferred<Unit>()
+            val secondBatchDelivered = CompletableDeferred<Unit>()
             val holdBackend = CompletableDeferred<Unit>()
-            val alignStarted = CompletableDeferred<Unit>()
-            var alignCancelled = false
+            val cleanupAlignStarted = CompletableDeferred<Unit>()
+            var alignCalls = 0
+            var cleanupAlignCancelled = false
             val repo = FakeEnglishRepo(
                 store = EnglishTranscriptStore(File(temp, "log")),
                 currentMatch = null,
                 savedMatches = writes,
-                alignIncrementalOverride = {
-                    alignStarted.complete(Unit)
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        alignCancelled = true
+                alignIncrementalOverride = { segs ->
+                    alignCalls += 1
+                    if (alignCalls == 1) {
+                        firstAlignDone.complete(Unit)
+                        SasayakiMatchData(
+                            matches = listOf(SasayakiMatch("0-0", 0.0, 2.0, segs.first().text.trim(), 0, 0, 10)),
+                            unmatched = 0,
+                            source = SasayakiMatchSource.Transcription,
+                        )
+                    } else {
+                        cleanupAlignStarted.complete(Unit)
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            cleanupAlignCancelled = true
+                        }
                     }
                 },
             )
-            val backend = FakeEnglishBackend(0L, entered = enteredPause, hold = holdBackend)
+            val twoBatchBackend = object : EnglishTranscriptionBackend {
+                override val modelId = "test-en-model"
+                override val isAbiSupported = true
+                override suspend fun duration(source: String) = 30.0
+                override suspend fun transcribe(
+                    source: String,
+                    fromSample: Long,
+                    preset: SasayakiTranscriptionPreset,
+                    initialVadNoiseFloorDb: Double?,
+                    onDownloadRequired: suspend (Long) -> Unit,
+                    onDownload: suspend (Double) -> Unit,
+                    onBatch: suspend (EnglishTranscriptionBatch) -> Unit,
+                ) {
+                    val seg1 = EnglishTranscribedSegment(0L, 2_000L, 100L, 1_800L, listOf(" First", "."), listOf(120L, 600L))
+                    onBatch(EnglishTranscriptionBatch(listOf(seg1), 32_000L, 2.0))
+                    firstAlignDone.await()
+                    val seg2 = EnglishTranscribedSegment(3_000L, 5_000L, 3_100L, 4_800L, listOf(" Second", "."), listOf(3_200L, 4_000L))
+                    onBatch(EnglishTranscriptionBatch(listOf(seg2), 80_000L, 5.0))
+                    secondBatchDelivered.complete(Unit)
+                    holdBackend.await()
+                }
+            }
+            // Fixed clock keeps align throttle active after call #1 so call #2 ONLY runs during pause cleanup!
             val coordinator = EnglishTranscriptionCoordinator(
-                backend = backend,
+                backend = twoBatchBackend,
                 repository = repo,
                 workRegistry = registry,
                 isJapaneseRunning = { false },
                 scope = this,
                 ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
             )
             assertTrue(coordinator.start(root, "file:///book.m4b"))
-            advanceUntilIdle()
-            assertTrue(enteredPause.isCompleted)
+            runCurrent()
+            assertTrue(firstAlignDone.isCompleted)
+            assertTrue(secondBatchDelivered.isCompleted)
+            assertEquals(1, alignCalls)
+            assertFalse("Cleanup alignment must not start before pause", cleanupAlignStarted.isCompleted)
 
-            // Pause triggers NonCancellable cleanup which runs alignIncremental.
+            // Pause triggers NonCancellable cleanup (stage = Aligning) which invokes alignIncremental call #2.
             coordinator.pause(root)
-            advanceUntilIdle()
-            assertTrue(alignStarted.isCompleted)
+            runCurrent()
+            assertTrue(cleanupAlignStarted.isCompleted)
+            assertEquals(SasayakiTranscriptionStage.Aligning, coordinator.state.value.stage)
 
             // Deleting the book while alignIncremental is suspended inside NonCancellable must interrupt it immediately (M3).
             registry.delete(root) {}
             advanceUntilIdle()
-            assertTrue("Deletion must interrupt incremental alignment during pause cleanup", alignCancelled)
+            assertTrue("Deletion must interrupt incremental alignment during pause cleanup", cleanupAlignCancelled)
             assertFalse(coordinator.state.value.running)
             assertTrue(writes.isEmpty())
             assertEquals(1, repo.clearAllBookDataCalls)
@@ -1011,18 +1051,38 @@ class EnglishTranscriptionCoordinatorTest {
             matchFile.writeText(validJson, Charsets.UTF_8)
             assertTrue(EnglishTranscriptionMatchStorage.hasRestorablePreviousSubtitles(books, store, bookRoot, "fp-1"))
 
-            // 4. Japanese Nakuru replaces sasayaki_match.json -> English backup MUST retire and NEVER overwrite Nakuru (T1-#4).
+            // 4. Japanese Nakuru replaces sasayaki_match.json -> English backup MUST fail closed and NEVER overwrite Nakuru (T1-#4).
             books.saveSasayakiMatch(bookRoot, nakuruMatch)
             assertFalse(EnglishTranscriptionMatchStorage.hasRestorablePreviousSubtitles(books, store, bookRoot, "fp-1"))
             assertNull(EnglishTranscriptionMatchStorage.restorePreviousMatch(books, store, bookRoot, "fp-1"))
             assertEquals(nakuruMatch, books.loadSasayakiMatch(bookRoot))
+
+            // 5. Legacy un-hashed backup (replacedMatchSha256 == null) must fail closed on Nakuru WITHOUT deleting backup (#1).
+            store.savePreviousMatchBackup(bookRoot, srt, epubFingerprint = "fp-1", replacedMatchSha256 = null)
+            assertFalse(EnglishTranscriptionMatchStorage.hasRestorablePreviousSubtitles(books, store, bookRoot, "fp-1"))
+            assertNull(EnglishTranscriptionMatchStorage.restorePreviousMatch(books, store, bookRoot, "fp-1"))
+            assertEquals(nakuruMatch, books.loadSasayakiMatch(bookRoot))
+            assertNotNull("Legacy backup file must be retained rather than deleted", store.loadPreviousMatchBackup(bookRoot, "fp-1"))
+
+            // 6. Mid-transition crash during 2-phase rematch (pendingReplacedMatchSha256 == sha(englishRematch)) still restores cleanly (#2).
+            books.saveSasayakiMatch(bookRoot, englishRematch)
+            store.savePreviousMatchBackup(
+                bookRoot = bookRoot,
+                match = srt,
+                epubFingerprint = "fp-1",
+                replacedMatchSha256 = store.matchSha256(englishMatch),
+                pendingReplacedMatchSha256 = store.matchSha256(englishRematch),
+            )
+            assertTrue(EnglishTranscriptionMatchStorage.hasRestorablePreviousSubtitles(books, store, bookRoot, "fp-1"))
+            assertEquals(srt, EnglishTranscriptionMatchStorage.restorePreviousMatch(books, store, bookRoot, "fp-1"))
+            assertEquals(srt, books.loadSasayakiMatch(bookRoot))
         } finally {
             tempDir.deleteRecursively()
         }
     }
 
     @Test
-    fun viewModelRevertsReaderToPersistedMatchOnFinalFailureAndSurfacesModelDeleteFailure() = runTest {
+    fun viewModelRevertsReaderToPersistedMatchOrNullOnFinalFailure() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("en-asr-vm-revert-test").toFile()
         try {
@@ -1041,8 +1101,6 @@ class EnglishTranscriptionCoordinatorTest {
                 currentMatch = existingSrt,
                 savedMatches = savedMatches,
                 alignFinalOverride = { SasayakiMatchData(emptyList(), unmatched = 1, source = SasayakiMatchSource.Transcription) },
-                deleteModelResult = false,
-                modelBytes = 10_000_000L,
             )
             val backend = FakeEnglishBackend(0L, entered = enteredBackend, hold = holdBackend)
             val appScope = TestScope(dispatcher)
@@ -1055,7 +1113,7 @@ class EnglishTranscriptionCoordinatorTest {
                 ioDispatcher = dispatcher,
                 clock = SasayakiTranscriptionClock { 1_000_000_000L },
             )
-            val pushedMatches = ArrayList<SasayakiMatchData>()
+            val pushedMatches = ArrayList<SasayakiMatchData?>()
             val vm = EnglishTranscriptionViewModel(
                 coordinator = coordinator,
                 repository = repo,
@@ -1072,20 +1130,184 @@ class EnglishTranscriptionCoordinatorTest {
             appScope.advanceUntilIdle()
             assertTrue("Expected backend to start; vm=${vm.uiState.value} coord=${coordinator.state.value}", enteredBackend.isCompleted)
             assertEquals(1, pushedMatches.size)
-            assertEquals(SasayakiMatchSource.Transcription, pushedMatches.last().source)
+            assertEquals(SasayakiMatchSource.Transcription, pushedMatches.last()?.source)
 
-            // Release backend -> final alignment returns empty and discards partial result -> Reader MUST revert to existingSrt (M4).
+            // Release backend -> final alignment returns empty -> Reader reverts to existingSrt (M4).
             holdBackend.complete(Unit)
             appScope.advanceUntilIdle()
             assertEquals("Reader must revert to intact persisted SRT when final match is discarded", existingSrt, pushedMatches.last())
 
-            // Model deletion returning false must surface a visible storage error instead of succeeding silently (L5).
+            // Now test a brand-new book with NO prior match on disk -> Reader must receive null to clear temporary cues (#4).
+            val freshBookRoot = File(tempDir, "fresh-book").apply { mkdirs() }
+            val holdFresh = CompletableDeferred<Unit>()
+            val enteredFresh = CompletableDeferred<Unit>()
+            val freshRepo = FakeEnglishRepo(
+                store = store,
+                currentMatch = null,
+                savedMatches = ArrayList(),
+                alignFinalOverride = { SasayakiMatchData(emptyList(), unmatched = 1, source = SasayakiMatchSource.Transcription) },
+            )
+            val freshCoord = EnglishTranscriptionCoordinator(
+                backend = FakeEnglishBackend(0L, entered = enteredFresh, hold = holdFresh),
+                repository = freshRepo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+            val freshPushed = ArrayList<SasayakiMatchData?>()
+            val freshVm = EnglishTranscriptionViewModel(
+                coordinator = freshCoord,
+                repository = freshRepo,
+                japaneseRunningFlow = MutableStateFlow(false),
+                isJapaneseRunning = { false },
+                coroutineScope = appScope,
+            )
+            freshVm.bind(freshBookRoot, "file:///fresh.m4b", null) { freshPushed.add(it) }
+            appScope.advanceUntilIdle()
+            freshVm.start()
+            appScope.advanceUntilIdle()
+            assertTrue(enteredFresh.isCompleted)
+            assertEquals(1, freshPushed.size)
+            assertNotNull(freshPushed.last())
+
+            holdFresh.complete(Unit)
+            appScope.advanceUntilIdle()
+            assertEquals(2, freshPushed.size)
+            assertNull("Reader must receive null to clear discarded partial match when no prior match existed", freshPushed.last())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun viewModelSurfacesStorageErrorWhenModelDeletionFailsWithoutPriorError() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("en-asr-vm-del-fail-test").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val repo = FakeEnglishRepo(
+                store = store,
+                currentMatch = null,
+                savedMatches = ArrayList(),
+                deleteModelResult = false,
+                modelBytes = 10_000_000L,
+            )
+            val appScope = TestScope(dispatcher)
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = FakeEnglishBackend(0L),
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+            val vm = EnglishTranscriptionViewModel(
+                coordinator = coordinator,
+                repository = repo,
+                japaneseRunningFlow = MutableStateFlow(false),
+                isJapaneseRunning = { false },
+                coroutineScope = appScope,
+            )
+            vm.bind(bookRoot, "file:///book.m4b", null) {}
+            appScope.advanceUntilIdle()
+            assertNull("Precondition: no prior error exists", vm.uiState.value.error)
+
             vm.requestDeleteModel()
             assertTrue(vm.uiState.value.showDeleteModelConfirmation)
             vm.confirmDeleteModel()
             appScope.advanceUntilIdle()
-            assertNotNull("Failed model deletion must surface an error in UI state", vm.uiState.value.error)
+
+            assertNull("Coordinator itself has no error", coordinator.state.value.error)
+            assertNotNull("Failed model deletion must surface a local storage error in UI state (L5)", vm.uiState.value.error)
             assertEquals(10_000_000L, vm.uiState.value.downloadedModelBytes)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resumesPastHeaderDurationWithoutClampingDecodeStartOffset() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = TestScope(dispatcher)
+        val tempDir = Files.createTempDirectory("en-asr-overshoot-resume").toFile()
+        try {
+            val bookRoot = File(tempDir, "book").apply { mkdirs() }
+            val store = EnglishTranscriptStore(File(tempDir, "transcripts"))
+            val seg = EnglishTranscribedSegment(
+                startMs = 101_000L,
+                endMs = 104_500L,
+                rawStartMs = 101_200L,
+                rawEndMs = 104_200L,
+                tokens = listOf(" Beyond", " header", "."),
+                tokenTimesMs = listOf(101_300L, 102_500L, 104_000L),
+            )
+            val resumeAtSample = 1_672_000L // 104.5s > 100.0s container header
+            assertEquals(104.5, EnglishZipformerTranscriptionBackend.decodeStartSeconds(resumeAtSample), 1e-6)
+            store.commitBatch(
+                bookRoot = bookRoot,
+                appendedSegments = listOf(seg),
+                previousCommittedBytes = store.prepareLog(bookRoot, null),
+                nextStateWithoutBytes = EnglishTranscriptCheckpointState(
+                    modelId = "test-en-model",
+                    source = "file:///vbr.mp3",
+                    durationSeconds = 100.0,
+                    resumeSample = resumeAtSample,
+                    throughSeconds = 100.0,
+                    committedSegments = 1,
+                    committedBytes = 0L,
+                    complete = false,
+                    epubFingerprint = "test-fp",
+                ),
+            )
+            var observedFromSample = -1L
+            val vbrBackend = object : EnglishTranscriptionBackend {
+                override val modelId = "test-en-model"
+                override val isAbiSupported = true
+                override suspend fun duration(source: String) = 100.0
+                override suspend fun transcribe(
+                    source: String,
+                    fromSample: Long,
+                    preset: SasayakiTranscriptionPreset,
+                    initialVadNoiseFloorDb: Double?,
+                    onDownloadRequired: suspend (Long) -> Unit,
+                    onDownload: suspend (Double) -> Unit,
+                    onBatch: suspend (EnglishTranscriptionBatch) -> Unit,
+                ) {
+                    observedFromSample = fromSample
+                    val tailSeg = EnglishTranscribedSegment(
+                        startMs = 105_000L,
+                        endMs = 107_000L,
+                        rawStartMs = 105_100L,
+                        rawEndMs = 106_900L,
+                        tokens = listOf(" Ending", "."),
+                        tokenTimesMs = listOf(105_200L, 106_200L),
+                    )
+                    onBatch(EnglishTranscriptionBatch(listOf(tailSeg), 1_712_000L, 100.0))
+                }
+            }
+            val savedMatches = ArrayList<SasayakiMatchData>()
+            val repo = FakeEnglishRepo(store = store, currentMatch = null, savedMatches = savedMatches)
+            val coordinator = EnglishTranscriptionCoordinator(
+                backend = vbrBackend,
+                repository = repo,
+                workRegistry = BookWorkRegistry(),
+                isJapaneseRunning = { false },
+                scope = appScope,
+                ioDispatcher = dispatcher,
+                clock = SasayakiTranscriptionClock { 1_000_000_000L },
+            )
+            assertTrue(coordinator.start(bookRoot, "file:///vbr.mp3"))
+            appScope.advanceUntilIdle()
+            assertEquals(resumeAtSample, observedFromSample)
+            val finalCkpt = store.load(bookRoot, expectedEpubFingerprint = "test-fp")
+            assertNotNull(finalCkpt)
+            assertTrue(finalCkpt!!.isComplete)
+            assertEquals(2, finalCkpt.segments.size)
+            assertEquals(107.0, finalCkpt.state.effectiveDurationSeconds!!, 1e-6)
         } finally {
             tempDir.deleteRecursively()
         }

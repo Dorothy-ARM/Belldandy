@@ -81,7 +81,7 @@ internal object EnglishTranscriptionMatchStorage {
             } else {
                 null
             }
-            var backupToRefresh: SasayakiMatchData? = null
+            var backupToFinalize: SasayakiMatchData? = null
             if (match.source == SasayakiMatchSource.Transcription && existing != null) {
                 if (existing.source == SasayakiMatchSource.Subtitles && existing.matches.isNotEmpty()) {
                     // Atomically back up external SRT under storageLock before overwriting.
@@ -91,31 +91,38 @@ internal object EnglishTranscriptionMatchStorage {
                         match = existing,
                         epubFingerprint = epubFingerprint,
                         replacedMatchSha256 = nextSha,
+                        pendingReplacedMatchSha256 = null,
                     )
-                } else if (existing.source == SasayakiMatchSource.Transcription) {
+                } else if (existing.source == SasayakiMatchSource.Transcription && nextSha != null) {
                     val existingBackup = store.loadPreviousMatchBackupEntry(root, expectedEpubFingerprint = epubFingerprint)
-                    if (existingBackup != null) {
-                        val matchesExisting = existingBackup.replacedMatchSha256 == null ||
-                            existingBackup.replacedMatchSha256 == store.matchSha256(existing)
-                        if (matchesExisting) {
-                            backupToRefresh = existingBackup.match
-                        } else {
-                            // Another engine (e.g., Nakuru) replaced sasayaki_match.json; retire stale backup.
-                            runCatching { store.clearPreviousMatchBackup(root) }
-                        }
+                    val existingSha = store.matchSha256(existing)
+                    if (existingBackup != null && existingBackup.hasOwnershipHash && existingBackup.matchesCurrent(existingSha)) {
+                        // Two-phase transition: accept both old and new English match hashes before writing
+                        // sasayaki_match.json, so a crash between writes never misclassifies the new English match.
+                        store.savePreviousMatchBackup(
+                            bookRoot = root,
+                            match = existingBackup.match,
+                            epubFingerprint = epubFingerprint,
+                            replacedMatchSha256 = existingSha,
+                            pendingReplacedMatchSha256 = nextSha,
+                        )
+                        backupToFinalize = existingBackup.match
                     }
                 }
             }
             if (existing != match) {
                 books.saveSasayakiMatch(root, match)
             }
-            if (backupToRefresh != null && nextSha != null) {
-                store.savePreviousMatchBackup(
-                    bookRoot = root,
-                    match = backupToRefresh,
-                    epubFingerprint = epubFingerprint,
-                    replacedMatchSha256 = nextSha,
-                )
+            if (backupToFinalize != null && nextSha != null) {
+                runCatching {
+                    store.savePreviousMatchBackup(
+                        bookRoot = root,
+                        match = backupToFinalize,
+                        epubFingerprint = epubFingerprint,
+                        replacedMatchSha256 = nextSha,
+                        pendingReplacedMatchSha256 = null,
+                    )
+                }
             }
             true
         } catch (cancelled: CancellationException) {
@@ -130,32 +137,33 @@ internal object EnglishTranscriptionMatchStorage {
         store: EnglishTranscriptStore,
         root: File,
         epubFingerprint: String?,
-    ): Boolean {
+    ): Boolean = books.storageLock.withLock {
+        if (!root.isDirectory) return@withLock false
         val entry = store.loadPreviousMatchBackupEntry(root, expectedEpubFingerprint = epubFingerprint)
-            ?: return false
-        if (entry.match.matches.isEmpty()) return false
-        return books.storageLock.withLock {
-            if (!root.isDirectory) return@withLock false
-            val current = try {
-                readExistingMatchStrict(root)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Transient read error or unreadable match file: never delete a valid backup.
-                return@withLock false
-            }
-            if (current == null) {
-                return@withLock false
-            }
-            val replacedByAnotherSource = current.source != SasayakiMatchSource.Transcription ||
-                (entry.replacedMatchSha256 != null && store.matchSha256(current) != entry.replacedMatchSha256)
-            if (replacedByAnotherSource) {
-                // External subtitles or another transcription engine (e.g. Nakuru) replaced the match.
-                runCatching { store.clearPreviousMatchBackup(root) }
-                return@withLock false
-            }
-            true
+            ?: return@withLock false
+        if (entry.match.matches.isEmpty()) return@withLock false
+        val current = try {
+            readExistingMatchStrict(root)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Transient read error or unreadable match file: never delete a valid backup.
+            return@withLock false
         }
+        if (current == null) {
+            return@withLock false
+        }
+        if (current.source != SasayakiMatchSource.Transcription) {
+            // User explicitly imported external subtitles; retire stale backup.
+            runCatching { store.clearPreviousMatchBackup(root) }
+            return@withLock false
+        }
+        if (!entry.hasOwnershipHash || !entry.matchesCurrent(store.matchSha256(current))) {
+            // Legacy un-hashed backup or match written by another engine (e.g., Nakuru):
+            // fail closed without overwriting or deleting the backup file.
+            return@withLock false
+        }
+        true
     }
 
     suspend fun restorePreviousMatch(
@@ -172,10 +180,11 @@ internal object EnglishTranscriptionMatchStorage {
             if (current == null) {
                 return@withLock null
             }
-            val replacedByAnotherSource = current.source != SasayakiMatchSource.Transcription ||
-                (entry.replacedMatchSha256 != null && store.matchSha256(current) != entry.replacedMatchSha256)
-            if (replacedByAnotherSource) {
+            if (current.source != SasayakiMatchSource.Transcription) {
                 runCatching { store.clearPreviousMatchBackup(root) }
+                return@withLock null
+            }
+            if (!entry.hasOwnershipHash || !entry.matchesCurrent(store.matchSha256(current))) {
                 return@withLock null
             }
             books.saveSasayakiMatch(root, entry.match)

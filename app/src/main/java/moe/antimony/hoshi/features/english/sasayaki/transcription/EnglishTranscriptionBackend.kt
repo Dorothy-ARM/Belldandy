@@ -209,8 +209,8 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
             throw error.asEnglishTranscriptionFailure(EnglishTranscriptionFailureKind.AudioSource)
         }
 
+        val fromSeconds = decodeStartSeconds(fromSample)
         val safeFromSample = fromSample.coerceAtLeast(0L)
-        val fromSeconds = (safeFromSample.toDouble() / TRANSCRIPTION_SAMPLE_RATE).coerceAtMost(totalDuration)
         val parallelism = parallelismForPreset(preset, Runtime.getRuntime().availableProcessors())
 
         val engine = try {
@@ -396,6 +396,9 @@ internal class EnglishZipformerTranscriptionBackend @Inject constructor(
 
         internal fun threadsForPreset(preset: SasayakiTranscriptionPreset): Int =
             parallelismForPreset(preset, Runtime.getRuntime().availableProcessors()).intraOpThreads
+
+        internal fun decodeStartSeconds(fromSample: Long): Double =
+            fromSample.coerceAtLeast(0L).toDouble() / TRANSCRIPTION_SAMPLE_RATE
 
         internal fun maxAllowedDecodeShortfallSeconds(totalDuration: Double): Double {
             if (!totalDuration.isFinite() || totalDuration <= 0.0) return 0.0

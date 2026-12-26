@@ -48,15 +48,46 @@ class VerifyHsaGuardrailTest(unittest.TestCase):
             root = Path(tmp)
             patches = root / "patches"
             patches.mkdir()
-            (patches / "hoshidicts-english.patch").write_text(
-                "diff --git a/src/language/ja/deinflector.cpp b/src/language/ja/deinflector.cpp\n"
-                "--- a/src/language/ja/deinflector.cpp\n"
-                "+++ b/src/language/ja/deinflector.cpp\n",
+            (patches / "english-lookup.patch").write_text(
+                (ROOT / "patches/english-lookup.patch").read_text(encoding="utf8"),
                 encoding="utf8",
             )
             (patches / "lookup-dispatch.patch").write_text(
                 (ROOT / "patches/lookup-dispatch.patch").read_text(encoding="utf8"),
                 encoding="utf8",
             )
+            (patches / "hoshidicts-english.patch").write_text(
+                "diff --git a/src/language/ja/deinflector.cpp b/src/language/ja/deinflector.cpp\n"
+                "--- a/src/language/ja/deinflector.cpp\n"
+                "+++ /dev/null\n",
+                encoding="utf8",
+            )
             with self.assertRaisesRegex(ValueError, "non-English"):
+                verify_hsa.verify_hoshidicts_patches(root)
+
+            # Valid hoshidicts-english.patch, but english-lookup.patch touches src/lookup.cpp.
+            (patches / "hoshidicts-english.patch").write_text(
+                (ROOT / "patches/hoshidicts-english.patch").read_text(encoding="utf8"),
+                encoding="utf8",
+            )
+            (patches / "english-lookup.patch").write_text(
+                "diff --git a/src/lookup.cpp b/src/lookup.cpp\n"
+                "--- a/src/lookup.cpp\n"
+                "+++ b/src/lookup.cpp\n",
+                encoding="utf8",
+            )
+            with self.assertRaisesRegex(ValueError, "english-lookup.patch"):
+                verify_hsa.verify_hoshidicts_patches(root)
+
+            # Valid english-lookup.patch, but lookup-dispatch.patch deletes an existing line.
+            (patches / "english-lookup.patch").write_text(
+                (ROOT / "patches/english-lookup.patch").read_text(encoding="utf8"),
+                encoding="utf8",
+            )
+            (patches / "lookup-dispatch.patch").write_text(
+                (ROOT / "patches/lookup-dispatch.patch").read_text(encoding="utf8")
+                + "-  return results;\n",
+                encoding="utf8",
+            )
+            with self.assertRaisesRegex(ValueError, "purely additive"):
                 verify_hsa.verify_hoshidicts_patches(root)

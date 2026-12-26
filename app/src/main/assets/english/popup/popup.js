@@ -1183,7 +1183,7 @@ function constructSingleGlossaryHtml(entryIndex, onlyDictionary = null, cache = 
         bucket.prevTags = currentTags;
     });
 
-    const glossaries = {};
+    const glossaries = Object.create(null);
     for (const [dictName, bucket] of buckets.entries()) {
         let html = `<div style="text-align: left;" class="yomitan-glossary"><ol>${bucket.items}</ol>`;
         const css = window.dictionaryStyles?.[dictName] ?? '';
@@ -1874,10 +1874,17 @@ function ankiGlossaries(idx, onlyDictionary = null, senseOnly = false, inputs = 
                 deduplicatedDictionary = dedupDict;
             }
         }
+        const firstSingleDictName = filter
+            ? (entry?.glossaries?.some(g => g.dictionary === filter) ? filter : null)
+            : (entry?.glossaries?.[0]?.dictionary ?? null);
+        const glossaryFirst = firstSingleDictName !== null &&
+            Object.prototype.hasOwnProperty.call(singleGlossaries, firstSingleDictName)
+            ? singleGlossaries[firstSingleDictName]
+            : (Object.values(singleGlossaries)[0] || '');
         return {
             ...(omit ? { aggregateOmitted: true, glossary: '' } : { glossary }),
             ...(glossaryWithoutFirst ? { glossaryWithoutFirst, deduplicatedDictionary } : {}),
-            glossaryFirst: Object.values(singleGlossaries)[0] || '',
+            glossaryFirst,
             singleGlossaries: JSON.stringify(singleGlossaries),
             ...(includeSense ? { selectedSenseHtml } : {}),
             dictionaryMedia: JSON.stringify([...currentDictionaryMedia.values()]),

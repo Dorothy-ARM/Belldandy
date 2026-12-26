@@ -2718,4 +2718,22 @@ test('English multi-dictionary deduplication preserves media numbering, refuses 
         assert.match(singles.B, /hoshi_dict_1\.png/);
         assert.equal(JSON.parse(res.dictionaryMedia).length, 3);
     }
+
+    // Integer-like dictionary names ("123") and "__proto__" must preserve first-bucket glossaryFirst order and content.
+    window.lookupEntries = [{
+        expression: 'have',
+        glossaries: [
+            { dictionary: 'A', content: JSON.stringify('alpha first'), definitionTags: 'v' },
+            { dictionary: '123', content: JSON.stringify('numeric second'), definitionTags: 'v' },
+            { dictionary: '__proto__', content: JSON.stringify('proto third'), definitionTags: 'n' },
+            { dictionary: 'A', content: JSON.stringify('alpha extra'), definitionTags: 'n' },
+        ],
+    }];
+    const specialNames = context.ankiGlossaries(0, null, false, { aggregate: true, singles: true, sense: true });
+    assert.match(specialNames.glossaryFirst, /alpha first/);
+    assert.match(specialNames.glossaryFirst, /alpha extra/);
+    const parsedSpecial = JSON.parse(specialNames.singleGlossaries);
+    assert.match(parsedSpecial['123'], /numeric second/);
+    assert.ok(Object.prototype.hasOwnProperty.call(parsedSpecial, '__proto__'));
+    assert.match(parsedSpecial['__proto__'], /proto third/);
 });

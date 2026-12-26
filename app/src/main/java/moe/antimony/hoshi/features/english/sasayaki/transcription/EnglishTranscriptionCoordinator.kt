@@ -3,6 +3,8 @@ package moe.antimony.hoshi.features.english.sasayaki.transcription
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -55,6 +57,7 @@ internal data class EnglishTranscriptionTaskState(
     val match: SasayakiMatchData? = null,
     val revision: Long = 0L,
     val completionRevision: Long = 0L,
+    val taskId: Long = 0L,
 ) {
     val running: Boolean get() = stage != SasayakiTranscriptionStage.Idle
 }
@@ -95,12 +98,14 @@ internal class EnglishTranscriptionCoordinator internal constructor(
     )
 
     private data class ActiveTask(
+        val id: Long,
         val root: File,
         val job: Job,
     )
 
     private val gate = Mutex()
-    @Volatile private var activeTask: ActiveTask? = null
+    private val activeTask = AtomicReference<ActiveTask?>(null)
+    private val nextTaskId = AtomicLong(0L)
     @Volatile private var downloadApproval: CompletableDeferred<Unit>? = null
     private val mutableState = MutableStateFlow(EnglishTranscriptionTaskState())
     val state = mutableState.asStateFlow()
@@ -109,7 +114,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
     val modelId: String get() = backend.modelId
 
     private val hasActiveTask: Boolean
-        get() = activeTask?.job?.isCompleted == false
+        get() = activeTask.get()?.job?.isCompleted == false
 
     suspend fun start(
         root: File,
@@ -117,6 +122,7 @@ internal class EnglishTranscriptionCoordinator internal constructor(
         preset: SasayakiTranscriptionPreset = SasayakiTranscriptionPreset.Balanced,
     ): Boolean = gate.withLock {
         if (hasActiveTask || isJapaneseRunning()) return false
+        val taskId = nextTaskId.incrementAndGet()
         val deleted = AtomicBoolean(false)
         val deletionJob = Job()
         val entered = AtomicBoolean(false)
@@ -142,24 +148,22 @@ internal class EnglishTranscriptionCoordinator internal constructor(
             )
             return false
         }
-        val handle = ActiveTask(root, job)
-        activeTask = handle
+        val handle = ActiveTask(taskId, root, job)
+        activeTask.set(handle)
         mutableState.value = EnglishTranscriptionTaskState(
             root = root,
             stage = SasayakiTranscriptionStage.Preparing,
             revision = state.value.revision,
             completionRevision = state.value.completionRevision,
+            taskId = taskId,
         )
         job.invokeOnCompletion {
             registration.close()
             deletionJob.cancel()
-            val wasCurrent = activeTask === handle
-            if (wasCurrent) {
-                activeTask = null
-            }
-            if (!entered.get() && wasCurrent) {
+            val cleared = activeTask.compareAndSet(handle, null)
+            if (!entered.get() && cleared) {
                 mutableState.update { current ->
-                    if (current.root == root && current.running) {
+                    if (current.taskId == taskId && current.running) {
                         current.copy(stage = SasayakiTranscriptionStage.Idle)
                     } else {
                         current
@@ -172,18 +176,18 @@ internal class EnglishTranscriptionCoordinator internal constructor(
     }
 
     fun pause(root: File) {
-        var shouldCancel = false
+        var targetTaskId = 0L
         mutableState.update { current ->
             if (current.root == root && current.running) {
-                shouldCancel = true
+                targetTaskId = current.taskId
                 current.copy(stage = SasayakiTranscriptionStage.Pausing)
             } else {
-                shouldCancel = false
+                targetTaskId = 0L
                 current
             }
         }
-        if (shouldCancel) {
-            activeTask?.takeIf { it.root == root }?.job?.cancel()
+        if (targetTaskId != 0L) {
+            activeTask.get()?.takeIf { it.id == targetTaskId && it.root == root }?.job?.cancel()
         }
     }
 

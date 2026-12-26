@@ -46,12 +46,21 @@ internal data class EnglishTranscriptCheckpointState(
 internal data class PreviousMatchBackup(
     val match: SasayakiMatchData,
     val replacedMatchSha256: String? = null,
-)
+    val pendingReplacedMatchSha256: String? = null,
+) {
+    val hasOwnershipHash: Boolean
+        get() = replacedMatchSha256 != null || pendingReplacedMatchSha256 != null
+
+    fun matchesCurrent(currentSha256: String): Boolean =
+        (replacedMatchSha256 != null && currentSha256 == replacedMatchSha256) ||
+            (pendingReplacedMatchSha256 != null && currentSha256 == pendingReplacedMatchSha256)
+}
 
 @Serializable
 private data class PreviousMatchBackupEnvelope(
     val epubFingerprint: String? = null,
     val replacedMatchSha256: String? = null,
+    val pendingReplacedMatchSha256: String? = null,
     val match: SasayakiMatchData,
 )
 
@@ -292,6 +301,7 @@ internal class EnglishTranscriptStore(
         match: SasayakiMatchData,
         epubFingerprint: String? = null,
         replacedMatchSha256: String? = null,
+        pendingReplacedMatchSha256: String? = null,
     ) {
         val dir = bookDirectory(bookRoot)
         if (!dir.isDirectory && !dir.mkdirs()) {
@@ -300,6 +310,7 @@ internal class EnglishTranscriptStore(
         val envelope = PreviousMatchBackupEnvelope(
             epubFingerprint = epubFingerprint,
             replacedMatchSha256 = replacedMatchSha256,
+            pendingReplacedMatchSha256 = pendingReplacedMatchSha256,
             match = match,
         )
         atomicWriteText(File(dir, PREVIOUS_MATCH_FILE), json.encodeToString(envelope))
@@ -320,11 +331,12 @@ internal class EnglishTranscriptStore(
             return PreviousMatchBackup(
                 match = envelope.match,
                 replacedMatchSha256 = envelope.replacedMatchSha256,
+                pendingReplacedMatchSha256 = envelope.pendingReplacedMatchSha256,
             )
         }
         if (expectedEpubFingerprint != null) return null
         val legacy = runCatching { json.decodeFromString<SasayakiMatchData>(text) }.getOrNull() ?: return null
-        return PreviousMatchBackup(match = legacy, replacedMatchSha256 = null)
+        return PreviousMatchBackup(match = legacy, replacedMatchSha256 = null, pendingReplacedMatchSha256 = null)
     }
 
     fun loadPreviousMatchBackup(bookRoot: File, expectedEpubFingerprint: String? = null): SasayakiMatchData? =

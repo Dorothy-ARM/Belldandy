@@ -77,22 +77,48 @@ def verify_resources_xml(upstream_xml: str, current_xml: str) -> None:
         raise ValueError("Modified or removed upstream string/plurals resources:\n" + "\n".join(missing_or_changed))
 
 
+def extract_patch_paths(patch_text: str) -> set[str]:
+    """Collect every path referenced by a unified/git patch (adds, edits, deletes, renames, copies)."""
+    paths: set[str] = set()
+    for match in re.finditer(r"^diff --git a/(.+?) b/(.+)$", patch_text, re.M):
+        paths.add(match.group(1))
+        paths.add(match.group(2))
+    for match in re.finditer(r"^(?:--- a/|\+\+\+ b/|rename from |rename to |copy from |copy to )(.+)$", patch_text, re.M):
+        candidate = match.group(1).strip()
+        if candidate != "/dev/null":
+            paths.add(candidate)
+    return paths
+
+
 def verify_hoshidicts_patches(root: Path = ROOT) -> None:
-    """Verify native C++ patches only dispatch English and never modify Japanese/zh/ko sources."""
-    english_patch = (root / "patches/hoshidicts-english.patch").read_text(encoding="utf8")
-    touched = re.findall(r"^\+\+\+ b/(.+)$", english_patch, re.M)
-    if not touched:
-        raise ValueError("patches/hoshidicts-english.patch has no patched files")
-    non_en = [p for p in touched if not p.startswith("src/language/en/")]
-    if non_en:
-        raise ValueError("patches/hoshidicts-english.patch touches non-English files:\n" + "\n".join(non_en))
+    """Verify all native C++ patches only add English lookup/dispatch and never alter non-English sources."""
+    english_only_patches = [
+        ("patches/hoshidicts-english.patch", lambda p: p.startswith("src/language/en/")),
+        ("patches/english-lookup.patch", lambda p: p == "src/language/en/lookup.cpp"),
+    ]
+    for rel_path, predicate in english_only_patches:
+        patch_text = (root / rel_path).read_text(encoding="utf8")
+        touched = extract_patch_paths(patch_text)
+        if not touched:
+            raise ValueError(f"{rel_path} has no patched files")
+        non_en = sorted(p for p in touched if not predicate(p))
+        if non_en:
+            raise ValueError(f"{rel_path} touches non-English files:\n" + "\n".join(non_en))
 
     dispatch_patch = (root / "patches/lookup-dispatch.patch").read_text(encoding="utf8")
-    dispatch_files = set(re.findall(r"^\+\+\+ b/(.+)$", dispatch_patch, re.M))
+    dispatch_files = extract_patch_paths(dispatch_patch)
+    if not dispatch_files:
+        raise ValueError("patches/lookup-dispatch.patch has no patched files")
     allowed_dispatch = {"CMakeLists.txt", "include/hoshidicts/lookup.hpp", "src/lookup.cpp"}
     unexpected_dispatch = dispatch_files - allowed_dispatch
     if unexpected_dispatch:
         raise ValueError("patches/lookup-dispatch.patch touches unexpected files:\n" + "\n".join(sorted(unexpected_dispatch)))
+    deleted_lines = [
+        line for line in dispatch_patch.splitlines()
+        if line.startswith("-") and not line.startswith("--- ")
+    ]
+    if deleted_lines:
+        raise ValueError("patches/lookup-dispatch.patch must be purely additive and never delete existing lines")
     if '+  if (language_.id() == "en") {\n+    return lookup_english(' not in dispatch_patch:
         raise ValueError("patches/lookup-dispatch.patch must guard English lookup behind language_.id() == \"en\"")
 

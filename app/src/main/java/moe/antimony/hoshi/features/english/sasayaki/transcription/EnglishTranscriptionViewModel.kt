@@ -93,7 +93,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
     private var transcript: TranscriptSummary? = null
     private var hasPreviousBackup = false
     private var downloadedModelBytes = 0L
-    private var onMatchUpdated: ((SasayakiMatchData) -> Unit)? = null
+    private var onMatchUpdated: ((SasayakiMatchData?) -> Unit)? = null
     private var observedRevision = 0L
     private var observedCompletionRevision = 0L
     private var wasRunning = false
@@ -137,7 +137,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
         root: File?,
         source: String?,
         matchSource: SasayakiMatchSource? = null,
-        onMatchUpdated: (SasayakiMatchData) -> Unit,
+        onMatchUpdated: (SasayakiMatchData?) -> Unit,
     ) {
         this.onMatchUpdated = onMatchUpdated
         this.source = source
@@ -349,7 +349,7 @@ internal class EnglishTranscriptionViewModel internal constructor(
                     }
                     hasPreviousBackup = canRestoreBackup
                     downloadedModelBytes = modelBytes
-                    if (revertMatchToPersisted && persistedMatch != null && root == activeRoot) {
+                    if (revertMatchToPersisted && root == activeRoot) {
                         onMatchUpdated?.invoke(persistedMatch)
                     }
                 }

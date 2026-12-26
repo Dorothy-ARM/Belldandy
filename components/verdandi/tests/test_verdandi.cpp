@@ -1,6 +1,7 @@
 #include "verdandi.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -120,7 +121,43 @@ int main(int argc, char** argv) {
     std::printf("Loaded golden fixture: samples=%u, fbank=(%u, 80), log_probs=(%u, %u)\n",
                 g.num_samples, g.num_fbank, g.t_out, g.vocab);
 
-    // 1. Verify Kaldi Fbank parity
+    // 1. Cold-start concurrent verdandi_create / verdandi_destroy BEFORE any single-thread create
+    //    so all 4 threads race on first-time static CRC32 table initialization simultaneously.
+    {
+        constexpr int kThreads = 4;
+        std::atomic<int> ready{0};
+        std::atomic<bool> go{false};
+        std::vector<int32_t> vocab_sizes(kThreads, -1);
+        std::vector<std::thread> loaders;
+        loaders.reserve(kThreads);
+        for (int i = 0; i < kThreads; ++i) {
+            loaders.emplace_back([&, i]() {
+                ready.fetch_add(1, std::memory_order_acq_rel);
+                while (!go.load(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+                verdandi_handle* h = verdandi_create(argv[3]);
+                if (h != nullptr) {
+                    vocab_sizes[i] = verdandi_vocab_size(h);
+                    verdandi_destroy(h);
+                }
+            });
+        }
+        while (ready.load(std::memory_order_acquire) < kThreads) {
+            std::this_thread::yield();
+        }
+        go.store(true, std::memory_order_release);
+        for (auto& th : loaders) th.join();
+        for (int i = 0; i < kThreads; ++i) {
+            if (vocab_sizes[i] != static_cast<int32_t>(g.vocab)) {
+                std::fprintf(stderr, "FAIL: cold-start concurrent verdandi_create thread %d got vocab=%d\n", i, vocab_sizes[i]);
+                return 1;
+            }
+        }
+        std::printf("[1/7] Cold-start concurrent create/destroy across %d threads: OK\n", kThreads);
+    }
+
+    // 2. Verify Kaldi Fbank parity
     int32_t nf = verdandi_compute_fbank(g.pcm.data(), static_cast<int32_t>(g.num_samples), nullptr, 0);
     if (nf != static_cast<int32_t>(g.num_fbank)) {
         std::fprintf(stderr, "FAIL: fbank frames mismatch: got %d expected %u\n", nf, g.num_fbank);
@@ -129,13 +166,13 @@ int main(int argc, char** argv) {
     std::vector<float> fbank(static_cast<size_t>(nf) * 80);
     verdandi_compute_fbank(g.pcm.data(), static_cast<int32_t>(g.num_samples), fbank.data(), nf);
     float fbank_err = max_abs_diff(fbank, g.fbank);
-    std::printf("[1/7] Kaldi Fbank max_abs_err = %.3e\n", fbank_err);
+    std::printf("[2/7] Kaldi Fbank max_abs_err = %.3e\n", fbank_err);
     if (fbank_err > 1e-4f) {
         std::fprintf(stderr, "FAIL: fbank max_abs_err too high: %.3e\n", fbank_err);
         return 1;
     }
 
-    // 2. Verify FP32 pack bit-accuracy against ONNX Runtime FP32
+    // 3. Verify FP32 pack bit-accuracy against ONNX Runtime FP32
     verdandi_handle* h_fp32 = verdandi_create(argv[2]);
     if (!h_fp32) {
         std::fprintf(stderr, "FAIL: verdandi_create(fp32) failed: %s\n", verdandi_error());
@@ -155,7 +192,7 @@ int main(int argc, char** argv) {
     double cos_fp32 = cosine_sim(lp_fp32, g.log_probs);
     float err_fp32 = max_abs_diff(lp_fp32, g.log_probs);
     std::string text_fp32 = greedy_decode(h_fp32, lp_fp32.data(), t_out_fp32, static_cast<int32_t>(g.vocab));
-    std::printf("[2/7] FP32 Pack: cos=%.7f max_err=%.3e time=%.1fms (%.1fx RT)\n",
+    std::printf("[3/7] FP32 Pack: cos=%.7f max_err=%.3e time=%.1fms (%.1fx RT)\n",
                 cos_fp32, err_fp32, ms_fp32, (g.num_samples / 16.0) / ms_fp32);
     std::printf("      ONNX ref text : [%s]\n", ref_text.c_str());
     std::printf("      FP32 C++ text : [%s]\n", text_fp32.c_str());
@@ -165,7 +202,7 @@ int main(int argc, char** argv) {
     }
     verdandi_destroy(h_fp32);
 
-    // 3. Verify Q8 pack parity & speed (fresh buffer for timed run, explicit quantized & finite checks)
+    // 4. Verify Q8 pack parity & speed (fresh buffer for timed run, explicit quantized & finite checks)
     verdandi_handle* h_q8 = verdandi_create(argv[3]);
     if (!h_q8) {
         std::fprintf(stderr, "FAIL: verdandi_create(q8) failed: %s\n", verdandi_error());
@@ -193,7 +230,7 @@ int main(int argc, char** argv) {
     double cos_q8 = cosine_sim(lp_q8, g.log_probs);
     float err_q8 = max_abs_diff(lp_q8, g.log_probs);
     std::string text_q8 = greedy_decode(h_q8, lp_q8.data(), t_out_q8, static_cast<int32_t>(g.vocab));
-    std::printf("[3/7] Q8   Pack: cos=%.7f max_err=%.3e time=%.1fms (%.1fx RT, quantized=%d)\n",
+    std::printf("[4/7] Q8   Pack: cos=%.7f max_err=%.3e time=%.1fms (%.1fx RT, quantized=%d)\n",
                 cos_q8, err_q8, ms_q8, (g.num_samples / 16.0) / ms_q8, verdandi_is_quantized(h_q8));
     std::printf("      Q8   C++ text : [%s]\n", text_q8.c_str());
     if (!std::isfinite(err_q8) || cos_q8 < 0.995 || text_q8 != ref_text) {
@@ -201,7 +238,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // 4. Verify CTC Viterbi Forced Alignment (FP32 and U8 quantized cache)
+    // 5. Verify CTC Viterbi Forced Alignment (FP32 and U8 quantized cache)
     std::vector<int32_t> true_toks = encode_text(h_q8, " section zero of the wonderful wizard of oz");
     std::vector<int32_t> wrong_toks = encode_text(h_q8, " harry potter and the philosophers stone");
     if (true_toks.size() < 30 || wrong_toks.size() < 30) {
@@ -247,7 +284,7 @@ int main(int argc, char** argv) {
     mean_true_f /= llr_f.size();
     mean_true_u /= llr_u.size();
     mean_wrong /= llr_w.size();
-    std::printf("[4/7] CTC Forced Align: ok_u8=%d, true_LLR(fp32)=%.3f, true_LLR(u8)=%.3f, wrong_book_LLR=%.3f, span=[%d..%d]\n",
+    std::printf("[5/7] CTC Forced Align: ok_u8=%d, true_LLR(fp32)=%.3f, true_LLR(u8)=%.3f, wrong_book_LLR=%.3f, span=[%d..%d]\n",
                 ok_u, mean_true_f, mean_true_u, mean_wrong, st_u.front(), en_u.back());
     if (ok_u != 1 || mean_true_u < -0.5 || mean_wrong > -3.0) {
         std::fprintf(stderr, "FAIL: CTC alignment discrimination failed!\n");
@@ -261,7 +298,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // 5. Thread-safety check (2 worker threads concurrently sharing one handle; both must match single-thread baseline)
+    // 6. Thread-safety check (2 worker threads concurrently sharing one handle; both must match single-thread baseline)
     std::vector<float> lp_t1(lp_q8.size(), 0.0f), lp_t2(lp_q8.size(), 0.0f);
     int32_t ret_t1 = -99, ret_t2 = -99;
     std::thread th1([&]() {
@@ -274,7 +311,7 @@ int main(int argc, char** argv) {
     th2.join();
     float diff_mt1 = max_abs_diff(lp_t1, lp_q8);
     float diff_mt2 = max_abs_diff(lp_t2, lp_q8);
-    std::printf("[5/7] Multi-thread determinism: ret=(%d,%d) diff=(%.3e, %.3e)\n", ret_t1, ret_t2, diff_mt1, diff_mt2);
+    std::printf("[6/7] Multi-thread determinism: ret=(%d,%d) diff=(%.3e, %.3e)\n", ret_t1, ret_t2, diff_mt1, diff_mt2);
     if (ret_t1 != static_cast<int32_t>(g.t_out) || ret_t2 != static_cast<int32_t>(g.t_out) ||
         diff_mt1 != 0.0f || diff_mt2 != 0.0f) {
         std::fprintf(stderr, "FAIL: Multi-thread output mismatch!\n");
@@ -282,31 +319,6 @@ int main(int argc, char** argv) {
     }
 
     verdandi_destroy(h_q8);
-
-    // 6. Concurrent verdandi_create / verdandi_destroy across threads (guards static CRC init)
-    {
-        constexpr int kThreads = 4;
-        std::vector<int32_t> vocab_sizes(kThreads, -1);
-        std::vector<std::thread> loaders;
-        loaders.reserve(kThreads);
-        for (int i = 0; i < kThreads; ++i) {
-            loaders.emplace_back([&, i]() {
-                verdandi_handle* h = verdandi_create(argv[3]);
-                if (h != nullptr) {
-                    vocab_sizes[i] = verdandi_vocab_size(h);
-                    verdandi_destroy(h);
-                }
-            });
-        }
-        for (auto& th : loaders) th.join();
-        for (int i = 0; i < kThreads; ++i) {
-            if (vocab_sizes[i] != static_cast<int32_t>(g.vocab)) {
-                std::fprintf(stderr, "FAIL: concurrent verdandi_create thread %d got vocab=%d\n", i, vocab_sizes[i]);
-                return 1;
-            }
-        }
-        std::printf("[6/7] Concurrent create/destroy across %d threads: OK\n", kThreads);
-    }
 
     // 7. Non-finite PCM sanitization and NaN CTC alignment rejection
     {

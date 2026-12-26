@@ -284,19 +284,35 @@ class StatisticsLanguageResolverTest {
             assertEquals(StatisticsUnknownLanguageId, differentUntitledReused.languageId)
             assertEquals(StatisticsLanguageSource.Unknown, differentUntitledReused.source)
 
-            // Bulk-assigning unclassified untitled books preserves empty titleHints + bookId too.
-            repo.setBookLanguageOverride("folder-untitled", null)
-            val snapBeforeBulk = repo.loadSnapshot()
-            val unclassified = unclassifiedBooksInDays(snapBeforeBulk.days).single()
-            assertTrue(unclassified.titleHints.isEmpty())
-            assertEquals("untitled-1", unclassified.bookId)
+            // Bulk-assigning the SAME untitled book must preserve its existing manual override ("en").
             repo.setBookLanguageOverridesIfAbsent(
                 mapOf(
-                    unclassified.folder to StatisticsLanguageOverrideEntry(
+                    "folder-untitled" to StatisticsLanguageOverrideEntry(
                         languageId = "ja",
                         titleHint = null,
                         titleHints = emptyList(),
-                        bookId = unclassified.bookId,
+                        bookId = "untitled-1",
+                    ),
+                ),
+            )
+            assertEquals("en", repo.loadBookStatistics("folder-untitled")?.languageId)
+
+            // Reusing the folder for a NEW untitled book ("other-2") must allow bulk-assign to replace the stale entry.
+            books.saveMetadata(
+                untitledRoot,
+                BookMetadata(id = "other-2", title = "", folder = "folder-untitled", lastAccess = 0.0, bookLanguage = null),
+            )
+            val snapReused = repo.loadSnapshot()
+            val unclassifiedReused = unclassifiedBooksInDays(snapReused.days).single()
+            assertTrue(unclassifiedReused.titleHints.isEmpty())
+            assertEquals("other-2", unclassifiedReused.bookId)
+            repo.setBookLanguageOverridesIfAbsent(
+                mapOf(
+                    unclassifiedReused.folder to StatisticsLanguageOverrideEntry(
+                        languageId = "ja",
+                        titleHint = null,
+                        titleHints = emptyList(),
+                        bookId = unclassifiedReused.bookId,
                     ),
                 ),
             )

@@ -23,7 +23,7 @@ internal fun rememberEnglishTranscriptionState(
     audioRepository: SasayakiAudioRepository?,
     playback: SasayakiPlaybackData?,
     viewModel: EnglishTranscriptionViewModel,
-    onMatchUpdated: (SasayakiMatchData) -> Unit,
+    onMatchUpdated: (SasayakiMatchData?) -> Unit,
     matchSource: SasayakiMatchSource? = null,
 ): EnglishTranscriptionUiState {
     val currentOnMatchUpdated by rememberUpdatedState(onMatchUpdated)

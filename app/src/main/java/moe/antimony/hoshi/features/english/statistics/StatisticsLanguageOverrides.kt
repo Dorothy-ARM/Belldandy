@@ -106,7 +106,9 @@ internal class StatisticsLanguageOverridesStore @Inject constructor(
             val next = currentMap.toMutableMap()
             entries.forEach { (folder, entry) ->
                 val key = normalizeFolderKey(folder)
-                if (key !in next && isValidStatisticsOverrideLanguageId(entry.languageId)) {
+                val existing = next[key]
+                val canWrite = existing == null || !isSameBookOverride(existing, entry)
+                if (canWrite && isValidStatisticsOverrideLanguageId(entry.languageId)) {
                     val cleanedHints = entry.effectiveTitleHints()
                     val cleanedBookId = entry.bookId?.trim()?.takeIf { it.isNotEmpty() }
                     next[key] = StatisticsLanguageOverrideEntry(
@@ -122,6 +124,24 @@ internal class StatisticsLanguageOverridesStore @Inject constructor(
                 _overrides.value = next
             }
         }
+    }
+
+    private fun isSameBookOverride(
+        existing: StatisticsLanguageOverrideEntry,
+        incoming: StatisticsLanguageOverrideEntry,
+    ): Boolean {
+        val existingHints = existing.effectiveTitleHints()
+        if (existingHints.isNotEmpty()) {
+            val incomingHints = incoming.effectiveTitleHints()
+            if (incomingHints.isEmpty()) return false
+            return incomingHints.any { it in existingHints }
+        }
+        val existingBookId = existing.bookId?.trim()?.takeIf { it.isNotEmpty() }
+        if (existingBookId != null) {
+            val incomingBookId = incoming.bookId?.trim()?.takeIf { it.isNotEmpty() }
+            return incomingBookId != null && existingBookId == incomingBookId
+        }
+        return true
     }
 
     private fun initialLoad(): Map<String, StatisticsLanguageOverrideEntry> =
