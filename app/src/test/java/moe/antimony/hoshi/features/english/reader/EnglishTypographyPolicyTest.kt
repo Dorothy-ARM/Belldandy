@@ -95,17 +95,37 @@ class EnglishTypographyPolicyTest {
         assertEquals(ReaderFontManager.defaultMinchoFont, applied.selectedFont)
         assertNull(applied.selectedFontFamilyId)
         assertNull(applied.selectedFontVariantId)
-        assertEquals(22, applied.fontSize)
+        assertEquals(20, applied.fontSize)
         assertFalse(applied.justifyText)
         assertTrue(applied.layoutAdvanced)
         assertEquals(1.6, applied.lineHeight, 1e-6)
-        assertEquals(0.2, applied.paragraphSpacing, 1e-6)
+        assertEquals(0.3, applied.paragraphSpacing, 1e-6)
         assertEquals(7, applied.horizontalPadding) // Preserves user margin
 
-        // Once switched to System Serif or a custom imported English font, never suggests again.
+        // Default tight Japanese margins (5) + large default font (22) get upgraded to comfortable English margins (10) & size (20).
+        val legacyDefault = ReaderSettings(
+            verticalWriting = false,
+            selectedFont = ReaderFontManager.defaultMinchoFont,
+            fontSize = 22,
+            horizontalPadding = 5,
+        )
+        assertTrue(EnglishTypographyPresets.shouldSuggestEnglishLayoutPreset(ContentLanguageProfile.English, legacyDefault, "en"))
+        val upgraded = EnglishTypographyPresets.applyEnglishLayoutPreset(legacyDefault)
+        assertEquals(20, upgraded.fontSize)
+        assertEquals(10, upgraded.horizontalPadding)
+        assertFalse(EnglishTypographyPresets.shouldSuggestEnglishLayoutPreset(ContentLanguageProfile.English, upgraded, "en"))
+
+        // Once switched to System Serif or a custom imported English font with comfortable size/margin, never suggests again.
         assertFalse(EnglishTypographyPresets.shouldSuggestEnglishLayoutPreset(ContentLanguageProfile.English, applied))
         val customEnglishFont = applied.copy(selectedFont = "Literata", selectedFontFamilyId = "custom:literata")
         assertFalse(EnglishTypographyPresets.shouldSuggestEnglishLayoutPreset(ContentLanguageProfile.English, customEnglishFont))
+        // Applying preset on a custom English font preserves the custom font choice while fixing size/margins.
+        val customLarge = customEnglishFont.copy(fontSize = 24, horizontalPadding = 5)
+        val customApplied = EnglishTypographyPresets.applyEnglishLayoutPreset(customLarge)
+        assertEquals("Literata", customApplied.selectedFont)
+        assertEquals("custom:literata", customApplied.selectedFontFamilyId)
+        assertEquals(20, customApplied.fontSize)
+        assertEquals(10, customApplied.horizontalPadding)
     }
 
     @Test

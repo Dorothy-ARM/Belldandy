@@ -27,6 +27,17 @@ internal fun ReaderWebAssets.forProfile(
         )
     } else this
 
+internal fun englishTypographyScript(
+    context: Context,
+    profile: ContentLanguageProfile,
+    typographyPolicy: EnglishTypographyPolicy,
+): String =
+    if (profile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId && typographyPolicy.enabled) {
+        EnglishScripts.load(context).typographyJs
+    } else {
+        ""
+    }
+
 internal fun LookupPopupAssets.forProfile(context: Context, profile: ContentLanguageProfile): LookupPopupAssets =
     if (profile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
         val scripts = EnglishScripts.load(context)
@@ -46,6 +57,7 @@ private class EnglishScripts(context: Context) {
     val css by lazy { read("english/popup/popup.css") }
     val typographyJustifyCss by lazy { read("english/reader/typography-justify.css") }
     val typographyRaggedCss by lazy { read("english/reader/typography-ragged.css") }
+    val typographyJs by lazy { read("english/reader/typography.js") }
     val languages = SelectionLanguageAssets { name ->
         read(if (name == "selection-en.js") "english/shared/$name" else "hoshi-web/shared/$name")
     }

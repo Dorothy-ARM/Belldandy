@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.reader
 
 import moe.antimony.hoshi.features.english.reader.EnglishTypographyPolicy
+import moe.antimony.hoshi.features.english.reader.englishTypographyScript
 import moe.antimony.hoshi.features.english.reader.forProfile
 import android.annotation.SuppressLint
 import android.content.Context
@@ -168,6 +169,9 @@ internal fun ChapterWebView(
     val readerWebAssets = remember(context, contentLanguageProfile, englishTypographyPolicy) {
         ReaderWebAssets.load(context).forProfile(context, contentLanguageProfile, englishTypographyPolicy)
     }
+    val englishTypographyJs = remember(context, contentLanguageProfile, englishTypographyPolicy) {
+        englishTypographyScript(context, contentLanguageProfile, englishTypographyPolicy)
+    }
     val viewportDensity = LocalResources.current.displayMetrics.density.coerceAtLeast(1f)
     val webViewViewportCssSize = remember(webViewViewportSize, viewportDensity) {
         IntSize(
@@ -265,6 +269,7 @@ internal fun ChapterWebView(
         assets = readerWebAssets,
         initialChapterIndex = preview?.index ?: chapterPosition.index,
         previewOnly = preview != null,
+        englishTypographyJs = englishTypographyJs,
     )
     LaunchedEffect(readerWebView, readerAppearanceScript, isWebViewRestoring) {
         if (!isWebViewRestoring) readerWebView?.evaluateJavascript(readerAppearanceScript, null)
@@ -504,8 +509,14 @@ internal fun ChapterWebView(
                     val layout = if (previousLayout == bookLayoutKey) "" else {
                         val css = readerDocumentCss(readerSettings, webViewViewportCssSize, fontFaceUrl, fontRenderSpec,
                             systemDark, sasayakiTextColor, sasayakiBackgroundColor, contentLanguageProfile, readerWebAssets)
+                        val recheckTypography = if (englishTypographyJs.isNotEmpty()) {
+                            "if (window.belldandyApplyEnglishTypography) { window.belldandyApplyEnglishTypography(document, window, true); } else { $englishTypographyJs }"
+                        } else {
+                            ""
+                        }
                         """document.querySelectorAll('ruby.furigana-hidden').forEach(ruby => ruby.classList.remove('furigana-hidden'));
                            document.getElementById('hoshi-reader-content-style').textContent = ${readerJavaScriptStringLiteral(css)};
+                           $recheckTypography
                            window.hoshiSelection.setupFurigana(${readerJavaScriptStringLiteral(readerSettings.furiganaMode.name)});
                            window.scanNonJapaneseText = $scanNonJapaneseText;
                            ${ReaderPaginationScripts.configureContinuousViewportInvocation(readerSettings)};
@@ -1292,6 +1303,7 @@ internal fun readerSetupScript(
     measurementOnly: Boolean = false,
     initialChapterIndex: Int = 0,
     previewOnly: Boolean = false,
+    englishTypographyJs: String = "",
 ): String {
     val eInkMode = readerJavaScriptStringLiteral(if (settings.eInkMode) "true" else "false")
     val contentLanguageTag = readerJavaScriptStringLiteral(contentLanguageProfile.htmlLang)
@@ -1320,6 +1332,7 @@ internal fun readerSetupScript(
           style.id = 'hoshi-reader-content-style';
           style.textContent = $css;
           document.head.appendChild(style);
+          $englishTypographyJs
           window.scanNonJapaneseText = $scanNonJapaneseText;
           $selectionSupportScript
           $selectionScript

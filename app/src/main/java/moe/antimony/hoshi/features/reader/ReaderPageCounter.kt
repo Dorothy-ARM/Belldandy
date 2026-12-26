@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.reader
 
 import moe.antimony.hoshi.features.english.reader.EnglishTypographyPolicy
+import moe.antimony.hoshi.features.english.reader.englishTypographyScript
 import moe.antimony.hoshi.features.english.reader.forProfile
 import android.os.Build
 import android.widget.FrameLayout
@@ -110,10 +111,12 @@ internal fun ReaderPageCounter(
                             scheduler.awaitIdle()
                             scheduler.onRestoreStarted = cancelForRestore
                             val assets = ReaderWebAssets.load(context).forProfile(context, contentLanguage, englishTypographyPolicy)
+                            val typographyJs = englishTypographyScript(context, contentLanguage, englishTypographyPolicy)
                             ReaderPageMeasurer(parent, book, assets, fontManager::fontFileForRequest, scheduler) { token, resources ->
                                 val measurementFont = resources.font(font)
                                 readerSetupScript(0.0, null, settings.copy(textAnimation = false), measurementFont?.faces?.firstOrNull()?.url,
-                                    measurementFont, false, false, contentLanguage, cssSize, 0L, 0L, null, null, token, assets, measurementOnly = true)
+                                    measurementFont, false, false, contentLanguage, cssSize, 0L, 0L, null, null, token, assets, measurementOnly = true,
+                                    englishTypographyJs = typographyJs)
                             }.also { measurer = it }
                         }
                         rendererView.measure(spine)

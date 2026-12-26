@@ -1,12 +1,21 @@
 html[data-hoshi-content-language="en"] body {
     font-kerning: normal;
     font-variant-ligatures: common-ligatures;
+    line-height: 1.55;
 }
-html[data-hoshi-content-language="en"] body :is(p, li, blockquote, dd):not(:lang(ja)):not(:lang(zh)):not(:lang(ko)) {
-    -webkit-hyphens: none !important;
-    hyphens: none !important;
+html[data-hoshi-content-language="en"] [data-hoshi-chapter] > hoshi-html,
+html[data-hoshi-content-language="en"] [data-hoshi-chapter] > hoshi-html > hoshi-body {
+    line-height: inherit !important;
+}
+html[data-hoshi-content-language="en"] body [data-belldandy-prose="1"]:not(:lang(ja)):not(:lang(zh)):not(:lang(ko)) {
+    text-align: start !important;
+    text-align-last: auto !important;
+    line-height: inherit !important;
+    word-spacing: normal !important;
+    -webkit-hyphens: manual !important;
+    hyphens: manual !important;
     text-wrap: pretty;
-    word-break: normal;
+    word-break: normal !important;
     overflow-wrap: break-word;
     line-break: auto;
 }

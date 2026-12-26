@@ -25,7 +25,7 @@ import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.ReaderViewMode
 import moe.antimony.hoshi.ui.HoshiAlertDialog
 
-internal const val ENGLISH_TYPOGRAPHY_VERSION = 1
+internal const val ENGLISH_TYPOGRAPHY_VERSION = 2
 
 /**
  * Renderer-agnostic typography policy for English reading profiles.
@@ -44,7 +44,7 @@ internal data class EnglishTypographyPolicy(
         get() = if (!enabled) {
             null
         } else {
-            val mode = if (automaticHyphenation) "hyphens" else "pretty"
+            val mode = if (automaticHyphenation) "justify" else "ragged"
             "english-typography-v$version-$mode"
         }
 
@@ -112,30 +112,39 @@ internal object EnglishTypographyPresets {
         if (profile.dictionaryLanguageId != ContentLanguageProfile.EnglishLanguageId) return false
         if (!EnglishTypographyPolicy.isEnglishCompatibleBookLanguage(bookLanguage)) return false
         return settings.verticalWriting ||
-            isJapaneseRecommendedFont(settings.selectedFont, settings.selectedFontFamilyId)
+            isJapaneseRecommendedFont(settings.selectedFont, settings.selectedFontFamilyId) ||
+            (settings.fontSize >= 22 && settings.horizontalPadding <= 5)
     }
 
-    fun applyEnglishLayoutPreset(current: ReaderSettings): ReaderSettings = current.copy(
-        verticalWriting = false,
-        selectedFont = ReaderFontManager.defaultMinchoFont,
-        selectedFontFamilyId = null,
-        selectedFontVariantId = null,
-        fontSize = current.fontSize.coerceAtMost(22),
-        justifyText = false,
-        layoutAdvanced = true,
-        lineHeight = 1.6,
-        characterSpacing = 0.0,
-        paragraphSpacing = if (current.paragraphSpacing > 0.0) current.paragraphSpacing else 0.2,
-    )
+    fun applyEnglishLayoutPreset(current: ReaderSettings): ReaderSettings {
+        val resetFont = isJapaneseRecommendedFont(current.selectedFont, current.selectedFontFamilyId) ||
+            current.verticalWriting
+        return current.copy(
+            verticalWriting = false,
+            selectedFont = if (resetFont) ReaderFontManager.defaultMinchoFont else current.selectedFont,
+            selectedFontFamilyId = if (resetFont) null else current.selectedFontFamilyId,
+            selectedFontVariantId = if (resetFont) null else current.selectedFontVariantId,
+            fontSize = current.fontSize.coerceAtMost(20),
+            horizontalPadding = if (current.horizontalPadding <= 5) 10 else current.horizontalPadding,
+            justifyText = false,
+            layoutAdvanced = true,
+            lineHeight = 1.6,
+            characterSpacing = 0.0,
+            paragraphSpacing = if (current.paragraphSpacing > 0.0) current.paragraphSpacing else 0.3,
+        )
+    }
 }
 
 internal class EnglishTypographyPromptStore(private val storageDir: File) {
     private val dismissedFile: File get() = File(storageDir, "typography-prompt-dismissed.txt")
 
+    private fun dismissKey(profileId: String): String = "$profileId:v$ENGLISH_TYPOGRAPHY_VERSION"
+
     fun isDismissed(profileId: String): Boolean {
         if (!dismissedFile.isFile) return false
+        val key = dismissKey(profileId)
         return runCatching {
-            dismissedFile.readLines(Charsets.UTF_8).any { it.trim() == profileId }
+            dismissedFile.readLines(Charsets.UTF_8).any { it.trim() == key }
         }.getOrDefault(false)
     }
 
@@ -147,7 +156,7 @@ internal class EnglishTypographyPromptStore(private val storageDir: File) {
             } else {
                 linkedSetOf()
             }
-            if (existing.add(profileId)) {
+            if (existing.add(dismissKey(profileId))) {
                 dismissedFile.writeText(existing.joinToString("\n") + "\n", Charsets.UTF_8)
             }
         }
