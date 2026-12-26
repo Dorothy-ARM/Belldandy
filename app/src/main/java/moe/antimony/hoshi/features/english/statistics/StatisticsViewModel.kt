@@ -137,28 +137,38 @@ internal class StatisticsViewModel internal constructor(
                             }
                     }
                     val confirmedSelection = selection.filter { it.resetMinutes != null }
-                    // combine processes updates sequentially. Keep only the previous dashboard
-                    // and invalidate its prepared pages when any input to the totals changes.
+                    // combine processes updates sequentially. Retain per-language computed dashboards
+                    // for the current (snapshot, today, settings, locale) so switching language tabs
+                    // reuses today/history/heatmap without risking stale date/bucket/editor state.
                     var lastSnapshot: StatisticsSnapshot? = null
+                    var lastToday: LocalDate? = null
+                    var lastSettings: StatisticsTargetSettings? = null
                     var lastLocale: Locale? = null
-                    var lastState: StatisticsUiState? = null
+                    val cachedByLanguage = LinkedHashMap<Pair<String?, StatisticsDisplayMetric>, StatisticsUiState>()
                     combine(snapshot, settings, confirmedSelection, isLoading) { snapshot, settings, selection, isLoading ->
                         withContext(calculationDispatcher) {
                             val locale = Locale.getDefault()
-                            val previous = lastState?.takeIf {
-                                snapshot === lastSnapshot && selection.today == it.today.date &&
-                                    settings == it.settings.values && locale == lastLocale
+                            if (snapshot !== lastSnapshot ||
+                                selection.today != lastToday ||
+                                settings != lastSettings ||
+                                locale != lastLocale
+                            ) {
+                                cachedByLanguage.clear()
+                                lastSnapshot = snapshot
+                                lastToday = selection.today
+                                lastSettings = settings
+                                lastLocale = locale
                             }
                             buildStatisticsUiState(
                                 loadedSnapshot = snapshot,
                                 settings = settings,
                                 selection = selection,
                                 isLoading = isLoading,
-                                previous = previous,
-                            ).also {
-                                lastState = it
-                                lastSnapshot = snapshot
-                                lastLocale = locale
+                                previousByLanguage = cachedByLanguage,
+                            ).also { built ->
+                                if (built.hasSnapshot) {
+                                    cachedByLanguage[built.selectedLanguageId to built.displayMetric] = built
+                                }
                             }
                         }
                     }.combine(loadError) { state, error -> state.copy(loadError = error) }.collect { state ->
@@ -213,11 +223,14 @@ internal class StatisticsViewModel internal constructor(
         refreshCalendar()
         if (observationJob?.isActive != true) observeSettings()
         val generation = ++reloadGeneration
-        val version = currentVersion()
         reloadJob?.cancel()
         reloadJob = scope.launch {
             isLoading.value = true
             try {
+                // Warm lazy overrides off-main BEFORE capturing version so cold-start override
+                // loading never triggers a redundant second snapshot reload.
+                repository.ensureReady()
+                val version = currentVersion()
                 val loaded = repository.loadSnapshot()
                 if (generation == reloadGeneration) {
                     selection.update { current ->
@@ -392,7 +405,7 @@ private fun buildStatisticsUiState(
     settings: StatisticsTargetSettings,
     selection: StatisticsSelectionState,
     isLoading: Boolean,
-    previous: StatisticsUiState? = null,
+    previousByLanguage: Map<Pair<String?, StatisticsDisplayMetric>, StatisticsUiState> = emptyMap(),
 ): StatisticsUiState {
     val snapshot = loadedSnapshot ?: StatisticsSnapshot(days = emptyList(), availableYears = emptyList())
     val today = selection.today
@@ -414,9 +427,7 @@ private fun buildStatisticsUiState(
         isWordMetricLanguage(effectiveLanguageId) -> StatisticsDisplayMetric.Words
         else -> StatisticsDisplayMetric.Characters
     }
-    val cached = previous?.takeIf {
-        it.selectedLanguageId == effectiveLanguageId && it.displayMetric == displayMetric
-    }
+    val cached = previousByLanguage[effectiveLanguageId to displayMetric]
     val scopedDays = filterStatisticsDaysByLanguage(snapshot.days, effectiveLanguageId)
     val daysByDate = scopedDays.associateBy { it.date }
     val rangeMode = selection.rangeMode

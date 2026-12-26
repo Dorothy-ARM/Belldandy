@@ -4,6 +4,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -50,19 +51,48 @@ internal class StatisticsLanguageOverridesStore @Inject constructor(
     @FilesDir filesDir: File,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    private enum class LoadState { Unloaded, Loaded, Failed }
+
     private val file: File = File(filesDir, OVERRIDES_FILE_NAME)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
     private val mutex = Mutex()
 
     @Volatile
-    private var loadFailed: Boolean = false
-    private val _overrides = MutableStateFlow(initialLoad())
+    private var loadState: LoadState = LoadState.Unloaded
+    private val _overrides = MutableStateFlow<Map<String, StatisticsLanguageOverrideEntry>>(emptyMap())
     val overrides: StateFlow<Map<String, StatisticsLanguageOverrideEntry>> = _overrides.asStateFlow()
 
     fun current(): Map<String, StatisticsLanguageOverrideEntry> = _overrides.value
 
     fun entryForFolder(folder: String): StatisticsLanguageOverrideEntry? =
         _overrides.value[normalizeFolderKey(folder)]
+
+    /**
+     * Loads persisted overrides off the main thread on first read.
+     *
+     * Never throws on transient I/O errors so reading statistics can still succeed, while leaving
+     * [loadState] in [LoadState.Failed] so subsequent writes strictly retry reading disk and refuse
+     * to overwrite an unreadable overrides file with an empty map.
+     */
+    suspend fun ensureLoaded(): Map<String, StatisticsLanguageOverrideEntry> {
+        if (loadState == LoadState.Loaded) return _overrides.value
+        return withContext(ioDispatcher) {
+            mutex.withLock {
+                if (loadState == LoadState.Loaded) return@withLock _overrides.value
+                try {
+                    val loaded = readFromDiskStrict()
+                    // Publish the loaded map BEFORE flipping volatile loadState to Loaded
+                    // so lock-free fast-path readers always observe the loaded overrides.
+                    _overrides.value = loaded
+                    loadState = LoadState.Loaded
+                    loaded
+                } catch (_: Exception) {
+                    loadState = LoadState.Failed
+                    _overrides.value
+                }
+            }
+        }
+    }
 
     suspend fun setOverride(
         folder: String,
@@ -144,35 +174,33 @@ internal class StatisticsLanguageOverridesStore @Inject constructor(
         return true
     }
 
-    private fun initialLoad(): Map<String, StatisticsLanguageOverrideEntry> =
-        try {
-            loadFailed = false
-            readFromDiskStrict()
-        } catch (_: Exception) {
-            loadFailed = true
-            emptyMap()
-        }
-
     /**
-     * Prevents wiping existing saved overrides when initial load failed due to a transient I/O
-     * or corrupt-file error. Retries reading from disk before mutating; aborts if still unreadable.
+     * Prevents wiping existing saved overrides on cold-start writes (before any read) or when an
+     * earlier read failed due to a transient I/O or corrupt-file error. Always loads from disk
+     * before mutating; aborts if unreadable.
      */
     private fun ensureLoadedBeforeWriteLocked(): Map<String, StatisticsLanguageOverrideEntry> {
-        if (!loadFailed) return _overrides.value
+        if (loadState == LoadState.Loaded) return _overrides.value
         val reloaded = try {
             readFromDiskStrict()
         } catch (error: Exception) {
+            loadState = LoadState.Failed
             throw IOException("Cannot modify statistics language overrides while existing overrides file is unreadable.", error)
         }
-        loadFailed = false
         _overrides.value = reloaded
+        loadState = LoadState.Loaded
         return reloaded
     }
 
     private fun readFromDiskStrict(): Map<String, StatisticsLanguageOverrideEntry> {
-        if (!file.exists()) return emptyMap()
-        if (!file.isFile) throw IOException("Overrides path is not a regular file: ${file.absolutePath}")
-        val decoded = json.decodeFromString<StatisticsLanguageOverridesFile>(file.readText(Charsets.UTF_8))
+        val text = try {
+            Files.readAllBytes(file.toPath()).toString(Charsets.UTF_8)
+        } catch (_: NoSuchFileException) {
+            return emptyMap()
+        } catch (error: Exception) {
+            throw IOException("Failed to read statistics language overrides: ${file.absolutePath}", error)
+        }
+        val decoded = json.decodeFromString<StatisticsLanguageOverridesFile>(text)
         return decoded.overrides
             .entries
             .filter { (_, entry) -> isValidStatisticsOverrideLanguageId(entry.languageId) }

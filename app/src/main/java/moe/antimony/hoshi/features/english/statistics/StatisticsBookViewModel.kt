@@ -153,12 +153,13 @@ internal class StatisticsBookViewModel internal constructor(
     fun load(folder: String) {
         if (_uiState.value.isSaving) return
         this.folder = folder
-        requestedRevision = repository.changes.current
         val request = ++generation
         loadJob?.cancel()
         _uiState.update { it.copy(isLoading = true) }
         loadJob = scope.launch {
             try {
+                repository.ensureReady()
+                requestedRevision = repository.changes.current
                 val book = repository.loadBookStatistics(folder)
                 if (request == generation) _uiState.update {
                     it.withBook(book).copy(isLoading = false,

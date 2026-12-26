@@ -291,6 +291,34 @@ class StatisticsRepositoryTest {
         assertEquals("en", archived.languageId)
     }
 
+    @Test
+    fun lazyOverridesStoreColdStartWritePreservesExistingDiskOverridesAndRefusesCorruptOverwrite() = runBlocking {
+        val files = tempFolder.newFolder("lazy-overrides")
+        val seedStore = StatisticsLanguageOverridesStore(files, Dispatchers.IO)
+        seedStore.setOverride("book-a", "en", titleHints = listOf("Book A"), bookId = "id-a")
+
+        // Cold-start instance: do NOT call ensureLoaded() before writing book-b.
+        val coldStore = StatisticsLanguageOverridesStore(files, Dispatchers.IO)
+        coldStore.setOverride("book-b", "ja", titleHints = listOf("Book B"), bookId = "id-b")
+
+        val verifyStore = StatisticsLanguageOverridesStore(files, Dispatchers.IO)
+        val loaded = verifyStore.ensureLoaded()
+        assertEquals("en", loaded["book-a"]?.languageId)
+        assertEquals("ja", loaded["book-b"]?.languageId)
+
+        // Corrupt file on cold start must refuse writes instead of replacing with empty map.
+        files.resolve("belldandy_statistics_language_overrides.json").writeText("{corrupt", Charsets.UTF_8)
+        val corruptStore = StatisticsLanguageOverridesStore(files, Dispatchers.IO)
+        var threw = false
+        try {
+            corruptStore.setOverride("book-c", "en", titleHints = listOf("Book C"), bookId = "id-c")
+        } catch (_: java.io.IOException) {
+            threw = true
+        }
+        assertTrue("Writing while overrides file is corrupt must fail closed", threw)
+        assertEquals("{corrupt", files.resolve("belldandy_statistics_language_overrides.json").readText(Charsets.UTF_8))
+    }
+
     private suspend fun BookRepository.createStoredBook(
         id: String,
         folder: String,

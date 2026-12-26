@@ -53,6 +53,7 @@ internal class StatisticsChanges(
 
 internal interface StatisticsRepository {
     val changes: StatisticsChanges
+    suspend fun ensureReady() {}
     suspend fun loadSnapshot(): StatisticsSnapshot
     suspend fun loadBookStatistics(folder: String): StatisticsBookRecords?
     suspend fun editSession(folder: String, id: String, characters: Int?, readingTime: Double?)
@@ -150,7 +151,12 @@ internal class AndroidStatisticsRepository(
         currentLanguageOverrides = { languageOverridesStore?.current().orEmpty() },
     )
 
+    override suspend fun ensureReady() {
+        languageOverridesStore?.ensureLoaded()
+    }
+
     override suspend fun loadSnapshot(): StatisticsSnapshot = withContext(ioDispatcher) {
+        languageOverridesStore?.ensureLoaded()
         val profileLanguagesById = currentProfileLanguages()
         val stored = statisticsStore.loadSnapshot()
         val contributionsByDate = linkedMapOf<LocalDate, MutableList<StatisticsBookContribution>>()
@@ -194,7 +200,8 @@ internal class AndroidStatisticsRepository(
         )
     }
 
-    override suspend fun loadBookStatistics(folder: String): StatisticsBookRecords? =
+    override suspend fun loadBookStatistics(folder: String): StatisticsBookRecords? = withContext(ioDispatcher) {
+        languageOverridesStore?.ensureLoaded()
         statisticsStore.loadBook(folder)?.let { book ->
             val manualOverride = languageOverridesStore?.entryForFolder(book.folder)
             val resolved = resolveStatisticsBookLanguage(book.metadata, currentProfileLanguages(), manualOverride)
@@ -209,6 +216,7 @@ internal class AndroidStatisticsRepository(
                 bookId = book.metadata.id,
             )
         }
+    }
 
     override suspend fun editSession(folder: String, id: String, characters: Int?, readingTime: Double?) =
         statisticsStore.edit(id, folder, characters, readingTime)

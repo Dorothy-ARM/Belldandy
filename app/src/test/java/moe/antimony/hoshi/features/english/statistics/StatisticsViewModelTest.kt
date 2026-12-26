@@ -618,6 +618,28 @@ class StatisticsViewModelTest {
 
             vm.onEvent(StatisticsEvent.SelectDailyWordTargetType(DailyTargetType.Duration))
             assertEquals(DailyTargetType.Duration, vm.uiState.value.settings.values.dailyWordTargetType)
+
+            // Switching ja -> en -> all -> ja must reset transient bucket/editor state and match fresh totals.
+            vm.onEvent(StatisticsEvent.SelectLanguage("ja"))
+            vm.onEvent(StatisticsEvent.SelectTrendBucket("2026-06-29"))
+            vm.onEvent(StatisticsEvent.OpenTargetSettings)
+            assertNotNull(vm.uiState.value.currentRange.selectedBucket)
+            assertEquals(true, vm.uiState.value.settings.isEditorVisible)
+
+            vm.onEvent(StatisticsEvent.SelectLanguage("en"))
+            assertEquals("en", vm.uiState.value.selectedLanguageId)
+            assertEquals(null, vm.uiState.value.currentRange.selectedBucket)
+            assertEquals(false, vm.uiState.value.settings.isEditorVisible)
+
+            vm.onEvent(StatisticsEvent.SelectLanguage(null))
+            assertEquals(null, vm.uiState.value.selectedLanguageId)
+            assertEquals(StatisticsDisplayMetric.Duration, vm.uiState.value.displayMetric)
+
+            vm.onEvent(StatisticsEvent.SelectLanguage("ja"))
+            assertEquals("ja", vm.uiState.value.selectedLanguageId)
+            assertEquals(null, vm.uiState.value.currentRange.selectedBucket)
+            assertEquals(false, vm.uiState.value.settings.isEditorVisible)
+            assertEquals(4_000, vm.uiState.value.today.totalCharacters)
             assertEquals(DailyTargetType.Characters, vm.uiState.value.settings.values.dailyTargetType)
 
             // When English books disappear, selection clears to All Languages and stays cleared if English returns.
@@ -725,6 +747,45 @@ class StatisticsViewModelTest {
             assertEquals(0.0, state.today.readingSeconds, 0.0)
             assertEquals(0, state.history.readingDays)
         }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun coldStartEnsureReadyRevisionBumpDoesNotTriggerRedundantSecondSnapshotLoad() = runTest {
+        var snapshotLoadCalls = 0
+        var overridesWarmed = false
+        val repo = object : StatisticsRepositoryFake() {
+            override suspend fun ensureReady() {
+                if (!overridesWarmed) {
+                    overridesWarmed = true
+                    // Simulates lazy disk override load emitting into changes.revisions on cold start.
+                    booksRevision.value += 1
+                }
+            }
+
+            override suspend fun loadSnapshot(): StatisticsSnapshot {
+                snapshotLoadCalls += 1
+                return snapshot(day("2026-06-30", characters = 3_000))
+            }
+        }
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        val model = StatisticsViewModel(
+            repository = repo,
+            settings = MutableStateFlow(StatisticsTargetSettings()),
+            updateSettings = {},
+            resetMinutes = MutableStateFlow(0),
+            dateProvider = FakeStatisticsDateProvider(LocalDate.parse("2026-06-30")),
+            calculationDispatcher = dispatcher,
+            coroutineScope = backgroundScope,
+        )
+
+        model.onResume()
+        testScheduler.runCurrent()
+        testScheduler.advanceTimeBy(3_000)
+        testScheduler.runCurrent()
+        assertEquals("Cold start warming overrides in ensureReady must load snapshot only once", 1, snapshotLoadCalls)
+        assertEquals(3_000, model.uiState.value.today.totalCharacters)
+        model.onPause()
     }
 
     private fun viewModel(

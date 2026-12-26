@@ -1,5 +1,9 @@
 package moe.antimony.hoshi.features.english.statistics
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.content.ContentLanguageProfile
@@ -156,8 +162,17 @@ private fun DailyGoalGauge(
     } else {
         selectedLanguageId == null && shouldShowLanguageBreakdown(today.languageShares)
     }
+    val eInkMode = LocalHoshiEInkMode.current
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (eInkMode) {
+                    Modifier
+                } else {
+                    Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+                },
+            ),
         shape = MaterialTheme.shapes.extraLarge,
         color = hoshiSurfaces.group,
         border = hoshiContainerBorder(),
@@ -304,16 +319,33 @@ internal fun formatStatisticsLanguageShare(share: StatisticsLanguageShare): Stri
 @Composable
 private fun GoalProgressRing(progress: Float, percent: Int, modifier: Modifier) {
     val primary = MaterialTheme.colorScheme.primary
+    val eInkMode = LocalHoshiEInkMode.current
+    val displayedProgress = if (eInkMode) {
+        progress
+    } else {
+        val animatedProgress by animateFloatAsState(
+            targetValue = progress,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "statistics_goal_progress",
+        )
+        animatedProgress
+    }
+    val showCheckmark = if (eInkMode) progress >= 1f else (progress >= 1f && displayedProgress >= 0.99f)
+    val displayedPercent = if (eInkMode || abs(displayedProgress - progress) < 0.005f) {
+        percent
+    } else {
+        (displayedProgress * 100f).roundToInt()
+    }
     Box(modifier, contentAlignment = Alignment.Center) {
-        if (LocalHoshiEInkMode.current) {
+        if (eInkMode) {
             CircularProgressIndicator(
-                progress = { progress }, modifier = Modifier.fillMaxSize(),
+                progress = { displayedProgress }, modifier = Modifier.fillMaxSize(),
                 color = primary, strokeWidth = 7.dp, trackColor = primary.copy(alpha = 0.15f),
             )
         } else {
             val stroke = Stroke(with(LocalDensity.current) { 7.dp.toPx() }, cap = StrokeCap.Round)
             CircularWavyProgressIndicator(
-                progress = { progress },
+                progress = { displayedProgress },
                 modifier = Modifier.fillMaxSize(),
                 color = primary,
                 trackColor = primary.copy(alpha = 0.16f),
@@ -323,11 +355,11 @@ private fun GoalProgressRing(progress: Float, percent: Int, modifier: Modifier) 
                 waveSpeed = 0.dp,
             )
         }
-        if (progress >= 1f) {
+        if (showCheckmark) {
             Icon(Icons.Rounded.CheckCircle, null, Modifier.fillMaxSize(0.48f), tint = primary)
         } else {
             Text(
-                text = stringResource(R.string.statistics_goal_percent_format, percent.coerceAtMost(99)),
+                text = stringResource(R.string.statistics_goal_percent_format, displayedPercent.coerceIn(0, 99)),
                 modifier = Modifier.fillMaxWidth(0.70f),
                 textAlign = TextAlign.Center,
                 style = MaterialTheme.typography.headlineSmall,

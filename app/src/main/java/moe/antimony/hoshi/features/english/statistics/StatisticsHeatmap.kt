@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -68,13 +69,19 @@ internal fun StatisticsHeatmap(
     val primary = MaterialTheme.colorScheme.primary
     val outline = MaterialTheme.colorScheme.onSurface
     val empty = if (LocalHoshiEInkMode.current) outline.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHighest
-    val heatColors = listOf(empty) + listOf(0.18f, 0.30f, 0.42f, 0.55f, 0.68f, 0.84f, 1f).map { lerp(empty, primary, it) }
+    val heatColors = remember(empty, primary) {
+        listOf(empty) + listOf(0.18f, 0.30f, 0.42f, 0.55f, 0.68f, 0.84f, 1f).map { lerp(empty, primary, it) }
+    }
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
     val monthLabelHeight = with(LocalDensity.current) { maxOf(16.dp, labelStyle.lineHeight.toDp()) }
     val heatmapHeight = monthLabelHeight + HeatmapInset * 2 + HeatmapCellSize * 7 + HeatmapSpacing * 6
     val pattern = stringResource(R.string.statistics_heatmap_month_year_pattern)
     val formatter = remember(pattern, locale) { DateTimeFormatter.ofPattern(pattern, locale) }
+    val density = LocalDensity.current
+    val monthLabelLayouts = remember(textMeasurer, labelStyle, pattern, locale, density) {
+        HashMap<String, TextLayoutResult>(16)
+    }
     Column {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(
@@ -118,7 +125,9 @@ internal fun StatisticsHeatmap(
                         val x = (item.offset + scrollState.layoutInfo.beforeContentPadding).toFloat()
                         val label = monthLabelForWeek(weekStart, heatmap.windowRange, formatter)
                         if (label.isNotEmpty() && x >= nextLabelX) {
-                            val layout = textMeasurer.measure(label, labelStyle, softWrap = false)
+                            val layout = monthLabelLayouts.getOrPut(label) {
+                                textMeasurer.measure(label, labelStyle, softWrap = false)
+                            }
                             drawText(layout, color = labelStyle.color, topLeft = Offset(x, 0f))
                             nextLabelX = x + layout.size.width + HeatmapSpacing.toPx()
                         }
@@ -160,7 +169,14 @@ internal fun monthLabelForWeek(
     window: StatisticsDateRange,
     monthYearFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/M"),
 ): String {
-    val monthStart = (0L..6L).map { weekStart.plusDays(it) }.firstOrNull { window.contains(it) && it.dayOfMonth == 1 }
+    var monthStart: LocalDate? = null
+    for (dayOffset in 0L..6L) {
+        val candidate = weekStart.plusDays(dayOffset)
+        if (candidate.dayOfMonth == 1 && window.contains(candidate)) {
+            monthStart = candidate
+            break
+        }
+    }
     val labelDate = monthStart ?: window.start.takeIf { !it.isBefore(weekStart) && it.isBefore(weekStart.plusWeeks(1)) }
     return labelDate?.let { if (window.start.year != window.end.year) it.format(monthYearFormatter) else it.monthValue.toString() }.orEmpty()
 }
