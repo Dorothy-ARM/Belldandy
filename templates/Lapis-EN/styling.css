@@ -1161,6 +1161,65 @@ li[data-dictionary="旺文社 全訳古語辞典"] div[data-sc小倉囲み-g] {
   white-space: normal;
 }
 #lapis .pitch li::after { content: none; }
+#lapis .ipa-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .2em;
+  margin-block: .25em .35em;
+}
+#lapis .ipa-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: .3em;
+  max-width: 100%;
+  line-height: 1.4;
+}
+#lapis .ipa-flag {
+  flex: none;
+}
+#lapis .ipa-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: .25em;
+}
+#lapis .ipa-item {
+  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+#lapis .ipa-sep {
+  opacity: .55;
+  user-select: none;
+}
+#lapis:not([data-audio-buttons="alt"]) .audio-buttons,
+#lapis[data-audio-buttons="alt"] .audio-buttons-alt {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: .55rem;
+  font-size: var(--main-font-size, 16px);
+}
+#lapis .audio-buttons:empty,
+#lapis .audio-buttons-alt:empty {
+  display: none;
+}
+#lapis .audio-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: .28rem;
+}
+#lapis .audio-btn-label {
+  font-family: var(--font-sans);
+  font-size: .78rem;
+  line-height: 1.2;
+  color: var(--fg-subtle);
+  cursor: pointer;
+  user-select: none;
+}
 #lapis .front-sentence, #lapis #hint, #lapis .sentence, #lapis .sentence-alt {
   text-wrap: pretty;
   word-break: normal;

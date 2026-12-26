@@ -118,8 +118,86 @@
 <script>
     // Hack to add multiple buttons without Anki playing them multiple times
     function addAudioButtons() {
+        const wordAudio = `{{ExpressionAudio}}`.trim();
+        const sentenceAudio = `{{SentenceAudio}}`.trim();
+        const groups = [];
+        if (wordAudio) {
+            groups.push(`<span class="audio-btn-group"><span class="audio-btn-icon">${wordAudio}</span><span class="audio-btn-label">Word</span></span>`);
+        }
+        if (sentenceAudio) {
+            groups.push(`<span class="audio-btn-group"><span class="audio-btn-icon">${sentenceAudio}</span><span class="audio-btn-label">Sentence</span></span>`);
+        }
+        const html = groups.join("");
         const audioContainers = document.querySelectorAll(".audio-buttons, .audio-buttons-alt");
-        audioContainers.forEach(audio => audio.innerHTML = `{{ExpressionAudio}}{{SentenceAudio}}`);
+        audioContainers.forEach(audio => {
+            audio.innerHTML = html;
+            audio.querySelectorAll(".audio-btn-label").forEach(label => {
+                label.addEventListener("click", () => {
+                    label.parentElement?.querySelector(".replay-button, a")?.click();
+                });
+            });
+        });
+    }
+
+    function formatEnglishPhonetics() {
+        if (document.getElementById("pitch-tags")?.textContent?.trim()) return;
+        const pitch = document.querySelector(".pitch");
+        if (!pitch) return;
+        const items = Array.from(pitch.querySelectorAll('li[data-pronunciation-type="phonetic-transcription"]'));
+        if (!items.length) return;
+
+        const flagPattern = /^((?:\uD83C[\uDDE6-\uDDFF]){2})(?:\s*:?\s*)(.+)$/;
+        const groups = new Map();
+        const seenPerGroup = new Map();
+
+        for (const item of items) {
+            const raw = (item.textContent || "").trim().replace(/\s+/g, " ");
+            if (!raw) continue;
+            const match = raw.match(flagPattern);
+            const flag = match ? match[1] : "";
+            const ipa = (match ? match[2] : raw).trim();
+            if (!ipa) continue;
+            if (!groups.has(flag)) {
+                groups.set(flag, []);
+                seenPerGroup.set(flag, new Set());
+            }
+            const seen = seenPerGroup.get(flag);
+            if (!seen.has(ipa)) {
+                seen.add(ipa);
+                groups.get(flag).push(ipa);
+            }
+        }
+        if (!groups.size) return;
+
+        const container = document.createElement("div");
+        container.className = "ipa-group";
+        for (const [flag, ipas] of groups.entries()) {
+            const row = document.createElement("div");
+            row.className = "ipa-row";
+            if (flag) {
+                const flagEl = document.createElement("span");
+                flagEl.className = "ipa-flag";
+                flagEl.textContent = flag;
+                row.appendChild(flagEl);
+            }
+            const listEl = document.createElement("span");
+            listEl.className = "ipa-list";
+            ipas.forEach((ipa, index) => {
+                if (index > 0) {
+                    const sep = document.createElement("span");
+                    sep.className = "ipa-sep";
+                    sep.textContent = "·";
+                    listEl.appendChild(sep);
+                }
+                const ipaEl = document.createElement("span");
+                ipaEl.className = "ipa-item";
+                ipaEl.textContent = ipa;
+                listEl.appendChild(ipaEl);
+            });
+            row.appendChild(listEl);
+            container.appendChild(row);
+        }
+        pitch.replaceChildren(container);
     }
 
     function getPitchCategories() {
@@ -556,6 +634,8 @@
             showDefinition(document.getElementById("primary"));
             showDefinition(document.getElementById("glossaries"));
             handlePitches();
+        } else {
+            formatEnglishPhonetics();
         }
         setUpDefToggle();
         clickImages();
