@@ -27,6 +27,7 @@ Release notes for v1.4.0 and earlier are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARC
 
 ### Fixed
 
+- Backups and restores continue when you rotate the screen or leave the page, and selecting an unsupported book backup file leaves Google Drive sync unchanged.
 - English sentence extraction no longer splits sentences after coordinate honorific titles such as `Mr. and Mrs.` or `Dr. & Mrs.`, and handles closing quotes, ellipses, meridiem/country abbreviations (`p.m.`, `U.S.`), and single-letter labels (`plan A.`) accurately.
 - English TTS splits declarative sentences at periods, collapses soft EPUB source line wraps inside paragraphs, and re-segments chapters when switching between English and non-English profiles without changing Japanese TTS behavior.
 - English audiobook matching no longer skips normal chapters whose paths merely contain `toc` or `caution` substrings (such as `stock.xhtml` or `Stockholm/chapter01.xhtml`), and the Audiobook panel defaults to Subtitles on English profiles instead of running Japanese Nakuru transcription over English books.

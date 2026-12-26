@@ -12,8 +12,7 @@ Each slice preserves current behavior except for changes required by the task.
 
 ### Reduce Compose business orchestration
 
-`features/backup/BackupSettingsView.kt` coordinates backup/restore and sync from
-remembered coroutine scope. `features/audio/AudioView.kt` still mutates global
+`features/audio/AudioView.kt` still mutates global
 audio-source/playback preferences directly. Move these operations and their error/state flows into
 ViewModels or focused coordinators, leaving rendering and platform launchers in
 Compose.

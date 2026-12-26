@@ -71,7 +71,7 @@ import moe.antimony.hoshi.features.settings.AdvancedDestination
 import moe.antimony.hoshi.features.settings.ExternalLookupView
 import moe.antimony.hoshi.features.settings.SettingsLoader
 import moe.antimony.hoshi.features.audio.AudioSettingsView
-import moe.antimony.hoshi.features.backup.BackupSettingsView
+import moe.antimony.hoshi.features.english.backup.BackupSettingsView
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettingsView
 import moe.antimony.hoshi.features.wallpaper.BookCoverWallpaperSettingsView
 import moe.antimony.hoshi.features.statistics.StatisticsView
