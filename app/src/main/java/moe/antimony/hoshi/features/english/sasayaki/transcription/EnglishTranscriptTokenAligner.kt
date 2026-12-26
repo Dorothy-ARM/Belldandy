@@ -160,7 +160,9 @@ internal class EnglishTranscriptTokenAligner(
             )
         }
 
-        // Align between consecutive anchors.
+        // Align between consecutive anchors. Defer large-skip edge recovery until after the
+        // global coherence gate so edge recovery can never weaken wrong-book rejection.
+        val largeSkipIndices = ArrayList<Int>()
         for (i in 0 until anchors.lastIndex) {
             if ((i and 63) == 0) checkCancellation()
             val cur = anchors[i]
@@ -187,32 +189,7 @@ internal class EnglishTranscriptTokenAligner(
                     checkCancellation = checkCancellation,
                 )
             } else {
-                // Large chapter skip or long non-book interlude: align only bounded edges next
-                // to each confirmed anchor so skipped chapters never get bridged falsely.
-                val headLen = min(EDGE_WINDOW_WORDS, min(ds, db))
-                if (headLen > 0) {
-                    alignSpan(
-                        speechWords = speechWords,
-                        sStart = sStart,
-                        sEnd = min(sEnd, sStart + headLen),
-                        bStart = bStart,
-                        bEnd = min(bEnd, bStart + headLen),
-                        timings = timings,
-                        checkCancellation = checkCancellation,
-                    )
-                }
-                val tailLen = min(EDGE_WINDOW_WORDS, min(ds - headLen, db - headLen))
-                if (tailLen > 0) {
-                    alignSpan(
-                        speechWords = speechWords,
-                        sStart = sEnd - tailLen,
-                        sEnd = sEnd,
-                        bStart = bEnd - tailLen,
-                        bEnd = bEnd,
-                        timings = timings,
-                        checkCancellation = checkCancellation,
-                    )
-                }
+                largeSkipIndices.add(i)
             }
         }
 
@@ -243,6 +220,21 @@ internal class EnglishTranscriptTokenAligner(
         }
         if (!passesCoherenceGate(exactBookWords, speechWords.size, bookWords.size, finalPass)) {
             return SasayakiMatchData(emptyList(), 0, SasayakiMatchSource.Transcription)
+        }
+
+        for (i in largeSkipIndices) {
+            checkCancellation()
+            val cur = anchors[i]
+            val next = anchors[i + 1]
+            alignLargeSkipGap(
+                speechWords = speechWords,
+                sStart = cur.speech + 1,
+                sEnd = next.speech,
+                bStart = cur.book + 1,
+                bEnd = next.book,
+                timings = timings,
+                checkCancellation = checkCancellation,
+            )
         }
 
         return finishAlignment(timings, segments.size, speechWords, refiner, checkCancellation)
@@ -485,6 +477,257 @@ internal class EnglishTranscriptTokenAligner(
         return out
     }
 
+    private data class EdgeCandidate(
+        val bFrom: Int,
+        val speechStart: Int,
+        val speechEnd: Int,
+        val bookStart: Int,
+        val bookEnd: Int,
+        val score: Double,
+        val timings: Array<WordTiming?>,
+    )
+
+    private fun alignLargeSkipGap(
+        speechWords: List<SpeechWord>,
+        sStart: Int,
+        sEnd: Int,
+        bStart: Int,
+        bEnd: Int,
+        timings: Array<WordTiming?>,
+        checkCancellation: () -> Unit,
+    ) {
+        val left = evaluateEdgeCandidate(
+            speechWords = speechWords,
+            sStart = sStart,
+            sEnd = sEnd,
+            bStart = bStart,
+            bEnd = bEnd,
+            anchorAtEnd = false,
+            checkCancellation = checkCancellation,
+        )
+        val right = evaluateEdgeCandidate(
+            speechWords = speechWords,
+            sStart = sStart,
+            sEnd = sEnd,
+            bStart = bStart,
+            bEnd = bEnd,
+            anchorAtEnd = true,
+            checkCancellation = checkCancellation,
+        )
+        if (left == null && right == null) return
+        if (left != null && right != null &&
+            left.speechEnd <= right.speechStart &&
+            left.bookEnd <= right.bookStart
+        ) {
+            commitEdgeCandidate(left, timings)
+            commitEdgeCandidate(right, timings)
+            return
+        }
+        val pickRight = right != null && (left == null || right.score >= left.score)
+        if (pickRight) {
+            val winner = requireNotNull(right)
+            commitEdgeCandidate(winner, timings)
+            if (sStart < winner.speechStart && bStart < winner.bookStart) {
+                evaluateEdgeCandidate(
+                    speechWords = speechWords,
+                    sStart = sStart,
+                    sEnd = winner.speechStart,
+                    bStart = bStart,
+                    bEnd = winner.bookStart,
+                    anchorAtEnd = false,
+                    checkCancellation = checkCancellation,
+                )?.let { commitEdgeCandidate(it, timings) }
+            }
+        } else {
+            val winner = requireNotNull(left)
+            commitEdgeCandidate(winner, timings)
+            if (winner.speechEnd < sEnd && winner.bookEnd < bEnd) {
+                evaluateEdgeCandidate(
+                    speechWords = speechWords,
+                    sStart = winner.speechEnd,
+                    sEnd = sEnd,
+                    bStart = winner.bookEnd,
+                    bEnd = bEnd,
+                    anchorAtEnd = true,
+                    checkCancellation = checkCancellation,
+                )?.let { commitEdgeCandidate(it, timings) }
+            }
+        }
+    }
+
+    private fun evaluateEdgeCandidate(
+        speechWords: List<SpeechWord>,
+        sStart: Int,
+        sEnd: Int,
+        bStart: Int,
+        bEnd: Int,
+        anchorAtEnd: Boolean,
+        checkCancellation: () -> Unit,
+    ): EdgeCandidate? {
+        val ds = sEnd - sStart
+        val db = bEnd - bStart
+        if (ds <= 0 || db <= 0) return null
+
+        val sLen = min(ds, min(EDGE_WINDOW_WORDS, db + EDGE_SLACK_WORDS))
+        val bLen = min(db, min(EDGE_WINDOW_WORDS, ds + EDGE_SLACK_WORDS))
+        if (sLen <= 0 || bLen <= 0) return null
+
+        val sFrom = if (anchorAtEnd) sEnd - sLen else sStart
+        val sTo = if (anchorAtEnd) sEnd else sStart + sLen
+        val bFrom = if (anchorAtEnd) bEnd - bLen else bStart
+        val bTo = if (anchorAtEnd) bEnd else bStart + bLen
+
+        val scratch = arrayOfNulls<WordTiming>(bLen)
+        alignSpan(
+            speechWords = speechWords,
+            sStart = sFrom,
+            sEnd = sTo,
+            bStart = bFrom,
+            bEnd = bTo,
+            timings = scratch,
+            checkCancellation = checkCancellation,
+            timingsOffset = bFrom,
+            requireSpellingEvidence = true,
+        )
+
+        fun speechIndexOf(word: SpeechWord): Int {
+            for (idx in sFrom until sTo) {
+                if (speechWords[idx] === word) return idx
+            }
+            return -1
+        }
+
+        // Prune disconnected matches far from the confirmed anchor so an isolated TOC/interlude
+        // word across an unspoken gap is never absorbed. Multiple book words may legitimately share
+        // the exact same speech span (e.g., joined ASR word "icecream" -> "Ice cream").
+        if (!anchorAtEnd) {
+            var lastKeptBook = -1
+            var lastKeptFirst = sFrom - 1
+            var lastKeptLast = sFrom - 1
+            var hasKept = false
+            var cut = false
+            for (k in 0 until bLen) {
+                val t = scratch[k] ?: continue
+                if (cut) {
+                    scratch[k] = null
+                    continue
+                }
+                val sFirst = speechIndexOf(t.first)
+                val sLast = speechIndexOf(t.last)
+                val bookGap = k - lastKeptBook - 1
+                val sharedSpan = hasKept && sFirst == lastKeptFirst && sLast == lastKeptLast
+                val speechGap = when {
+                    sFirst < 0 || sLast < sFirst -> Int.MAX_VALUE
+                    sharedSpan -> 0
+                    else -> sFirst - lastKeptLast - 1
+                }
+                if (bookGap > MAX_EDGE_ANCHOR_GAP || speechGap < 0 || speechGap > MAX_EDGE_ANCHOR_GAP) {
+                    scratch[k] = null
+                    cut = true
+                } else {
+                    lastKeptBook = k
+                    lastKeptFirst = sFirst
+                    lastKeptLast = sLast
+                    hasKept = true
+                }
+            }
+        } else {
+            var nextKeptBook = bLen
+            var nextKeptFirst = sTo
+            var nextKeptLast = sTo
+            var hasKept = false
+            var cut = false
+            for (k in bLen - 1 downTo 0) {
+                val t = scratch[k] ?: continue
+                if (cut) {
+                    scratch[k] = null
+                    continue
+                }
+                val sFirst = speechIndexOf(t.first)
+                val sLast = speechIndexOf(t.last)
+                val bookGap = nextKeptBook - k - 1
+                val sharedSpan = hasKept && sFirst == nextKeptFirst && sLast == nextKeptLast
+                val speechGap = when {
+                    sFirst < 0 || sLast < sFirst -> Int.MAX_VALUE
+                    sharedSpan -> 0
+                    else -> nextKeptFirst - sLast - 1
+                }
+                if (bookGap > MAX_EDGE_ANCHOR_GAP || speechGap < 0 || speechGap > MAX_EDGE_ANCHOR_GAP) {
+                    scratch[k] = null
+                    cut = true
+                } else {
+                    nextKeptBook = k
+                    nextKeptFirst = sFirst
+                    nextKeptLast = sLast
+                    hasKept = true
+                }
+            }
+        }
+
+        var minS = Int.MAX_VALUE
+        var maxS = -1
+        var minB = Int.MAX_VALUE
+        var maxB = -1
+        var exactContent = 0
+        var exactFunc = 0
+        var fuzzyContent = 0
+        var fuzzyFunc = 0
+        for (k in 0 until bLen) {
+            val t = scratch[k] ?: continue
+            val sFirst = speechIndexOf(t.first)
+            val sLast = speechIndexOf(t.last)
+            if (sFirst < 0 || sLast < sFirst) {
+                scratch[k] = null
+                continue
+            }
+            val bIdx = bFrom + k
+            minS = min(minS, sFirst)
+            maxS = max(maxS, sLast)
+            minB = min(minB, bIdx)
+            maxB = max(maxB, bIdx)
+            val isFunc = bookWords[bIdx].norm in functionWords
+            if (t.exact) {
+                if (isFunc) exactFunc++ else exactContent++
+            } else {
+                if (isFunc) fuzzyFunc++ else fuzzyContent++
+            }
+        }
+        val totalMatched = exactContent + exactFunc + fuzzyContent + fuzzyFunc
+        if (totalMatched == 0 || minS > maxS || minB > maxB) return null
+        // Reject a lone function word with no surrounding support.
+        if (totalMatched == 1 && exactContent == 0 && fuzzyContent == 0) return null
+
+        val anchorBookGap = if (!anchorAtEnd) minB - bFrom else (bTo - 1) - maxB
+        val anchorSpeechGap = if (!anchorAtEnd) minS - sFrom else (sTo - 1) - maxS
+        // A single isolated word separated from the anchor by an unaligned gap is too weak.
+        if (totalMatched == 1 && (anchorBookGap > 1 || anchorSpeechGap > 1)) return null
+
+        val score = exactContent * 2.0 +
+            exactFunc * 0.6 +
+            fuzzyContent * 1.1 +
+            fuzzyFunc * 0.3 -
+            anchorBookGap * 0.35 -
+            anchorSpeechGap * 0.25
+        if (score <= 0.0) return null
+
+        return EdgeCandidate(
+            bFrom = bFrom,
+            speechStart = minS,
+            speechEnd = maxS + 1,
+            bookStart = minB,
+            bookEnd = maxB + 1,
+            score = score,
+            timings = scratch,
+        )
+    }
+
+    private fun commitEdgeCandidate(candidate: EdgeCandidate, timings: Array<WordTiming?>) {
+        for (k in candidate.timings.indices) {
+            val t = candidate.timings[k] ?: continue
+            timings[candidate.bFrom + k] = t
+        }
+    }
+
     private fun alignSpan(
         speechWords: List<SpeechWord>,
         sStart: Int,
@@ -493,6 +736,8 @@ internal class EnglishTranscriptTokenAligner(
         bEnd: Int,
         timings: Array<WordTiming?>,
         checkCancellation: () -> Unit,
+        timingsOffset: Int = 0,
+        requireSpellingEvidence: Boolean = false,
     ) {
         val n = sEnd - sStart
         val m = bEnd - bStart
@@ -510,7 +755,7 @@ internal class EnglishTranscriptTokenAligner(
             if (allSame) {
                 for (k in 0 until n) {
                     val sw = speechWords[sStart + k]
-                    timings[bStart + k] = WordTiming(sw)
+                    timings[bStart + k - timingsOffset] = WordTiming(sw)
                 }
                 return
             }
@@ -521,7 +766,7 @@ internal class EnglishTranscriptTokenAligner(
         if (pairs == null) {
             // Span edit distance exceeded budget (e.g. heavily abridged section): fall back to
             // greedy forward exact matching within a narrow diagonal band.
-            greedyBandAlign(speechWords, sStart, sEnd, bStart, bEnd, timings)
+            greedyBandAlign(speechWords, sStart, sEnd, bStart, bEnd, timings, timingsOffset)
             return
         }
 
@@ -534,7 +779,7 @@ internal class EnglishTranscriptTokenAligner(
             val sIdx = sStart + (pairs[p] ushr 32).toInt()
             val bIdx = bStart + (pairs[p] and 0xFFFF_FFFFL).toInt()
             val sw = speechWords[sIdx]
-            timings[bIdx] = WordTiming(sw)
+            timings[bIdx - timingsOffset] = WordTiming(sw)
 
             fillSubstitutionHunk(
                 speechWords = speechWords,
@@ -543,6 +788,8 @@ internal class EnglishTranscriptTokenAligner(
                 bFrom = prevB + 1,
                 bTo = bIdx,
                 timings = timings,
+                timingsOffset = timingsOffset,
+                requireSpellingEvidence = requireSpellingEvidence,
             )
             prevS = sIdx
             prevB = bIdx
@@ -556,6 +803,8 @@ internal class EnglishTranscriptTokenAligner(
             bFrom = prevB + 1,
             bTo = bEnd,
             timings = timings,
+            timingsOffset = timingsOffset,
+            requireSpellingEvidence = requireSpellingEvidence,
         )
     }
 
@@ -604,6 +853,8 @@ internal class EnglishTranscriptTokenAligner(
         bFrom: Int,
         bTo: Int,
         timings: Array<WordTiming?>,
+        timingsOffset: Int = 0,
+        requireSpellingEvidence: Boolean = false,
     ) {
         val sCount = sTo - sFrom
         val bCount = bTo - bFrom
@@ -614,7 +865,7 @@ internal class EnglishTranscriptTokenAligner(
         val size = max(sCount, bCount)
         val smaller = min(sCount, bCount)
         if (size > MAX_SUBSTITUTION_WORDS || size > smaller * 3) {
-            rescueLocalWords(speechWords, sFrom, sTo, bFrom, bTo, timings)
+            rescueLocalWords(speechWords, sFrom, sTo, bFrom, bTo, timings, timingsOffset)
             return
         }
         val pauses = (sFrom + 1 until sTo).filter { pause(speechWords[it - 1], speechWords[it]) }
@@ -622,6 +873,7 @@ internal class EnglishTranscriptTokenAligner(
         val continuous = pauses.isEmpty() && breaks.isEmpty()
         val expandingTag = bCount > sCount && (bFrom until bTo).any { bookWords[it].norm in dialogueTagWords }
         val supported = when {
+            requireSpellingEvidence -> hunkSimilarity(speechWords, sFrom, sTo, bFrom, bTo, local = true) >= MIN_JOIN_SIMILARITY
             size <= 3 && sCount == bCount -> true
             expandingTag -> hunkSimilarity(speechWords, sFrom, sTo, bFrom, bTo) >= MIN_JOIN_SIMILARITY
             smaller == 1 -> hunkSimilarity(speechWords, sFrom, sTo, bFrom, bTo, local = true) >= MIN_JOIN_SIMILARITY
@@ -632,16 +884,20 @@ internal class EnglishTranscriptTokenAligner(
             if (smaller > 1 && (!continuous || !expandingTag)) {
                 val split = findLocalSplit(speechWords, sFrom, sTo, bFrom, bTo, pauses, breaks, supported)
                 if (split != null) {
-                    fillSubstitutionHunk(speechWords, sFrom, split.speech, bFrom, split.book, timings)
-                    fillSubstitutionHunk(speechWords, split.speech, sTo, split.book, bTo, timings)
+                    fillSubstitutionHunk(
+                        speechWords, sFrom, split.speech, bFrom, split.book, timings, timingsOffset, requireSpellingEvidence,
+                    )
+                    fillSubstitutionHunk(
+                        speechWords, split.speech, sTo, split.book, bTo, timings, timingsOffset, requireSpellingEvidence,
+                    )
                     return
                 }
             }
-            rescueLocalWords(speechWords, sFrom, sTo, bFrom, bTo, timings)
+            rescueLocalWords(speechWords, sFrom, sTo, bFrom, bTo, timings, timingsOffset)
             return
         }
         for (k in 0 until bCount) {
-            timings[bFrom + k] = if (sCount == bCount) {
+            timings[bFrom + k - timingsOffset] = if (sCount == bCount) {
                 WordTiming(speechWords[sFrom + k], exact = false)
             } else {
                 WordTiming(
@@ -696,6 +952,7 @@ internal class EnglishTranscriptTokenAligner(
         bFrom: Int,
         bTo: Int,
         timings: Array<WordTiming?>,
+        timingsOffset: Int = 0,
     ) {
         val n = sTo - sFrom
         val m = bTo - bFrom
@@ -767,7 +1024,7 @@ internal class EnglishTranscriptTokenAligner(
                 ) continue
             }
             val timing = WordTiming(speech[hit.s], speech[hit.s + hit.ds - 1], exact = false)
-            for (b in hit.b until hit.b + hit.db) timings[b] = timing
+            for (b in hit.b until hit.b + hit.db) timings[b - timingsOffset] = timing
         }
     }
 
@@ -883,6 +1140,7 @@ internal class EnglishTranscriptTokenAligner(
         bStart: Int,
         bEnd: Int,
         timings: Array<WordTiming?>,
+        timingsOffset: Int = 0,
     ) {
         var bCursor = bStart
         for (s in sStart until sEnd) {
@@ -891,7 +1149,7 @@ internal class EnglishTranscriptTokenAligner(
             for (b in bCursor until limit) {
                 if (bookWords[b].norm == norm) {
                     val sw = speechWords[s]
-                    timings[b] = WordTiming(sw)
+                    timings[b - timingsOffset] = WordTiming(sw)
                     bCursor = b + 1
                     break
                 }
@@ -1558,6 +1816,8 @@ internal class EnglishTranscriptTokenAligner(
         private const val MAX_GAP_WORDS = 450
         private const val MAX_MYERS_EDIT_DISTANCE = 260
         private const val EDGE_WINDOW_WORDS = 96
+        private const val EDGE_SLACK_WORDS = 12
+        private const val MAX_EDGE_ANCHOR_GAP = 6
         private const val SKIP_ASYMMETRY_FLOOR = 64
         private const val SKIP_ASYMMETRY_RATIO = 4
         private const val MAX_SUBSTITUTION_WORDS = 12

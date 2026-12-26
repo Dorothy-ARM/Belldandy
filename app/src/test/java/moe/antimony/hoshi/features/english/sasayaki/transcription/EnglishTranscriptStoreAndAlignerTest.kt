@@ -782,4 +782,159 @@ class EnglishTranscriptStoreAndAlignerTest {
         assertTrue("Ronan sighed." !in lines(199))
         assertTrue("Ronan sighed." in lines(200))
     }
+
+    @Test
+    fun largeBookSkipWithTocDecoyRecoversRightChapterOpening() {
+        val tocEntries = (1..24).joinToString("") { n -> "<p>Chapter $n. The Wonderful Adventure Number $n in Oz.</p>" }
+        val book = EpubBook(
+            title = "The Wonderful Wizard of Oz",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    "front",
+                    "front.xhtml",
+                    "application/xhtml+xml",
+                    "<html><body>" +
+                        "<h1>The Wonderful Wizard of Oz by L. Frank Baum</h1>" +
+                        "<p>This book is dedicated to my good friend and comrade my wife.</p>" +
+                        "<p>Contents</p>" +
+                        "<p>Introduction</p>" +
+                        tocEntries +
+                        "</body></html>",
+                ),
+                EpubChapter(
+                    "intro",
+                    "intro.xhtml",
+                    "application/xhtml+xml",
+                    "<html><body>" +
+                        "<h2>Introduction</h2>" +
+                        "<p>Folklore, legends, myths and fairy tales have followed childhood through the ages, " +
+                        "for every healthy youngster has a wholesome and instinctive love for stories.</p>" +
+                        "</body></html>",
+                ),
+            ),
+        )
+        val segments = listOf(
+            speech(1_000, "the wonderful wizard of oz by l frank baum"),
+            speech(6_000, "introduction"),
+            speech(7_500, "foclor legend smiths and fairy tales have followed childhood through the ages"),
+            speech(13_000, "for every healthy youngster has a wholesome and instinctive love for stories"),
+        )
+        val cues = EnglishTranscriptTokenAligner(book).align(segments, finalPass = true).matches
+        val introCues = cues.filter { it.chapterIndex == 1 }
+        assertTrue(
+            "Opening of chapter 1 should include Introduction and start at Folklore: ${introCues.map { it.text }}",
+            introCues.any { it.text == "Introduction" } &&
+                introCues.any { it.text.startsWith("Folklore, legends, myths and fairy tales") },
+        )
+        assertTrue(
+            "TOC decoy Introduction in front matter must not receive a cue: ${cues.map { "${it.chapterIndex}:${it.text}" }}",
+            cues.none { it.chapterIndex == 0 && it.text.contains("Introduction") },
+        )
+        assertTrue(cues.zipWithNext().all { (a, b) -> a.endTime <= b.startTime })
+    }
+
+    @Test
+    fun largeAudioInterludeRecoversRightEdgeWithoutConsumingAnnouncement() {
+        val fillerAnnouncement = (1..90).joinToString(" ") { n -> "librivox recording announcement token$n" }
+        val book = EpubBook(
+            title = "Interlude Fixture",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    "ch0",
+                    "ch0.xhtml",
+                    "application/xhtml+xml",
+                    "<html><body>" +
+                        "<p>Dorothy lived in the midst of the great Kansas prairies with Uncle Henry.</p>" +
+                        "<p>Folklore, legends, myths and fairy tales have followed childhood through the ages forever.</p>" +
+                        "</body></html>",
+                ),
+            ),
+        )
+        val segments = listOf(
+            speech(1_000, "dorothy lived in the midst of the great kansas prairies with uncle henry"),
+            speech(6_000, fillerAnnouncement, step = 120, duration = 90),
+            speech(55_000, "foclor legend smiths and fairy tales have followed childhood through the ages forever"),
+        )
+        val cues = EnglishTranscriptTokenAligner(book).align(segments, finalPass = true).matches
+        assertTrue(
+            "Right-edge opening should recover after long audio interlude: ${cues.map { it.text }}",
+            cues.any { it.text.startsWith("Folklore, legends, myths and fairy tales") },
+        )
+        val second = cues.first { it.text.startsWith("Folklore") }
+        assertTrue("Second cue must start near 55s, strictly after interlude: ${second.startTime}", second.startTime >= 54.5)
+        assertTrue(cues.zipWithNext().all { (a, b) -> a.endTime <= b.startTime })
+    }
+
+    @Test
+    fun largeSkipWithSpokenEdgesOnBothSidesRecoversBothWithoutOverlap() {
+        val skippedMiddle = (1..120).joinToString(" ") { n -> "omittedword$n" }
+        val book = EpubBook(
+            title = "Both Sides Fixture",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    "ch0",
+                    "ch0.xhtml",
+                    "application/xhtml+xml",
+                    "<html><body>" +
+                        "<p>Silver lanterns glowed beside the quiet harbor pier. Farewell summer breezes.</p>" +
+                        "<p>$skippedMiddle</p>" +
+                        "<p>Golden autumn leaves drifted across the stone bridge beneath pale clouds.</p>" +
+                        "</body></html>",
+                ),
+            ),
+        )
+        // Perturb both edge trios so neither edge can form a global 3-gram anchor on its own.
+        val segments = listOf(
+            speech(1_000, "silver lanterns glowed beside the quiet harbor pier"),
+            speech(3_500, "farwell sumer breses"),
+            speech(9_000, "goldn autum leavs drifted across the stone bridge beneath pale clouds"),
+        )
+        val cues = EnglishTranscriptTokenAligner(book).align(segments, finalPass = true).matches
+        assertTrue("Left trailing sentence should be recovered: ${cues.map { it.text }}", cues.any { it.text.contains("Farewell summer breezes") })
+        assertTrue("Right opening sentence should be recovered: ${cues.map { it.text }}", cues.any { it.text.startsWith("Golden autumn leaves drifted") })
+        assertTrue(cues.none { it.text.contains("omittedword") })
+        assertTrue(cues.zipWithNext().all { (a, b) -> a.endTime <= b.startTime })
+    }
+
+    @Test
+    fun largeSkipRightEdgePreservesSharedJoinedSpeechWordAndPrecedingTitle() {
+        val skippedMiddle = (1..120).joinToString(" ") { n -> "frontmatter$n" }
+        val book = EpubBook(
+            title = "Joined Edge Word Fixture",
+            language = "en",
+            chapters = listOf(
+                EpubChapter(
+                    "ch0",
+                    "ch0.xhtml",
+                    "application/xhtml+xml",
+                    "<html><body><p>Opening banner text for the edition.</p><p>$skippedMiddle</p></body></html>",
+                ),
+                EpubChapter(
+                    "ch1",
+                    "ch1.xhtml",
+                    "application/xhtml+xml",
+                    "<html><body>" +
+                        "<h2>Introduction</h2>" +
+                        "<p>Ice cream melted rapidly under the bright summer afternoon sun.</p>" +
+                        "</body></html>",
+                ),
+            ),
+        )
+        val segments = listOf(
+            speech(1_000, "opening banner text for the edition"),
+            speech(6_000, "introduction"),
+            speech(7_500, "icecream melted rapidly under the bright summer afternoon sun"),
+        )
+        val cues = EnglishTranscriptTokenAligner(book).align(segments, finalPass = true).matches
+        val ch1Cues = cues.filter { it.chapterIndex == 1 }
+        assertTrue(
+            "Both Introduction and Ice cream must survive shared speech-word pruning: ${ch1Cues.map { it.text }}",
+            ch1Cues.any { it.text == "Introduction" } &&
+                ch1Cues.any { it.text.startsWith("Ice cream melted rapidly") },
+        )
+        assertTrue(cues.zipWithNext().all { (a, b) -> a.endTime <= b.startTime })
+    }
 }
