@@ -146,6 +146,8 @@ internal object EnglishAnkiHandlebarRenderer {
     private val tagValueWhitespaceRegex = Regex("[\\p{Z}\\u0009-\\u000D\\u0085]+")
     private val glossaryHeaderRegex = Regex("""(<li data-dictionary="[^"]*">)<i>[^<]*</i> """)
     private val dictionaryLabelRegex = Regex("""<li data-dictionary="([^"]+)"><i>([^<]*)</i> """)
+    private val trailingBracketTagRegex = Regex("""\s*\[[^]]+]\s*$""")
+    private val svgTagRegex = Regex("""<svg\b[\s\S]*?</svg>""")
     private const val SingleGlossaryPrefix = "{single-glossary-"
     private const val BriefSuffix = "-brief"
     private const val NoDictionarySuffix = "-no-dictionary"
@@ -472,7 +474,7 @@ internal object EnglishAnkiHandlebarRenderer {
         }
 
     private fun String.normalizedDictionaryName(): String =
-        trim().replace(Regex("""\s*\[[^]]+]\s*$"""), "")
+        trim().replace(trailingBracketTagRegex, "")
 
     private fun clozeParts(matched: String, context: AnkiMiningContext): ClozeParts {
         if (matched.isBlank()) return ClozeParts(context.sentence, "", "")
@@ -496,7 +498,7 @@ internal object EnglishAnkiHandlebarRenderer {
     }
 
     private fun firstPitchAccentGraph(html: String): String =
-        Regex("""<svg\b[\s\S]*?</svg>""").find(html)?.value.orEmpty()
+        svgTagRegex.find(html)?.value.orEmpty()
 
     private data class ClozeParts(
         val prefix: String,

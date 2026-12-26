@@ -36,6 +36,10 @@ internal object EnglishTtsText {
     )
     private val trailingAfterDotPattern = Regex("""^[”’"'»›)\]}]+""")
     private val leadingQuoteOpenersPattern = Regex("""^[“"‘'(\[]*""")
+    private val ellipsisLowercaseFollowPattern = Regex("""^\s+[a-z]""")
+    private val trailingSingleInitialPattern = Regex("""\b[A-Z]$""")
+    private val leadingUpperFollowPattern = Regex("""^\s+[A-Z]""")
+    private val leadingDottedInitialFollowPattern = Regex("""^\s+[A-Z]\.""")
     private val preStylePattern = Regex("""white-space\s*:\s*(?:pre|break-spaces)""", RegexOption.IGNORE_CASE)
     private val paragraphElements = setOf("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "section", "td", "tr")
 
@@ -259,7 +263,7 @@ internal object EnglishTtsText {
         val after = text.substring(offset + 1, (offset + 33).coerceAtMost(text.length))
         if (prev == '.') {
             val afterTrailing = trailingAfterDotPattern.replaceFirst(after, "")
-            return !Regex("""^\s+[a-z]""").containsMatchIn(afterTrailing)
+            return !ellipsisLowercaseFollowPattern.containsMatchIn(afterTrailing)
         }
         if (honorificTitlePattern.containsMatchIn(before) && honorificFollowPattern.containsMatchIn(after)) return false
         if (isDottedAbbreviationPeriod(text, offset)) {
@@ -276,8 +280,8 @@ internal object EnglishTtsText {
             }
             return !dottedAbbrevContinuationPattern.containsMatchIn(starterCandidate)
         }
-        if (Regex("""\b[A-Z]$""").containsMatchIn(before) && Regex("""^\s+[A-Z]""").containsMatchIn(after)) {
-            if (Regex("""^\s+[A-Z]\.""").containsMatchIn(after)) return false
+        if (trailingSingleInitialPattern.containsMatchIn(before) && leadingUpperFollowPattern.containsMatchIn(after)) {
+            if (leadingDottedInitialFollowPattern.containsMatchIn(after)) return false
             val followingWord = after.trimStart()
             if (!labelNounBeforeInitialPattern.containsMatchIn(before) && !sentenceStarterWordPattern.containsMatchIn(followingWord)) return false
         }

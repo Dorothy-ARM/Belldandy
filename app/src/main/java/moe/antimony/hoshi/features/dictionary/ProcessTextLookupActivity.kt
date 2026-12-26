@@ -212,11 +212,14 @@ private fun ProcessTextLookupOverlay(
     val noAudioFoundText = stringResource(R.string.audio_no_audio_found)
     val audioLoadingText = stringResource(R.string.loading)
     val popupAudioSettings = (popupSettings?.audioSettings ?: AudioSettings()).withLocalizedSourceNames()
-    val popupAnkiSettingsKey: Any = if (contentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
-        ankiUiState.englishPopupSettings
-    } else {
-        ankiUiState.popupSettings
+    val englishPopupAnkiSettings = remember(ankiUiState, contentLanguageProfile) {
+        if (contentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
+            ankiUiState.englishPopupSettings
+        } else {
+            null
+        }
     }
+    val popupAnkiSettingsKey: Any = englishPopupAnkiSettings ?: ankiUiState.popupSettings
     val readerPopupIframeDocument = remember(
         popupAudioSettings,
         popupSettings?.dictionaryStyles,
@@ -246,6 +249,7 @@ private fun ProcessTextLookupOverlay(
             noAudioFoundText = noAudioFoundText,
             audioLoadingText = audioLoadingText,
             ankiState = ankiUiState,
+            englishAnkiSettings = englishPopupAnkiSettings,
             fontFaceCss = fontFaceCss,
             popupScale = readerSettings.popupScale,
             contentLanguageProfile = contentLanguageProfile,

@@ -2737,3 +2737,166 @@ test('English multi-dictionary deduplication preserves media numbering, refuses 
     assert.ok(Object.prototype.hasOwnProperty.call(parsedSpecial, '__proto__'));
     assert.match(parsedSpecial['__proto__'], /proto third/);
 });
+
+test('mining failure on one format restores sibling format buttons when preventAccidentalDuplicates is false', async () => {
+    const setup = miningPopup({
+        mine: ({ formatId }) => formatId === 'sentence',
+    });
+    const { context, containers, mineButton, mineEntryMessages } = setup;
+    context.window.allowDupes = false;
+    context.window.preventAccidentalDuplicates = false;
+    await context.refreshAnkiDuplicateStates(0, containers[0]);
+
+    const wordBtn = mineButton(0, 'word');
+    const sentenceBtn = mineButton(0, 'sentence');
+    assert.ok(wordBtn && sentenceBtn);
+    assert.equal(wordBtn.disabled, false);
+    assert.equal(sentenceBtn.disabled, false);
+
+    // Mining with 'word' fails: word button shows error, sibling 'sentence' button must be restored & clickable!
+    await context.mineEntryAtIndex(0, 'word', containers[0]);
+    assert.equal(wordBtn.dataset.state, 'error');
+    assert.equal(wordBtn.disabled, true);
+    assert.equal(sentenceBtn.disabled, false);
+    assert.notEqual(sentenceBtn.dataset.state, 'error');
+
+    await context.mineEntryAtIndex(0, 'sentence', containers[0]);
+    assert.deepEqual(mineEntryMessages.map(m => m.formatId), ['word', 'sentence']);
+});
+
+test('fast navigateBack after redirect ignores stale double-rAF scroll reset', () => {
+    const rafQueue = [];
+    const { context, document } = popupContext();
+    const { window } = context;
+    context.requestAnimationFrame = (fn) => {
+        rafQueue.push(fn);
+        return rafQueue.length;
+    };
+    window.requestAnimationFrame = context.requestAnimationFrame;
+
+    const entryA = {
+        expression: 'alpha',
+        reading: '',
+        matched: 'alpha',
+        glossaries: [{ dictionary: 'A', content: '"first"', definitionTags: 'n' }],
+        frequencies: [],
+        pitches: [],
+        rules: [],
+    };
+    const entryB = {
+        expression: 'beta',
+        reading: '',
+        matched: 'beta',
+        glossaries: [{ dictionary: 'A', content: '"second"', definitionTags: 'n' }],
+        frequencies: [],
+        pitches: [],
+        rules: [],
+    };
+    window.lookupEntries = [entryA];
+    window.entryCount = 1;
+    window.renderPopup();
+    window.hoshiPopupGeometry.setScrollTop(180);
+    assert.equal(window.hoshiPopupGeometry.scrollTop(), 180);
+
+    // Redirect schedules rAF #1 (which will schedule rAF #2 to scrollTop = 0).
+    context.redirect(1, 0, 'beta', entryB, 'key-b');
+    // Immediately go back before redirect's rAF callbacks finish.
+    window.navigateBack();
+
+    // Drain ALL queued frames (including any nested frames queued during drain).
+    while (rafQueue.length) {
+        const cb = rafQueue.shift();
+        cb();
+    }
+    assert.equal(window.hoshiPopupGeometry.scrollTop(), 180);
+    assert.equal(document.scrollingElement.scrollTop, 180);
+});
+
+test('concurrent duplicate refresh during in-flight mining is preserved when mining fails', async () => {
+    for (const preventAccidentalDuplicates of [false, true]) {
+        let resolveMine;
+        const setup = miningPopup({
+            mine: () => new Promise(resolve => { resolveMine = resolve; }),
+        });
+        const { context, containers, mineButton } = setup;
+        context.window.allowDupes = preventAccidentalDuplicates;
+        context.window.preventAccidentalDuplicates = preventAccidentalDuplicates;
+        setup.setDuplicateStates({ word: false, sentence: false });
+        await context.refreshAnkiDuplicateStates(0, containers[0]);
+
+        const wordBtn = mineButton(0, 'word');
+        const sentenceBtn = mineButton(0, 'sentence');
+        assert.equal(wordBtn.disabled, false);
+        assert.equal(sentenceBtn.disabled, false);
+
+        const miningPromise = context.mineEntryAtIndex(0, 'word', containers[0]);
+        assert.equal(wordBtn.disabled, true);
+        assert.equal(sentenceBtn.disabled, true);
+
+        // Fresh duplicate check completes while mining is still in flight: sentence is now a duplicate.
+        setup.setDuplicateStates({ word: false, sentence: true });
+        await context.refreshAnkiDuplicateStates(0, containers[0]);
+        // Still locked while mining is active, even though underlying state updated.
+        assert.equal(sentenceBtn.disabled, true);
+        assert.equal(sentenceBtn.dataset.state, 'duplicate');
+
+        resolveMine(false);
+        await miningPromise;
+
+        assert.equal(sentenceBtn.dataset.state, 'duplicate');
+        assert.equal(sentenceBtn.disabled, !preventAccidentalDuplicates);
+        if (preventAccidentalDuplicates) {
+            assert.equal(wordBtn.dataset.state, 'default');
+            assert.equal(wordBtn.disabled, false);
+        } else {
+            assert.equal(wordBtn.dataset.state, 'error');
+            assert.equal(wordBtn.disabled, true);
+        }
+    }
+});
+
+test('rapid back-back-forward navigation before rAF drains preserves intermediate scrollTop', () => {
+    const rafQueue = [];
+    const { context, document } = popupContext();
+    const { window } = context;
+    context.requestAnimationFrame = (fn) => {
+        rafQueue.push(fn);
+        return rafQueue.length;
+    };
+    window.requestAnimationFrame = context.requestAnimationFrame;
+
+    const makeEntry = (word) => ({
+        expression: word,
+        reading: '',
+        matched: word,
+        glossaries: [{ dictionary: 'A', content: `"${word}"`, definitionTags: 'n' }],
+        frequencies: [],
+        pitches: [],
+        rules: [],
+    });
+
+    // Page A scrolled to 100
+    window.lookupEntries = [makeEntry('alpha')];
+    window.entryCount = 1;
+    window.renderPopup();
+    window.hoshiPopupGeometry.setScrollTop(100);
+
+    // Redirect to B, drain rAF, then scroll B to 260
+    context.redirect(1, 0, 'beta', makeEntry('beta'), 'key-b');
+    while (rafQueue.length) rafQueue.shift()();
+    window.hoshiPopupGeometry.setScrollTop(260);
+
+    // Redirect to C, drain rAF, then scroll C to 40
+    context.redirect(1, 0, 'gamma', makeEntry('gamma'), 'key-c');
+    while (rafQueue.length) rafQueue.shift()();
+    window.hoshiPopupGeometry.setScrollTop(40);
+
+    // Rapid C -> B -> A -> B BEFORE any rAF callback runs!
+    window.navigateBack();    // C -> B (schedules rAF scrollTop = 260; DOM still 40)
+    window.navigateBack();    // B -> A (must snapshot B at 260, NOT stale DOM 40!)
+    window.navigateForward(); // A -> B (must restore B at 260!)
+
+    while (rafQueue.length) rafQueue.shift()();
+    assert.equal(window.hoshiPopupGeometry.scrollTop(), 260);
+    assert.equal(document.scrollingElement.scrollTop, 260);
+});

@@ -22,6 +22,10 @@ internal data class ExtractedSense(
 /** Array indices are non-negative. -1 means an object's content property. An empty path selects the root. */
 internal object DictionarySenseExtractor {
     private const val Version = "1"
+    private val hexChars = "0123456789abcdef".toCharArray()
+    private val sha256ThreadLocal = object : ThreadLocal<MessageDigest>() {
+        override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
+    }
     private val spaces = Regex("\\s+")
     private val nonDefinition = Regex(
         """(?:^|[\s_-])(?:examples?|example-sentence|xref|forms|attribution|synonyms|collocations|inflection|label|tags?|redirect)(?:$|[\s_-])""",
@@ -91,17 +95,29 @@ internal object DictionarySenseExtractor {
         } else JsonPrimitive(raw)
         val senses = mutableListOf<ExtractedSense>()
         val path = mutableListOf<Int>()
-        val digest by lazy { MessageDigest.getInstance("SHA-256") }
         val defaultPos = pos.find(definitionTags)?.value ?: if (rule == Rule.Phrasal) "phrasal verb" else null
         var currentPos = defaultPos
         fun add(summary: String) {
             if (summary.none(Char::isLetter) || redirect.containsMatchIn(summary)) return
             if (rule == Rule.Generic && (pos.matches(summary.trimEnd('.')) || label.matches(summary))) return
             val prefix = summary.take(160).dropLastWhile(Char::isHighSurrogate)
-            val identity = listOf(Version, dictionary, headword, prefix.lowercase()).joinToString("\u0000")
-            val hash = digest.digest(identity.toByteArray()).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+            val identity = buildString(dictionary.length + headword.length + prefix.length + 4) {
+                append(Version).append('\u0000')
+                append(dictionary).append('\u0000')
+                append(headword).append('\u0000')
+                append(prefix.lowercase())
+            }
+            val digest = sha256ThreadLocal.get() ?: MessageDigest.getInstance("SHA-256")
+            digest.reset()
+            val bytes = digest.digest(identity.toByteArray(Charsets.UTF_8))
+            val hex = CharArray(bytes.size * 2)
+            for (i in bytes.indices) {
+                val b = bytes[i].toInt() and 0xFF
+                hex[i * 2] = hexChars[b ushr 4]
+                hex[i * 2 + 1] = hexChars[b and 0x0F]
+            }
             senses += ExtractedSense(
-                "g$glossaryIndex:p" + path.joinToString("."), hash, glossaryIndex,
+                "g$glossaryIndex:p" + path.joinToString("."), String(hex), glossaryIndex,
                 firstIndex + senses.size, path.toList(), currentPos, prefix,
             )
         }

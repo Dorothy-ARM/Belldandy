@@ -350,8 +350,46 @@ internal object EnglishPopupHtml {
         """.trimIndent()
     }
 
-    internal fun entryJsonString(result: LookupResult): String =
-        result.toEntryJson(true).toString()
+    private const val EntryJsonCacheMaxItems = 16
+    private const val EntryJsonCacheMaxTotalChars = 1_500_000
+    private const val EntryJsonCacheMaxSingleChars = 750_000
+    private val closingStyleTagRegex = Regex("</style", RegexOption.IGNORE_CASE)
+
+    private class IdentityKey(val value: LookupResult) {
+        private val hash = System.identityHashCode(value)
+        override fun hashCode(): Int = hash
+        override fun equals(other: Any?): Boolean = other is IdentityKey && other.value === value
+    }
+
+    private val entryJsonCacheLock = Any()
+    private val entryJsonCache = LinkedHashMap<IdentityKey, String>(EntryJsonCacheMaxItems + 2, 0.75f, true)
+    private var entryJsonCacheChars = 0
+
+    internal fun entryJsonString(result: LookupResult): String {
+        val key = IdentityKey(result)
+        synchronized(entryJsonCacheLock) {
+            entryJsonCache[key]?.let { return it }
+        }
+        val computed = result.toEntryJson(true).toString()
+        if (computed.length <= EntryJsonCacheMaxSingleChars) {
+            synchronized(entryJsonCacheLock) {
+                val previous = entryJsonCache.put(key, computed)
+                if (previous != null) {
+                    entryJsonCacheChars -= previous.length
+                }
+                entryJsonCacheChars += computed.length
+                val iterator = entryJsonCache.entries.iterator()
+                while (iterator.hasNext() &&
+                    (entryJsonCache.size > EntryJsonCacheMaxItems || entryJsonCacheChars > EntryJsonCacheMaxTotalChars)
+                ) {
+                    val eldest = iterator.next()
+                    entryJsonCacheChars -= eldest.value.length
+                    iterator.remove()
+                }
+            }
+        }
+        return computed
+    }
 
     private fun dictionaryStylesJson(styles: Map<String, String>): JsonObject =
         buildJsonObject {
@@ -398,7 +436,7 @@ internal object EnglishPopupHtml {
     }
 
     private fun String.styleElementContentEscaped(): String =
-        replace(Regex("</style", RegexOption.IGNORE_CASE), "<\\/style")
+        replace(closingStyleTagRegex, "<\\/style")
 
     private fun popupFontPrewarmScript(): String = """
         (function() {

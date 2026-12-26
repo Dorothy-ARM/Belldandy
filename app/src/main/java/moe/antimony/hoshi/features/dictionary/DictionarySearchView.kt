@@ -223,11 +223,14 @@ internal fun DictionarySearchView(
     val noAudioFoundText = stringResource(R.string.audio_no_audio_found)
     val audioLoadingText = stringResource(R.string.loading)
     val popupAudioSettings = uiState.audioSettings.withLocalizedSourceNames()
-    val popupAnkiSettingsKey: Any = if (rootContentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
-        ankiUiState.englishPopupSettings
-    } else {
-        ankiUiState.popupSettings
+    val englishPopupAnkiSettings = remember(ankiUiState, rootContentLanguageProfile) {
+        if (rootContentLanguageProfile.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
+            ankiUiState.englishPopupSettings
+        } else {
+            null
+        }
     }
+    val popupAnkiSettingsKey: Any = englishPopupAnkiSettings ?: ankiUiState.popupSettings
     val readerPopupIframeDocument = remember(
         uiState.dictionaryStyles,
         uiState.dictionarySettings,
@@ -258,6 +261,7 @@ internal fun DictionarySearchView(
             noAudioFoundText = noAudioFoundText,
             audioLoadingText = audioLoadingText,
             ankiState = ankiUiState,
+            englishAnkiSettings = englishPopupAnkiSettings,
             fontFaceCss = fontFaceCss,
             popupScale = readerSettings.popupScale,
             contentLanguageProfile = rootContentLanguageProfile,

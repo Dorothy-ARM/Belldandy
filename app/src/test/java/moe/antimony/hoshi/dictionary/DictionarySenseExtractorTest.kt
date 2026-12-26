@@ -51,4 +51,21 @@ class DictionarySenseExtractorTest {
         assertEquals(1, extract(meaning.replace("MN", "num3"), "新英和大辞典6").size)
         assertTrue(extract(meaning.replace("MN", "num").replace("走る", ""), "新英和大辞典6").isEmpty())
     }
+
+    @Test
+    fun stableFingerprintMatchesExactSha256HexAcrossUtf8AndRepeats() {
+        val content = """[{"type":"structured-content","content":{"tag":"ol","content":[
+            {"tag":"li","content":"café résumé — 🏃 move quickly"}
+        ]}}]"""
+        val first = extract(content).single()
+        val second = extract(content).single()
+        assertEquals(64, first.stableFingerprint.length)
+        assertTrue(first.stableFingerprint.all { it in '0'..'9' || it in 'a'..'f' })
+        assertEquals(first.stableFingerprint, second.stableFingerprint)
+        val expectedIdentity = "1\u0000Other\u0000run\u0000${first.summaryText.lowercase()}"
+        val expectedHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(expectedIdentity.toByteArray(Charsets.UTF_8))
+            .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        assertEquals(expectedHash, first.stableFingerprint)
+    }
 }

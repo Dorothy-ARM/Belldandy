@@ -961,6 +961,19 @@ function collectScClassesFromHtml(html) {
     return { exact, tokens };
 }
 
+const parsedDictCssCache = new Map();
+const referencedGlossScCache = new Map();
+
+function cachedParsedDictCss(css, dictName) {
+    if (!css) return null;
+    const hit = parsedDictCssCache.get(dictName);
+    if (hit && hit.rawCss === css) return hit;
+    const entry = { rawCss: css, nodes: parseDictCss(css, dictName), serialized: null };
+    if (parsedDictCssCache.size >= 32) parsedDictCssCache.clear();
+    parsedDictCssCache.set(dictName, entry);
+    return entry;
+}
+
 function parseDictCss(css, dictName) {
     if (!css) return [];
     const prefix = `.yomitan-glossary [data-dictionary="${escapeCssString(dictName)}"]`;
@@ -971,7 +984,11 @@ function constructDictCss(css, dictName) {
     if (!css) {
         return '';
     }
-    return serializeScopedCssNodes(parseDictCss(css, dictName));
+    const entry = cachedParsedDictCss(css, dictName);
+    if (entry.serialized === null) {
+        entry.serialized = serializeScopedCssNodes(entry.nodes);
+    }
+    return entry.serialized;
 }
 
 function applyTableStyles(html) {
@@ -1096,12 +1113,19 @@ const COMPACT_EXPORT_KEEP_GLOSS_SC_TAGS = new Set(['table', 'thead', 'tfoot', 't
 function dictionaryReferencedGlossScClasses(dictName, cache) {
     if (cache?.glossScClasses?.has(dictName)) return cache.glossScClasses.get(dictName);
     const css = window.dictionaryStyles?.[dictName] ?? '';
+    const cached = referencedGlossScCache.get(dictName);
+    if (cached && cached.rawCss === css) {
+        cache?.glossScClasses?.set(dictName, cached.classes);
+        return cached.classes;
+    }
     const classes = new Set();
     const pattern = /\.gloss-sc-([a-z0-9-]+)/gi;
     let match;
     while ((match = pattern.exec(css)) !== null) {
         classes.add(match[1].toLowerCase());
     }
+    if (referencedGlossScCache.size >= 32) referencedGlossScCache.clear();
+    referencedGlossScCache.set(dictName, { rawCss: css, classes });
     cache?.glossScClasses?.set(dictName, classes);
     return classes;
 }
@@ -1132,7 +1156,14 @@ function ankiScopedCss(css, dictionary, cache) {
 function ankiParsedScopedCss(css, dictionary, cache) {
     if (cache?.parsedStyles?.has(dictionary)) return cache.parsedStyles.get(dictionary);
     const scoped = ankiScopedCss(css, dictionary, cache);
-    const parsed = scoped ? parseScopedCssNodes(scoped, null, false) : [];
+    if (!scoped) {
+        cache?.parsedStyles?.set(dictionary, []);
+        return [];
+    }
+    const cached = parsedDictCssCache.get(dictionary);
+    const parsed = (cached && cached.rawCss === css && cached.serialized === scoped)
+        ? cached.nodes
+        : parseScopedCssNodes(scoped, null, false);
     cache?.parsedStyles?.set(dictionary, parsed);
     return parsed;
 }
@@ -2687,9 +2718,10 @@ function applyButtonSlotVisualState(slot) {
     const kind = slot.dataset.kind;
     const mined = kind === 'mine' && window.allowDupes && window.preventAccidentalDuplicates && slot.dataset.mined === 'true';
     const state = mined ? 'duplicate' : (slot.dataset.state || 'default');
-    const enabled = slot.dataset.enabled !== 'false' && !mined && slot.dataset.mining !== 'true';
+    const baseEnabled = slot.dataset.enabled !== 'false' && !mined;
+    const enabled = baseEnabled && slot.dataset.mining !== 'true';
     slot.dataset.state = state;
-    slot.dataset.enabled = String(enabled);
+    slot.dataset.enabled = String(baseEnabled);
     const formatIcon = (slot.dataset.formatIcon || 'square').replace('-small', '');
     const iconName = kind === 'audio'
         ? (state === 'error' ? 'volume_off' : 'volume_up')
@@ -2778,12 +2810,11 @@ async function mineEntryAtIndex(entryIndex, formatId, buttonsContainer = null) {
     buttonsContainer ??= mineSlot.parentElement?.parentElement;
     const preventAccidentalDuplicates = window.allowDupes && window.preventAccidentalDuplicates;
     const mineSlots = formats.map(format => buttonSlotInContainer(buttonsContainer, 'mine', entryIndex, format.id)).filter(Boolean);
-    const previousStates = mineSlots.map(slot => ({ slot, state: slot.dataset.state, enabled: !slot.disabled }));
 
     lastSelection = getPopupSelectionText();
     mineSlots.forEach(slot => {
         slot.dataset.mining = 'true';
-        updateButtonSlot(slot, { enabled: false });
+        applyButtonSlotVisualState(slot);
     });
 
     let mined = false;
@@ -2799,9 +2830,17 @@ async function mineEntryAtIndex(entryIndex, formatId, buttonsContainer = null) {
     }
     if (!mined) {
         if (preventAccidentalDuplicates) {
-            // Backend recovery must not depend on a second request to the same failing backend.
-            previousStates.forEach(({ slot, state, enabled }) => updateButtonSlot(slot, { state, enabled }));
+            // Re-apply each slot's latest underlying state (including any fresh duplicate check that
+            // arrived while mining was in flight) without needing a second request to a failing backend.
+            mineSlots.forEach(slot => applyButtonSlotVisualState(slot));
         } else {
+            // Re-apply sibling buttons' latest state (honoring any fresh duplicate check during mining)
+            // so a failure on one format never locks out other formats or clobbers fresh duplicate states.
+            mineSlots.forEach(slot => {
+                if (slot !== mineSlot) {
+                    applyButtonSlotVisualState(slot);
+                }
+            });
             updateButtonSlot(mineSlot, { state: 'error', enabled: false });
         }
         return;
@@ -3110,6 +3149,7 @@ window.resetPopupResults = function() {
     backStack.length = 0;
     forwardStack.length = 0;
     pendingHistoryRestore = null;
+    pendingScrollTarget = null;
     window.lookupEntries = undefined;
     window.entryCount = 0;
     resetAudioCandidateState();
@@ -3180,10 +3220,15 @@ function redirect(count, scrollTop = 0, query = null, firstEntry = null, resultK
     selectedSenses = {};
     document.getElementById('entries-container').innerHTML = '';
     window.renderPopup();
+    const navGen = lookupNavigationGeneration;
+    pendingScrollTarget = { navGen, scrollTop };
     requestAnimationFrame(() => {
+        if (navGen !== lookupNavigationGeneration) return;
         popupGeometry.setScrollTop(scrollTop);
         requestAnimationFrame(() => {
+            if (navGen !== lookupNavigationGeneration) return;
             popupGeometry.setScrollTop(scrollTop);
+            if (pendingScrollTarget?.navGen === navGen) pendingScrollTarget = null;
         });
     });
 }
@@ -3245,6 +3290,7 @@ function redirectKanji(data) {
     const container = document.getElementById('entries-container');
     container.replaceChildren(buildKanjiEntry(data));
     applyHoshiPopupThemeOverrides(container);
+    pendingScrollTarget = null;
     popupGeometry.setScrollTop(0);
 }
 
@@ -3315,19 +3361,28 @@ window.replacePopupResults = function(count, initialEntries, sourceText = null, 
     }
     window.hoshiPopupObserveContentReady?.();
     window.renderPopup(waitForHostReveal);
+    const navGen = lookupNavigationGeneration;
+    pendingScrollTarget = { navGen, scrollTop: 0 };
     requestAnimationFrame(() => {
+        if (navGen !== lookupNavigationGeneration) return;
         popupGeometry.setScrollTop(0);
+        if (pendingScrollTarget?.navGen === navGen) pendingScrollTarget = null;
     });
 };
+
+let pendingScrollTarget = null;
 
 function snapshot() {
     flushPendingHistoryRestore();
     const container = document.getElementById('entries-container');
+    const scrollTop = pendingScrollTarget?.navGen === lookupNavigationGeneration
+        ? pendingScrollTarget.scrollTop
+        : popupGeometry.scrollTop();
     return {
         nodes: [...container.childNodes],
         selectedDictionaries,
         selectedSenses,
-        scrollTop: popupGeometry.scrollTop(),
+        scrollTop,
         lookupEntries: window.lookupEntries?.slice(),
         entryCount: window.entryCount,
         entrySetVersion: activeEntrySetVersion,
@@ -3374,10 +3429,17 @@ function restore(snapshot) {
     selectedSenses = snapshot.selectedSenses ?? {};
     applyHoshiPopupThemeOverrides(container);
     // Kanji content is complete. A delayed restore could undo the first volume-key move.
+    const navGen = lookupNavigationGeneration;
     if (container.children[0]?.classList.contains('kanji-entry')) {
+        pendingScrollTarget = null;
         popupGeometry.setScrollTop(snapshot.scrollTop);
     } else {
-        requestAnimationFrame(() => popupGeometry.setScrollTop(snapshot.scrollTop));
+        pendingScrollTarget = { navGen, scrollTop: snapshot.scrollTop };
+        requestAnimationFrame(() => {
+            if (navGen !== lookupNavigationGeneration) return;
+            popupGeometry.setScrollTop(snapshot.scrollTop);
+            if (pendingScrollTarget?.navGen === navGen) pendingScrollTarget = null;
+        });
     }
     if (shouldResumeRender) {
         window.renderPopup();
