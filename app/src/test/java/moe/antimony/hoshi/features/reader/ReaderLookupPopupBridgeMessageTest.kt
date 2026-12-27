@@ -241,9 +241,10 @@ class ReaderLookupPopupBridgeMessageTest {
                 atTop = false,
                 scrollTop = 0.0,
                 senseNavOpen = true,
+                resultKey = "result-1",
             ),
             ReaderLookupPopupBridgeMessage.fromJson(
-                """{"name":"scrollState","popupId":"root","body":{"atTop":false,"scrollTop":0.0,"senseNavOpen":true}}""",
+                """{"name":"scrollState","popupId":"root","body":{"atTop":false,"scrollTop":0.0,"senseNavOpen":true,"resultKey":"result-1"}}""",
             ),
         )
     }

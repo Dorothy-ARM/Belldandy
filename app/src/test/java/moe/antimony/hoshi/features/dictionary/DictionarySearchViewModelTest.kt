@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import moe.antimony.hoshi.features.audio.AudioSettings
+import moe.antimony.hoshi.features.reader.ReaderLookupPopupBridgeMessage.EnglishSenseContext
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import org.junit.Assert.assertEquals
@@ -451,6 +452,35 @@ class DictionarySearchViewModelTest {
         assertEquals("犬", state.results.single().matched)
         assertEquals(1, state.backCount)
         assertEquals(0, state.forwardCount)
+    }
+
+    @Test
+    fun englishContextFollowsOnlyTheOriginalDictionarySearchThroughHistory() {
+        val repository = FakeDictionarySearchRepository(lookupResults = listOf(lookupResult("run")))
+        val model = viewModel(repository)
+        model.onEffectiveProfileChanged("english", "en")
+        model.applyExternalLookup("run into town")
+        val root = checkNotNull(model.uiState.value.rootContent)
+        val request = EnglishSenseContext(
+            DictionarySearchRootPopupId, "1", root.contentKey, root.contentKey,
+        )
+        fun read(key: String, rootKey: String = request.rootKey): String {
+            val state = model.uiState.value
+            return checkNotNull(state.rootContent).englishSenseContextJson(
+                request.copy(resultKey = key, rootKey = rootKey), state.lastQuery,
+            )
+        }
+        val expected = """{"rootKey":"${root.contentKey}","hit":0,"words":["run","into","town"]}"""
+        assertEquals(expected, read(root.contentKey))
+        model.lookupRootRedirect("town")
+        val latest = checkNotNull(model.uiState.value.rootContent).contentKey
+        assertEquals("null", read(root.contentKey))
+        assertEquals("null", read(latest, latest))
+        assertEquals(expected, read(latest))
+        model.applyExternalLookup("run")
+        val bare = checkNotNull(model.uiState.value.rootContent).contentKey
+        assertEquals("null", read(bare))
+        assertEquals("null", read(bare, bare))
     }
 
     @Test

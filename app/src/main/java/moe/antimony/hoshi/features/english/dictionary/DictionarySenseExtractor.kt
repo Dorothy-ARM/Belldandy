@@ -64,7 +64,7 @@ internal object DictionarySenseExtractor {
         if (tag == "style" || tag == "script" || tag == "summary") return true
         val d = data ?: return false
         val cls = classes
-        if (cls.isNotEmpty() && cls.split(' ').any { it in excludedClasses || it.startsWith("ld-panel-") }) return true
+        if (cls.isNotEmpty() && cls.split(spaces).any { it in excludedClasses || it.startsWith("ld-panel-") }) return true
         return nonDefinition.containsMatchIn(cls) || nonDefinition.containsMatchIn(d.string("content")) ||
             d.keys.any(nonDefinition::matches) || "ColumnG" in d || "example" in d
     }
@@ -154,7 +154,6 @@ internal object DictionarySenseExtractor {
             }
             if (node !is JsonObject || node.excluded()) return ""
             val body = node["content"] ?: return ""
-            val cls = node.classes.substringBefore(' ')
             val tag = node.string("tag")
             val data = node.data
             if (activeRule == Rule.Generic) {
@@ -167,6 +166,9 @@ internal object DictionarySenseExtractor {
                 if (listItem || (list && path.size > 7)) return ""
                 return child(-1, body, list)
             }
+            val classes = node.classes
+            val cls = if (classes in structuralClasses || classes.isEmpty()) classes
+                else classes.split(spaces).firstOrNull { it in structuralClasses }.orEmpty()
             val isRuleStructure = when (activeRule) {
                 Rule.Collins -> cls == "sensecat" || cls == "gramcat" || cls == "posp" || cls == "def"
                 Rule.MerriamWebster -> cls == "mw-sense" || cls == "mw-entry" || cls == "mw-fl" || cls == "mw-def_text" || cls == "mw-dt"
@@ -209,7 +211,7 @@ internal object DictionarySenseExtractor {
                     else -> add(definition)
                 }
             }
-            if (resetsPosScope) currentPos = savedPos
+            if (resetsPosScope || candidate) currentPos = savedPos
             return definition
         }
         visit(root, rule)
@@ -229,4 +231,9 @@ internal object DictionarySenseExtractor {
     }
 
     private val definitionClasses = setOf("ld-def", "def", "oald-eng", "opv-definition", "mw-def_text", "mw-dt")
+    private val structuralClasses = definitionClasses + setOf(
+        "ld-entry", "ld-pos", "ld-sense", "ld-subsense", "gramcat", "posp", "sensecat",
+        "mw-entry", "mw-fl", "mw-sense", "oald-entry", "oald-pos", "oald-sense",
+        "opv-sense", "opv-idiom-entry", "opv-phrase-entry",
+    )
 }

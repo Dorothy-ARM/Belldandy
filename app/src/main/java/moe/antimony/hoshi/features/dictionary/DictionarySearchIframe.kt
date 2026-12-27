@@ -17,10 +17,12 @@ internal class DictionarySearchRootContent(
     val results: List<LookupResult>,
     val sourceText: String?,
     val sentenceOffset: Int? = null,
-    dictionaryLanguageId: String = "ja",
+    val dictionaryLanguageId: String = "ja",
+    originalKey: String? = null,
     private val serializeEntry: (LookupResult) -> String = { ProfilePopup.entryJsonString(it, dictionaryLanguageId) },
 ) {
     val contentKey: String = nextLookupPopupResultKey()
+    val senseRootKey: String = originalKey ?: contentKey
     private val serializedEntries = arrayOfNulls<String>(results.size)
 
     fun entryJson(index: Int): String? {

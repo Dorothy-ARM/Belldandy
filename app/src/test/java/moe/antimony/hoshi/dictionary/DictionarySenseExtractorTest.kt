@@ -9,6 +9,21 @@ class DictionarySenseExtractorTest {
         DictionarySenseExtractor.extract(name, "run", 2, content, multiple, firstIndex = 4)
 
     @Test
+    fun senseLocalPosDoesNotOverrideTheNextSiblingAndClassOrderDoesNotHideSenses() {
+        val json = """{"data":{"class":"oald-entry"},"content":[
+            {"data":{"class":"oald-pos"},"content":"noun"},
+            {"data":{"class":"oald-sense"},"content":[
+                {"data":{"class":"oald-pos"},"content":"verb"},
+                {"data":{"class":"oald-eng"},"content":"to move rapidly"}]},
+            {"data":{"class":"oald-sense"},"content":{"data":{"class":"oald-eng"},"content":"a journey"}},
+            {"data":{"class":"extra oald-sense"},"content":{"data":{"class":"extra oald-eng"},"content":"a sequence"}}
+        ]}"""
+        val senses = extract(json, "OALD10")
+        assertEquals(listOf("verb", "noun", "noun"), senses.map { it.partOfSpeech })
+        assertEquals(listOf(-1, 3), senses.last().nodePath)
+    }
+
+    @Test
     fun numberedListsIgnoreExamplesAndLinksAndKeepPathsStable() {
         val content = """[{"type":"structured-content","content":{"tag":"ol","content":[
             {"tag":"li","content":"move quickly"},{"tag":"li","data":{"class":"examples"},"content":"run!"},

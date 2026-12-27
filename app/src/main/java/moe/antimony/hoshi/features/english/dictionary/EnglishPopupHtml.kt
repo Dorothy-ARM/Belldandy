@@ -214,6 +214,7 @@ internal object EnglishPopupHtml {
                             ?? (scrollRoot ? (scrollRoot.scrollTop || window.scrollY || 0) : 0);
                         var navOpen = Boolean(window.hoshiSenseNavigator?.isOpen?.());
                         window.HoshiAndroidPopup.postMessage('scrollState', {
+                            resultKey: window.hoshiSenseNavigator?.resultKey(),
                             atTop: !navOpen && scrollTop <= 1,
                             scrollTop: scrollTop,
                             senseNavOpen: navOpen

@@ -37,6 +37,8 @@ const pendingGlossaryIndexes = new WeakMap();
 let hostEntrySetVersion = 0;
 let activeEntrySetVersion = 0;
 let hostResultKey = null;
+let senseRootKey = null;
+let pendingSenseRedirect = null;
 let lookupNavigationGeneration = 0;
 let sourceTextContext = null;
 
@@ -78,6 +80,7 @@ window.createPopupGeometry = function({
     }
 
     function scrollByViewport(direction, scale = 1) {
+        if (activeSenseNav) return;
         const root = scrollRoot();
         if (!root) return;
         const height = viewportHeight();
@@ -101,7 +104,7 @@ window.createPopupGeometry = function({
                         const detailsBottom = detailsRect && Number.isFinite(detailsRect.bottom) && detailsRect.height > 0
                             ? detailsRect.bottom
                             : Number.POSITIVE_INFINITY;
-                        const projectedStep = Math.max(0, height - Math.min(rect.height, height * 0.4)) * scale;
+                        const projectedStep = Math.max(1, height - rect.height) * scale;
                         if (detailsBottom > projectedStep) {
                             stickyInset = Math.max(stickyInset, Math.min(rect.height, detailsBottom - projectedStep));
                         }
@@ -111,7 +114,7 @@ window.createPopupGeometry = function({
                 }
             }
         }
-        const stepHeight = Math.max(0, height - Math.min(stickyInset, height * 0.4));
+        const stepHeight = height > 0 ? Math.max(1, height - stickyInset) : 0;
         const target = Math.max(0, Math.min(
             maxScrollTop,
             scrollTop() + stepHeight * scale * direction,
@@ -295,7 +298,9 @@ const popupTermNavigator = window.createPopupTermNavigator({
 });
 window.installPopupTermNavigationInput(popupTermNavigator);
 
-window.navigatePopupTerm = direction => popupTermNavigator.navigate(direction);
+window.navigatePopupTerm = direction => {
+    if (!activeSenseNav) popupTermNavigator.navigate(direction);
+};
 
 function getPopupSelectionText() {
     return window.hoshiSelection?.selection?.text || window.getSelection()?.toString() || '';
@@ -1751,7 +1756,7 @@ function attachSenseButton(container, sense, context) {
 }
 
 const SENSE_NAV_EXCLUDED_CLASSES = new Set([
-    'ld-exlist', 'ld-ex', 'ld-excn', 'ld-corpexa-corpus',
+    'ld-exlist', 'ld-ex', 'ld-excn', 'ld-corpexa-corpus', 'ld-crossref', 'ld-thesref', 'ld-phrventry',
     'exmplgrp', 'exmplunit', 'exmpl', 'exmpl-start',
     'opv-example', 'opv-derivatives', 'opv-note', 'opv-sense-meta',
     'oald-ex-en', 'oald-ex-zh', 'oald-panel', 'oald-def-num',
@@ -1911,14 +1916,34 @@ function senseNavExtractAncestorMeta(container, boundary, fallbackPos = '', boun
     }
     const stopWithinScope = new Set([
         'ld-sense', 'ld-subsense', 'ld-entry', 'sensecat', 'gramcat',
-        'mw-sense', 'mw-entry', 'oald-entry', 'datablk', 'ol', 'ul', 'li',
+        'mw-sense', 'mw-entry', 'oald-entry', 'oald-sense', 'datablk', 'ol', 'ul', 'li',
     ]);
+    let branch = container;
     let node = container?.parentElement || null;
     let steps = 0;
     while (node && node !== boundary && steps < 20) {
         steps++;
         const classes = senseNavScClasses(node);
         const classSet = new Set(classes);
+        if (!phraseTitle && classSet.has('mw-dro')) {
+            // Unabridged alternates mw-drp headings and definition blocks. MWALD
+            // nests mw-dre inside mw-dro_line. Never borrow the next heading.
+            for (const sibling of node.children) {
+                if (sibling === branch) break;
+                const tags = senseNavScClasses(sibling);
+                if (tags.includes('mw-drp') || tags.includes('mw-dre')) {
+                    phraseTitle = senseNavCleanText(senseNavTextOf(sibling));
+                } else if (tags.includes('mw-dro_line')) {
+                    const title = senseNavFindFirst(sibling, new Set(['mw-dre']), null, 2);
+                    phraseTitle = senseNavCleanText(senseNavTextOf(title));
+                }
+            }
+        }
+        if (!phraseTitle && classSet.has('ld-entry')) {
+            const title = senseNavFindDirectOrShallow(node, new Set(['ld-hwd']), stopWithinScope, 3);
+            const text = senseNavCleanText(senseNavTextOf(title));
+            if (text.includes(' ')) phraseTitle = text;
+        }
         if (classSet.has('ld-sense')) {
             if (!inheritedSignpost) {
                 const sp = senseNavFindDirectOrShallow(node, new Set(['ld-signpost']), new Set(['ld-subsense']), 2);
@@ -1962,6 +1987,7 @@ function senseNavExtractAncestorMeta(container, boundary, fallbackPos = '', boun
                 if (resolved) posText = resolved;
             }
         }
+        branch = node;
         node = node.parentElement;
     }
     return { posText, inheritedSignpost, phraseTitle, isIdiom, isPhrasal };
@@ -2070,11 +2096,20 @@ function buildSenseNavEntry(anchor, dictWrapper, boundaryPosCache = null) {
     }
 
     // Determine normalized POS / entry-type group.
-    const rawPos = localPosText || ancestorMeta.posText || anchor.partOfSpeech || anchor.definitionTags || '';
+    // The extractor tracks successive POS headings in document order. A broad
+    // ancestor search can only provide a fallback when the path has no label.
+    const rawPos = localPosText || anchor.partOfSpeech || ancestorMeta.posText || anchor.definitionTags || '';
     if (!isPhrasal && /\b(?:phrasal[\s-]*v(?:erb)?|v_phr|phr\.?\s*v)\b/i.test(rawPos)) {
         isPhrasal = true;
     }
     const group = senseNavNormalizeGroup(rawPos, { isIdiom, isPhrasal });
+    if (!phraseTitle && (group?.key === 'idiom' || group?.key === 'phrasal')) {
+        // COBUILD marks the expression inside the definition, not in the examples.
+        const def = senseNavFindFirst(container, new Set(['def']), null, 5);
+        const rf = senseNavFindFirst(def, new Set(['rf']), null, 3);
+        const text = senseNavCleanText(senseNavTextOf(rf));
+        if (text.includes(' ')) phraseTitle = text;
+    }
 
     // Format primary + badge + secondary for both bilingual and monolingual workflows.
     let primary = '';
@@ -2130,6 +2165,7 @@ function buildSenseNavEntry(anchor, dictWrapper, boundaryPosCache = null) {
         groupKey: group?.key || 'other',
         groupLabel: group?.label || 'other',
         hasExplicitGroup: Boolean(group),
+        phraseTitle,
         primary,
         badge,
         secondary,
@@ -2239,11 +2275,294 @@ function jumpToSenseAnchor(sectionState, item) {
     });
 }
 
+// Match dictionary headings only. The tapped literal must participate in every
+// alignment, including when the same word occurs twice in the local window.
+function senseSentenceHints(entry, items, context) {
+    const none = { phrases: [], pos: null };
+    const { words, hit } = context || {};
+    if (!Array.isArray(words) || words.length < 2 || words.length > 13 ||
+        !Number.isInteger(hit) || hit < 0 || hit >= words.length || hit > 6 || words.length - hit > 7 ||
+        words.some(w => typeof w !== 'string' || !/^[a-z]+(?:'[a-z]+)*$/.test(w))) return none;
+    const surface = words[hit];
+    const prev = words[hit - 1];
+    const before = words[hit - 2];
+    const next = words[hit + 1];
+    const matched = entry?.matched?.toLowerCase().replace(/[’‘ʼ]/g, "'").trim().split(/\s+/);
+    if (!matched?.length || matched.some((w, i) => words[hit + i] !== w)) return none;
+    const expression = entry.expression?.toLowerCase().trim() || '';
+    const base = expression.split(/[\s-]/)[0];
+    if (!/^[a-z]+$/.test(base)) return none;
+
+    // Traces belong to this result. Keep a small fallback for direct dictionary
+    // redirects with no trace, distinguishing "has taken" from "has took".
+    const traces = (entry.deinflectionTraceRows || []).flat().map(step => step.name);
+    const tracedParticiple = traces.some(name => /^(?:irregular )?past[ /]participle$/.test(name));
+    const pastOnly = {
+        ran: 'run', took: 'take', went: 'go', came: 'come', gave: 'give', broke: 'break',
+        fell: 'fall', drew: 'draw', did: 'do', saw: 'see', threw: 'throw', drove: 'drive', wrote: 'write',
+    };
+    const participles = {
+        taken: 'take', kept: 'keep', made: 'make', gone: 'go', got: 'get', gotten: 'get',
+        given: 'give', found: 'find', brought: 'bring', stood: 'stand', held: 'hold',
+        broken: 'break', fallen: 'fall', drawn: 'draw', done: 'do', left: 'leave',
+        had: 'have', said: 'say', seen: 'see', thrown: 'throw', lost: 'lose',
+        caught: 'catch', driven: 'drive', written: 'write', led: 'lead', sent: 'send',
+        paid: 'pay', laid: 'lay', sat: 'sit', met: 'meet',
+    };
+    const stem = base.replace(/e$/, '');
+    const doubled = /[^aeiou][aeiou][bdgmnprt]$/.test(base) ? base + base.slice(-1) : '';
+    const progressive = surface === stem + 'ing' || surface === base + 'ing' ||
+        (doubled && surface === doubled + 'ing') || (traces.includes('ing') && surface.endsWith('ing'));
+    const past = surface === stem + 'ed' || (doubled && surface === doubled + 'ed') ||
+        (base.endsWith('y') && surface === base.slice(0, -1) + 'ied');
+    const inflected = pastOnly[surface] === base || participles[surface] === base || progressive || past ||
+        tracedParticiple || traces.includes('irregular past') ||
+        surface === base + 's' || surface === base + 'es' || (base.endsWith('y') && surface === base.slice(0, -1) + 'ies');
+    if (surface !== base && !inflected) return none;
+
+    const boundary = /^(?:and|but|or|nor|yet|so|for|if|then|because|although|though|unless|until|while|as|since|before|after|that|who|whom|whose|which|what|where|when|why|how|whether|whereas|whoever|whatever|whichever|whenever|wherever)$/;
+    const determiner = /^(?:a|an|the|my|your|his|her|its|our|their|this|that|these|those)$/;
+    const modal = /^(?:can|could|will|would|shall|should|may|might|must)$/;
+    const be = /^(?:am|is|are|was|were|be|been|being)$/;
+    const have = /^(?:has|have|had)$/;
+    const subject = /^(?:i|you|he|she|it|we|they)$/;
+    const demonstrative = /^(?:this|that|these|those)$/;
+    const objectPronoun = /^(?:me|you|him|her|it|us|them|somebody|someone|something|anyone|anybody|anything|everyone|everybody|everything)$/;
+    // Do not assume that every verb/particle pair permits an object between them.
+    const separable = {
+        turn: 'on off up down over around', pick: 'up out', take: 'off out up down away back over',
+        put: 'on off out away down up back', switch: 'on off', make: 'up out', give: 'up back away',
+        bring: 'up back out', throw: 'out away', cut: 'off up down', look: 'up over', break: 'up down',
+        call: 'back off', set: 'up down aside', hold: 'up out back', hand: 'in out over', pull: 'out off up',
+        send: 'back away', try: 'on out', work: 'out', figure: 'out', fill: 'in out', wake: 'up',
+        write: 'down off', carry: 'out', shut: 'off down', clean: 'up', move: 'away aside', pay: 'back off',
+    };
+    const particles = typeof separable[base] === 'string' ? separable[base].split(' ') : [];
+    const slot = /^(?:sb|sth|somebody|something|someone)$/;
+    const possessive = /^(?:one|sb|somebody|someone)'s$/;
+    const reflexive = /^(?:myself|yourself|himself|herself|itself|ourselves|yourselves|themselves|oneself)$/;
+    const blockedObject = w => boundary.test(w) || modal.test(w) || be.test(w) || have.test(w) ||
+        /^(?:i|he|she|we|they|do|did|does|to|of|with|by|at|from|into|out|on|in|off|up|down|over|not|never|just|also|very|too|there|here|now|again|away|back|all|right|straight|well|fast|hard|more|much|.*ly)$/.test(w);
+
+    function objectFits(at, size, implicit) {
+        const part = words.slice(at, at + size);
+        if (part.length !== size || part.some((w, i) => !(i === 0 && demonstrative.test(w)) && blockedObject(w))) return false;
+        if (size === 1 && (objectPronoun.test(part[0]) || reflexive.test(part[0]) || demonstrative.test(part[0]))) return true;
+        if (part[0] === 'left' || (part[0] === 'that' && size === 2 && /(?:s|ed)$/.test(part[1]))) return false;
+        const rest = determiner.test(part[0]) ? part.slice(1) : part;
+        if (!rest.length || rest.some(w => determiner.test(w) || objectPronoun.test(w) || w.includes("'"))) return false;
+        return rest.length === 1 ? !implicit || size > 1 || rest[0].endsWith('s') : size === 3 && rest.length === 2;
+    }
+
+    function align(pattern, start) {
+        function visit(p, i, anchored) {
+            if (p === pattern.length) return anchored;
+            const w = words[i];
+            const token = pattern[p];
+            if (!w) return false;
+            if (slot.test(token)) {
+                for (let n = 1; n <= 3; n++) {
+                    if (objectFits(i, n, false) && visit(p + 1, i + n, anchored)) return true;
+                }
+                return false;
+            }
+            if (boundary.test(w)) {
+                if (w !== token || !/^(?:for|after)$/.test(w)) return false;
+                // "go after them" vs "go after they finish".
+                if (subject.test(words[i + 1]) && !objectPronoun.test(words[i + 1])) return false;
+            }
+            if (possessive.test(token)) {
+                return /^(?:my|your|his|her|its|our|their|one's|[a-z]+'s)$/.test(w) && visit(p + 1, i + 1, anchored);
+            }
+            if (token === 'oneself') return reflexive.test(w) && visit(p + 1, i + 1, anchored);
+            if (token !== w && !(i === hit && token === base)) return false;
+            // A second object after "put it on the table" makes "on" a
+            // preposition. Do not treat it as the particle in "put it on".
+            if (anchored && i > hit + 1 && p === pattern.length - 1 &&
+                (p === 1 || slot.test(pattern[p - 1])) && /^(?:in|on|by|off|over|through|around)$/.test(w) &&
+                (determiner.test(words[i + 1]) || objectPronoun.test(words[i + 1]))) return false;
+            if (visit(p + 1, i + 1, anchored || i === hit)) return true;
+            // Only a verb followed by a particle can license an unwritten object.
+            if (p === 0 && i === hit && particles.includes(pattern[1]) && !determiner.test(prev)) {
+                for (let n = 1; n <= 3; n++) {
+                    if (words[i + n + 1] === pattern[1] && objectFits(i + 1, n, true) && visit(1, i + n + 1, true)) return true;
+                }
+            }
+            return false;
+        }
+        return visit(0, start, false);
+    }
+
+    function phraseScore(title) {
+        if (!title || title.length > 128) return 0;
+        const text = title.toLowerCase().replace(/’/g, "'").replace(/↔/g, ' ')
+            .replace(/\b(?:sb|sth|somebody|someone|something)(?:\s*\/\s*(?:sb|sth|somebody|someone|something))+\b/g, 'sb');
+        if (/[^a-z\s'()]/.test(text)) return 0;
+        // Bound optional expansion independently of third-party dictionary input.
+        let variants = [text];
+        for (let n = 0; n < 2; n++) {
+            const optional = /\(([^()]+)\)/;
+            if (!optional.test(variants[0])) break;
+            variants = variants.flatMap(s => {
+                const expanded = s.replace(optional, ' $1 ');
+                // Dropping an entire modifier can turn an idiom into a different phrase.
+                return /\s/.test(s.match(optional)?.[1].trim() || '') ? [expanded] : [expanded, s.replace(optional, ' ')];
+            });
+        }
+        let best = 0;
+        for (const variant of variants) {
+            if (/[()]/.test(variant)) continue;
+            const pattern = variant.trim().split(/\s+/);
+            const literals = pattern.filter(w => !slot.test(w) && !possessive.test(w) && w !== 'oneself');
+            if (literals.length < 2 || literals.length <= best || pattern.length > words.length ||
+                !literals.some(w => w === base || w === surface)) continue;
+            // "to go", "you get", "give me" and "going to <verb>" are often
+            // fragments of an ordinary clause, even when listed as idioms.
+            const verbFirst = literals[0] === base || literals[0] === surface;
+            if (literals.length === 2 && (verbFirst
+                ? /^(?:to|of|me|you|it|us|him|her|them|this|that|there)$/.test(literals[1])
+                : /^(?:to|i|you|he|she|we|they|a|an|the)$/.test(literals[0]))) continue;
+            if (literals.length === 2 && literals.some(w => modal.test(w))) continue;
+            if (verbFirst && determiner.test(prev) && prev !== 'that' && prev !== 'her') continue;
+            if (verbFirst && literals[literals.length - 1] === 'to') {
+                const following = words[hit + literals.length];
+                if (!determiner.test(following) && !objectPronoun.test(following) && !following?.endsWith('ing')) continue;
+                if (pattern[pattern.length - 1] === 'somebody' && determiner.test(following) && !objectPronoun.test(following)) continue;
+            }
+            const directHeading = matched.length > 1 && expression === variant.trim();
+            if (!directHeading && verbFirst && literals.length === 2 && next === literals[1]) {
+                // Direction + a noun phrase is often just a location ("stood by
+                // the door", "looked in the mirror"). Prefer silence here.
+                const object = words[hit + 2];
+                if (next === 'at' && /^(?:once|last|first|least|all|night)$/.test(object)) continue;
+                if (next === 'for' && (be.test(prev) || words[hit + 3] === 'to')) continue;
+                if (next === 'about' && object && !boundary.test(object)) continue;
+                if (/^(?:go|come|run|walk|fall)$/.test(base) && /^(?:up|down)$/.test(next)) continue;
+                if (base === 'look' && /^(?:up|down|over)$/.test(next) &&
+                    !determiner.test(object) && !objectPronoun.test(object)) continue;
+                if (base === 'look' && next === 'forward' && object === 'to') continue;
+                if (base === 'get' && /^(?:on|into)$/.test(next) && object && !boundary.test(object)) continue;
+                if (/^(?:stand|walk|go|come|look|fall|run|hold)$/.test(base) &&
+                    /^(?:in|by|through|around|into|over|on|round)$/.test(next) &&
+                    !(base === 'run' && next === 'into') && object && !boundary.test(object) &&
+                    !/^(?:here|there|now|again|out|back|.*ly)$/.test(object)) continue;
+            }
+            // Some dictionaries file both word orders under only one heading.
+            if (verbFirst && pattern.length === 3 &&
+                ((slot.test(pattern[2]) && particles.includes(pattern[1]) && next !== pattern[1]) ||
+                 (slot.test(pattern[1]) && particles.includes(pattern[2]) && next === pattern[2]))) {
+                [pattern[1], pattern[2]] = [pattern[2], pattern[1]];
+            }
+            for (let start = hit; start >= 0; start--) {
+                if (align(pattern, start)) {
+                    best = literals.length;
+                    break;
+                }
+            }
+        }
+        return best;
+    }
+
+    const scores = new Map();
+    let best = 0;
+    for (const { phraseTitle } of items) {
+        if (!phraseTitle || scores.has(phraseTitle)) continue;
+        const score = phraseScore(phraseTitle);
+        scores.set(phraseTitle, score);
+        best = Math.max(best, score);
+    }
+    if (best) return { phrases: items.filter(item => scores.get(item.phraseTitle) === best), pos: null };
+
+    // Deliberately narrow frames. A suffix, deinflection tag or bare "to" alone is insufficient.
+    if (!prev || expression !== base || matched.length !== 1) return none;
+    const isBase = surface === base;
+    if (traces.some(name => /^(?:plural|possessive|comparative|superlative)$/.test(name))) return none;
+    const isParticiple = past || participles[surface] === base || tracedParticiple ||
+        (isBase && /^(run|come|put|set|cut|hit|let|read|hurt|cost|shut|become)$/.test(base));
+    const infinitive = prev === 'to' && /^(?:want|wants|wanted|need|needs|needed|try|tries|tried|hope|hopes|hoped|decide|decides|decided|plan|plans|planned|seem|seems|seemed|able|have|has|had)$/.test(before);
+    let pos = null;
+    // A leading modal can introduce an inverted question ("can fish swim?").
+    // A bare noun after a participle can instead be its head ("have broken windows").
+    const modalFrame = modal.test(prev) && (subject.test(before) || (!before && !next));
+    const auxiliaryFrame = subject.test(before) &&
+        (!next || determiner.test(next) || objectPronoun.test(next) || reflexive.test(next));
+    if (isBase && (infinitive || modalFrame)) pos = 'verb';
+    if (auxiliaryFrame && ((have.test(prev) && isParticiple) ||
+        (be.test(prev) && progressive && !items.some(item => item.groupKey === 'adj')))) pos = 'verb';
+    if (determiner.test(prev) && isBase && (!next || /^(?:is|was|has|had|of)$/.test(next)) &&
+        (!/^(?:that|her|this|these|those)$/.test(prev) || /^(?:is|was|has|had)$/.test(next)) &&
+        !/(?:ing|ed)$/.test(surface)) pos = 'noun';
+    return { phrases: [], pos };
+}
+
+async function showSentenceHints(nav, items, banner, chipButtons) {
+    const { sectionState, scrollEl } = nav;
+    const entry = window.lookupEntries?.[0];
+    const rootKey = senseRootKey;
+    const generation = lookupNavigationGeneration;
+    if (!rootKey || pendingSenseRedirect === generation || sectionState.entryIdx !== 0 ||
+        sectionState.entryVersion !== activeEntrySetVersion || entry?.expression !== sectionState.headword ||
+        window.hoshiSelection?.options?.language !== 'en' || !window.HoshiAndroidPopup?.requestMessage) return;
+    const context = await window.HoshiAndroidPopup.requestMessage('englishSenseContext', {
+        resultKey: hostResultKey, rootKey,
+    });
+    if (activeSenseNav !== nav || generation !== lookupNavigationGeneration || rootKey !== senseRootKey ||
+        context?.rootKey !== rootKey || entry !== window.lookupEntries?.[0]) return;
+    const { phrases, pos } = senseSentenceHints(entry, items, context);
+    const chip = chipButtons.get(pos);
+    if (chip) {
+        chip.dataset.suggested = 'true';
+        chip.setAttribute('title', 'Suggested by sentence');
+        chip.setAttribute('aria-label', chip.textContent + ' · Suggested by sentence');
+    }
+    if (!phrases.length || scrollEl.scrollTop > 0) return;
+    banner.appendChild(el('span', { className: 'sense-nav-context-label', textContent: 'In this sentence' }));
+    // One heading can cover dozens of definitions. Keep every destination
+    // reachable without pushing the filters off the first screen.
+    const byTitle = new Map();
+    for (const item of phrases) {
+        if (!byTitle.has(item.phraseTitle)) byTitle.set(item.phraseTitle, []);
+        byTitle.get(item.phraseTitle).push(item);
+    }
+    const addJump = (item, label) => {
+        const button = el('button', {
+            type: 'button', className: 'sense-nav-phrase', textContent: label,
+            title: item.primary === item.phraseTitle ? item.secondary : item.primary,
+        });
+        button.dataset.senseId = item.sessionSenseId;
+        button.addEventListener('click', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (activeSenseNav === nav && generation === lookupNavigationGeneration) jumpToSenseAnchor(sectionState, item);
+        });
+        banner.appendChild(button);
+    };
+    for (const [title, matches] of byTitle) {
+        const add = (item, i) => addJump(item, (i === 0 ? title + ' ' : '') + '#' + item.displayIndex);
+        matches.slice(0, 3).forEach(add);
+        if (matches.length <= 3) continue;
+        const more = el('button', {
+            type: 'button', className: 'sense-nav-phrase', textContent: '+' + (matches.length - 3),
+            title: 'Show all matching senses',
+        });
+        more.addEventListener('click', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            more.remove();
+            for (const item of matches.slice(3)) addJump(item, title + ' #' + item.displayIndex);
+        });
+        banner.appendChild(more);
+    }
+    banner.hidden = !!sectionState.lastQuery || sectionState.lastFilterGroup !== 'all';
+}
+
 function openSenseNavigator(sectionState) {
     if (!sectionState || sectionState.anchors.length < SENSE_NAV_MIN_SENSES) return;
     closeSenseNavigator();
     const items = ensureSenseNavItems(sectionState);
     if (!items.length) return;
+    popupTermNavigator.reset();
+    senseJumpGeneration++;
 
     const overlay = el('div', { className: 'sense-nav-overlay', role: 'dialog' });
     const stopGesture = (e) => { e.stopPropagation(); };
@@ -2309,6 +2628,9 @@ function openSenseNavigator(sectionState) {
     searchRow.appendChild(searchInput);
     searchRow.appendChild(clearSearchBtn);
     scrollEl.appendChild(searchRow);
+    const banner = el('div', { className: 'sense-nav-context' });
+    banner.hidden = true;
+    scrollEl.appendChild(banner);
 
     // Build normalized group chips (only when >= 2 distinct groups exist).
     const groupCounts = new Map();
@@ -2363,6 +2685,7 @@ function openSenseNavigator(sectionState) {
         const query = (sectionState.lastQuery || '').trim().toLowerCase();
         const terms = query ? query.split(/\s+/).filter(Boolean) : [];
         const activeGroup = sectionState.lastFilterGroup || 'all';
+        banner.hidden = !banner.childNodes.length || !!query || activeGroup !== 'all';
         const selectedSenseId = selectedSenses[sectionState.entryIdx]?.senseId || null;
 
         const filtered = items.filter((item) => {
@@ -2500,6 +2823,7 @@ function openSenseNavigator(sectionState) {
         prevHtmlOverflow,
         prevBodyOverflow,
     };
+    void showSentenceHints(activeSenseNav, items, banner, chipButtons);
     window.hoshiPostPopupScrollState?.();
 }
 
@@ -2513,6 +2837,7 @@ window.hoshiSenseNavigator = {
         if (state) openSenseNavigator(state);
     },
     isOpen: () => Boolean(activeSenseNav),
+    resultKey: () => hostResultKey,
 };
 
 const cancelSenseJumpOnUserInput = () => { senseJumpGeneration++; };
@@ -3867,7 +4192,11 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx, headword =
     };
     summary.addEventListener('pointerdown', () => {
         longPressed = false;
-        timer = setTimeout(toggleSelection, 400);
+        clearTimeout(timer);
+        const generation = renderGeneration;
+        timer = setTimeout(() => {
+            if (generation === renderGeneration && summary.isConnected !== false) toggleSelection();
+        }, 400);
     });
     const cancel = () => { clearTimeout(timer); };
     summary.addEventListener('pointerup', cancel);
@@ -3887,6 +4216,7 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx, headword =
     const sectionState = {
         dictName,
         entryIdx,
+        entryVersion: activeEntrySetVersion,
         headword: headword || window.lookupEntries?.[entryIdx]?.expression || '',
         details,
         summary,
@@ -4007,6 +4337,8 @@ const forwardStack = [];
 let pendingHistoryRestore = null;
 
 function replaceHostEntrySet(resultKey = null) {
+    senseRootKey = null;
+    pendingSenseRedirect = null;
     hostEntrySetVersion++;
     activeEntrySetVersion = hostEntrySetVersion;
     hostResultKey = resultKey;
@@ -4065,7 +4397,14 @@ function flushPendingHistoryRestore() {
 
 async function lookupRedirect(query, apply) {
     const generation = ++lookupNavigationGeneration;
-    const result = await webkit.messageHandlers.lookupRedirect.postMessage(query, hostResultKey);
+    closeSenseNavigator();
+    pendingSenseRedirect = generation;
+    let result;
+    try {
+        result = await webkit.messageHandlers.lookupRedirect.postMessage(query, hostResultKey);
+    } finally {
+        if (pendingSenseRedirect === generation) pendingSenseRedirect = null;
+    }
     if (!result?.firstEntry || generation !== lookupNavigationGeneration) return;
 
     // Keep serving the previous result set until the iframe accepts the redirect.
@@ -4108,6 +4447,8 @@ function redirect(count, scrollTop = 0, query = null, firstEntry = null, resultK
         requestAnimationFrame(() => {
             if (navGen !== lookupNavigationGeneration) return;
             popupGeometry.setScrollTop(scrollTop);
+            // A source-strip redirect may keep the same scroll position and fire no scroll event.
+            window.hoshiPostPopupScrollState?.();
             if (pendingScrollTarget?.navGen === navGen) pendingScrollTarget = null;
         });
     });
@@ -4164,6 +4505,7 @@ function redirectKanji(data) {
     resetDictionaryMediaObserver();
     renderGeneration++;
     backStack.push(snapshot());
+    senseRootKey = null;
     forwardStack.length = 0;
     window.lookupEntries = undefined;
     window.entryCount = 0;
@@ -4175,6 +4517,7 @@ function redirectKanji(data) {
     applyHoshiPopupThemeOverrides(container);
     pendingScrollTarget = null;
     popupGeometry.setScrollTop(0);
+    window.hoshiPostPopupScrollState?.();
 }
 
 function applySourceTextContext(context) {
@@ -4232,6 +4575,7 @@ window.replacePopupResults = function(count, initialEntries, sourceText = null, 
     flushPendingHistoryRestore();
     renderGeneration++;
     replaceHostEntrySet(resultKey);
+    senseRootKey = resultKey;
     backStack.length = 0;
     forwardStack.length = 0;
     window.lookupEntries = Array.isArray(initialEntries) && initialEntries.length ? initialEntries : undefined;
@@ -4271,6 +4615,7 @@ function snapshot() {
         lookupEntries: window.lookupEntries?.slice(),
         entryCount: window.entryCount,
         entrySetVersion: activeEntrySetVersion,
+        senseRootKey,
         sourceTextContext,
     };
 }
@@ -4298,6 +4643,7 @@ function restore(snapshot) {
     const container = document.getElementById('entries-container');
     const nodes = [...snapshot.nodes];
     activeEntrySetVersion = snapshot.entrySetVersion;
+    senseRootKey = snapshot.senseRootKey;
     const shouldResumeRender = nodes.some(node => pendingGlossaryIndexes.has(node))
         || (snapshot.entrySetVersion === hostEntrySetVersion && snapshot.entryCount > renderedEntryCount(nodes));
     const shouldDeferOffscreenNodes = !shouldResumeRender && snapshot.scrollTop === 0 && nodes.length > 6;
@@ -4321,11 +4667,13 @@ function restore(snapshot) {
     if (container.children[0]?.classList.contains('kanji-entry')) {
         pendingScrollTarget = null;
         popupGeometry.setScrollTop(snapshot.scrollTop);
+        window.hoshiPostPopupScrollState?.();
     } else {
         pendingScrollTarget = { navGen, scrollTop: snapshot.scrollTop };
         requestAnimationFrame(() => {
             if (navGen !== lookupNavigationGeneration) return;
             popupGeometry.setScrollTop(snapshot.scrollTop);
+            window.hoshiPostPopupScrollState?.();
             if (pendingScrollTarget?.navGen === navGen) pendingScrollTarget = null;
         });
     }
@@ -4377,12 +4725,16 @@ function handlePopupTap(target, clientX, clientY) {
     const kanjiTarget = target?.closest('.kanji-char');
     if (kanjiTarget) {
         const navigation = ++lookupNavigationGeneration;
+        closeSenseNavigator();
+        pendingSenseRedirect = navigation;
         const generation = renderGeneration;
         Promise.resolve(webkit.messageHandlers.kanjiRedirect.postMessage(kanjiTarget.textContent))
             .then((data) => {
                 if (!data || navigation !== lookupNavigationGeneration || generation !== renderGeneration) return;
                 redirectKanji(data);
                 webkit.messageHandlers.kanjiRedirectCommitted.postMessage(hostResultKey);
+            }).finally(() => {
+                if (pendingSenseRedirect === navigation) pendingSenseRedirect = null;
             });
         return true;
     }

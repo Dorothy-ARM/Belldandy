@@ -3544,6 +3544,15 @@ test('English sense directory supports monolingual 2-line display, standalone op
     currentScrollTop = 0;
     window.hoshiPopupGeometry.scrollByViewport(1, 1);
     assert.equal(currentScrollTop, 400, 'dict ending before destination top must not shrink downward page step');
+    document.documentElement.clientHeight = 63;
+    detailsBottom = 1200;
+    stickySummary.getBoundingClientRect = () => ({ top: 0, bottom: 35, height: 35 });
+    currentScrollTop = 50;
+    window.hoshiPopupGeometry.scrollByViewport(1);
+    assert.equal(currentScrollTop, 78, 'even a header taller than 40% must not hide a strip of text');
+    window.hoshiPopupGeometry.scrollByViewport(-1);
+    assert.equal(currentScrollTop, 50);
+    document.documentElement.clientHeight = 400;
 
     // 2. Monolingual 2-line display, clean searchBlob (no LEAKED_SUMMARY_TOKEN), and real popup-gestures.js isolation.
     const monoNavBtn = descendants(oaldMonoGroup).find(el => hasClass(el, 'sense-nav-btn'));
@@ -3582,9 +3591,19 @@ test('English sense directory supports monolingual 2-line display, standalone op
     dispatchWithCaptureAndBubble(firstRow, 'pointerup', { pointerType: 'touch', pointerId: 12, clientX: 50, clientY: 80 });
     dispatchWithCaptureAndBubble(scrollEl, 'wheel', { deltaY: 100 });
     assert.equal(currentScrollTop, 50, 'touch swipe and wheel inside directory must not scroll background popup');
+    window.hoshiPopupGeometry.scrollByViewport(1);
+    assert.equal(currentScrollTop, 50, 'programmatic paging must also respect the overlay');
 
     // After closing directory, real popup-gestures.js still works normally on the main popup!
     window.hoshiSenseNavigator.close();
+    assert.equal(docListeners.get('keydown').length, 0);
+    for (let i = 0; i < 12; i++) {
+        dispatchWithCaptureAndBubble(monoNavBtn, 'click');
+        assert.equal(docListeners.get('keydown').length, 1);
+        window.hoshiSenseNavigator.close();
+        assert.equal(docListeners.get('keydown').length, 0);
+        assert.equal(descendants(body).filter(el => hasClass(el, 'sense-nav-overlay')).length, 0);
+    }
     dispatchWithCaptureAndBubble(oaldMonoGroup, 'pointerdown', { pointerType: 'touch', pointerId: 13, clientX: 20, clientY: 200 });
     dispatchWithCaptureAndBubble(oaldMonoGroup, 'pointerup', { pointerType: 'touch', pointerId: 13, clientX: 160, clientY: 195 });
     assert.equal(swipeDismissCount, 1);
@@ -3642,4 +3661,489 @@ test('English sense directory supports monolingual 2-line display, standalone op
         outerWrapper,
     );
     assert.equal(scopedEntry.groupKey, 'verb', 'inner mw-entry without mw-fl must not cross into outer noun scope');
+});
+
+function sentenceCase(context, expression, text, hit, titles = [], extra = {}) {
+    const words = text.split(' ');
+    const entry = { expression, matched: words[hit], ...extra };
+    return context.senseSentenceHints(entry, titles.map(phraseTitle => ({ phraseTitle })), { words, hit });
+}
+
+test('separable objects, explicit slots and clause edges cannot manufacture a heading', () => {
+    const { context } = popupContext();
+    for (const [head, text, hit, title] of [
+        ['turn', 'turn this off', 0, 'turn off'],
+        ['pick', 'pick those up', 0, 'pick sth up'],
+        ['turn', 'he turned that off', 1, 'turn sb/sth off'],
+        ['take', 'take that book back', 0, 'take back'],
+        ['turn', 'turn that red light off', 0, 'turn sth off'],
+        ['look', 'we looked up to her', 1, 'look up to somebody'],
+        ['get', 'they got rid of it', 1, 'get rid of sth'],
+        ['stand', 'he stood up to them', 1, 'stand up to sb'],
+    ]) assert.equal(sentenceCase(context, head, text, hit, [title]).phrases.length, 1, text);
+    for (const [head, text, hit, title] of [
+        ['turn', 'turn left off broadway', 0, 'turn sth off'],
+        ['go', 'we go after they finish', 1, 'go after'],
+        ['look', 'look for she will come', 0, 'look for'],
+        ['take', 'take that he put back', 0, 'take back'],
+        ['turn', 'next turn that leads off broadway', 1, 'turn off'],
+        ['pick', 'pick it and go up', 0, 'pick sb/sth up'],
+        ['turn', 'she turned it off', 1, 'turn it off sth'],
+    ]) assert.equal(sentenceCase(context, head, text, hit, [title]).phrases.length, 0, text);
+});
+
+test('ambiguous inversion, attributive participles and lexical have do not get POS cues', () => {
+    const { context } = popupContext();
+    for (const [head, text, hit] of [
+        ['fish', 'can fish swim', 1],
+        ['light', 'can light travel faster', 1],
+        ['work', 'will work ever end', 1],
+        ['break', 'they have broken windows', 2],
+        ['set', 'we have set menus', 2],
+        ['run', 'there is running water', 2],
+        ['swim', 'his hobby is swimming', 3],
+        ['run', 'the can run', 2],
+    ]) assert.equal(sentenceCase(context, head, text, hit).pos, null, text);
+});
+
+test('sentence headings require the tapped occurrence, support inflections and favor the longest literal phrase', () => {
+    const { context } = popupContext();
+    for (const [head, text, hit, title] of [
+        ['run', 'she ran into him', 1, 'run into'],
+        ['take', 'he took off', 1, 'take off'],
+        ['keep', 'he kept up with us', 1, 'keep up with'],
+        ['make', 'making up excuses', 0, 'make up'],
+        ['run', 'on the run', 2, 'on the run'],
+        ['run', 'in the long run', 3, 'in the long run'],
+        ['run', 'she runs away from home', 1, 'run (away) from'],
+        ['run', 'running from the law', 0, 'run (away) from'],
+        ['lose', 'she lost her way', 1, 'lose one’s way'],
+        ['make', 'he made himself at home', 1, 'make oneself at home'],
+        ['run', 'i ran into a friend', 1, 'run into sb/sth'],
+        ['look', 'we looked after him', 1, 'look after somebody'],
+        ['pick', 'they picked her up', 1, 'pick (sb) up'],
+        ['pick', 'they picked up', 1, 'pick (sb) up'],
+        ['turn', 'turn the light off', 0, 'turn off'],
+        ['turn', 'turned the red light off', 0, 'turn sth off'],
+        ['turn', 'turn the light off', 0, 'turn off something'],
+        ['pick', 'picked up the phone', 0, 'pick sth up'],
+        ['pick', 'pick him up', 0, 'pick up'],
+        ['pick', 'pick him up', 0, 'pick someone up'],
+        ['put', 'put it on', 0, 'put somebody/something ↔ on'],
+    ]) {
+        const result = sentenceCase(context, head, text, hit, ['unrelated word', title]);
+        assert.deepEqual(Array.from(result.phrases, p => p.phraseTitle), [title], text + ' → ' + title);
+        assert.equal(result.pos, null);
+    }
+    const kept = sentenceCase(context, 'keep up with', 'we kept up with them', 1,
+        ['keep up', 'keep up with', 'keep up with'], { matched: 'Kept up with' });
+    assert.deepEqual(Array.from(kept.phrases, p => p.phraseTitle), ['keep up with', 'keep up with']);
+    const direct = sentenceCase(context, 'go down', 'prices went down', 1, ['go down'], { matched: 'went down' });
+    assert.equal(direct.phrases.length, 1, 'an explicit phrase lookup can confirm a directional heading');
+    for (const [head, text, hit, title] of [
+        ['run', 'run fast then run into him', 0, 'run into'],
+        ['run', 'run into him then run', 4, 'run into'],
+        ['pick', 'pick the big red box up', 0, 'pick up'],
+        ['pick', 'pick the big red box up', 0, 'pick sb/sth up'],
+        ['pick', 'pick very quickly up', 0, 'pick up'],
+        ['run', 'they ran', 1, 'run (away)'],
+        ['make', 'make it at home', 0, 'make oneself at home'],
+        ['lose', 'lose a way', 0, "lose one's way"],
+        ['go', 'going to kill', 0, 'go to somebody/something'],
+        ['get', 'got a good signal in', 0, 'get in'],
+        ['put', 'put it on the table', 0, 'put on'],
+        ['put', 'put it on the table', 0, 'put something on'],
+        ['stand', 'stood by the window', 0, 'stand by'],
+        ['look', 'they looked in the mirror', 1, 'look in'],
+        ['keep', 'you can keep it', 2, 'somebody can keep something'],
+        ['stand', 'stood up to shake hands', 0, 'stand up to somebody'],
+        ['come', 'came at once', 0, 'come at'],
+        ['go', 'went up the stairs', 0, 'go up'],
+        ['get', 'got about a hundred', 0, 'get about'],
+        ['go', 'what was going on', 2, 'go on (with you)'],
+        ['look', 'he looked up at her', 1, 'look up'],
+        ['take', 'take his eyes off the stage', 0, 'take off'],
+        ['come', 'time came for him to go', 1, 'come for somebody'],
+        ['get', 'you get a car', 1, 'you get'],
+        ['go', 'to go home', 1, 'to go'],
+    ]) assert.equal(sentenceCase(context, head, text, hit, [title]).phrases.length, 0, text);
+    for (const separator of [',', ';', ':', '.', '!', '?', 'and', 'but', 'or', 'who', 'whom', 'whose', 'which', 'that', 'when', 'because', 'while', 'if']) {
+        const result = sentenceCase(context, 'pick', 'pick him ' + separator + ' up', 0, ['pick up', 'pick sb/sth up']);
+        assert.equal(result.phrases.length, 0, separator);
+    }
+});
+
+test('sentence POS suggestion requires a consistent frame, and is silent for weak or missing evidence', () => {
+    const { context } = popupContext();
+    for (const [head, text, hit, expected] of [
+        ['run', 'they can run', 2, 'verb'],
+        ['run', 'we want to run', 3, 'verb'],
+        ['take', 'she has taken it', 2, 'verb'],
+        ['keep', 'he had kept it', 2, 'verb'],
+        ['make', 'he was making it', 2, 'verb'],
+        ['run', 'she is running', 2, 'verb'],
+        ['run', 'for a run', 2, 'noun'],
+        ['work', 'their work is done', 1, 'noun'],
+        ['run', 'run', 0, null],
+        ['run', 'to run', 1, null],
+        ['run', 'we object to run', 3, null],
+        ['work', 'going to work', 2, null],
+        ['run', 'the run time', 1, null],
+        ['run', 'the run goes on', 1, null],
+        ['light', 'the light blue sky', 1, null],
+        ['light', 'her light jacket', 1, null],
+        ['run', 'will running work', 1, null],
+        ['take', 'he has took', 2, null],
+        ['run', 'he has ran', 2, null],
+        ['run', 'the can run', 2, null],
+        ['run', 'the running water', 1, null],
+        ['work', 'i saw her work', 3, null],
+        ['run', 'they ran yesterday', 1, null],
+    ]) assert.equal(sentenceCase(context, head, text, hit).pos, expected, text);
+    const trace = { deinflectionTraceRows: [[{ name: 'irregular past participle' }]] };
+    assert.equal(sentenceCase(context, 'fly', 'they have flown', 2, [], trace).pos, 'verb');
+    assert.equal(sentenceCase(context, 'fly', 'flown yesterday', 0, [], trace).pos, null);
+    trace.deinflectionTraceRows.push([{ name: 'plural' }]);
+    assert.equal(sentenceCase(context, 'fly', 'they have flown', 2, [], trace).pos, null);
+    const entry = { expression: 'run', matched: 'run', deinflectionTraceRows: [[{ name: 'past' }]] };
+    for (const data of [null, {}, { words: ['run'], hit: 0 }, { words: ['can', 'run'], hit: -1 },
+        { words: ['can', 'run'], hit: 0 }, { words: ['can', 'jump'], hit: 1 }, { words: ['can', 'run!'], hit: 1 },
+        { words: ['run', ...Array(7).fill('up')], hit: 0 }]) {
+        const result = context.senseSentenceHints(entry, [], data);
+        assert.equal(result.pos, null);
+        assert.equal(result.phrases.length, 0);
+    }
+});
+
+test('headings stay within MW sibling blocks, COBUILD definitions, OPV, Collins and Longman scopes', () => {
+    const { context, document } = popupContext();
+    function tag(cls, ...children) {
+        const node = document.createElement('div');
+        node.setAttribute('data-sc-class', cls);
+        for (const child of children) node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+        return node;
+    }
+    const entry = (container, partOfSpeech = 'verb') => context.buildSenseNavEntry({ container, partOfSpeech }, null);
+    const independent = tag('oald-sense');
+    tag('oald-entry', tag('oald-sense', tag('oald-pos', 'noun')), independent);
+    assert.equal(entry(independent).groupKey, 'verb', 'a sibling cannot supply the POS');
+    const later = tag('mw-sense');
+    tag('mw-entry', tag('mw-fl', 'noun'), tag('mw-sense'), tag('mw-fl', 'verb'), later);
+    assert.equal(entry(later).groupKey, 'verb', 'respect the active POS, not the first label in the entry');
+    const first = tag('mw-sense'), second = tag('mw-sense');
+    tag('mw-dro', tag('mw-drp', 'go up'), tag('mw-vg', first), tag('mw-drp', 'go down'), tag('mw-vg', second));
+    assert.equal(entry(first).phraseTitle, 'go up');
+    assert.equal(entry(second).phraseTitle, 'go down');
+    const learner = tag('mw-sense', tag('mw-vi', tag('mw-dre', 'wrong example')));
+    tag('mw-dro', tag('mw-dro_line', tag('mw-dre', 'take off')), tag('mw-sblocks', learner));
+    assert.equal(entry(learner).phraseTitle, 'take off');
+    const phrase = tag('sensecat', tag('defgrp', tag('def', tag('rf', 'on the run'))));
+    assert.equal(entry(phrase, 'PHRASE').phraseTitle, 'on the run');
+    assert.equal(entry(phrase, 'verb').phraseTitle, '');
+    assert.equal(entry(tag('sensecat', tag('idmgrp', tag('idm', 'run for it')))).phraseTitle, 'run for it');
+    const opv = tag('opv-sense');
+    tag('opv-phrase-entry', tag('opv-phrase-heading', tag('opv-phrase', 'pick sb up')), opv);
+    assert.equal(entry(opv).phraseTitle, 'pick sb up');
+    const ld = tag('ld-sense', tag('ld-thesref', tag('ld-refhwd', 'wrong redirect')));
+    assert.equal(entry(ld).phraseTitle, '');
+    tag('ld-entry', tag('ld-head', tag('ld-hwd-wrap', tag('ld-hwd', 'look after'))), ld);
+    assert.equal(entry(ld).phraseTitle, 'look after');
+});
+
+function hintEntry(expression = 'run') {
+    const senses = Array.from({ length: 8 }, (_, i) => ({
+        sessionSenseId: 'g0:' + i, nodePath: [i], displayIndex: i + 1, partOfSpeech: i < 4 ? 'verb' : 'noun',
+    }));
+    const content = JSON.stringify(senses.map((_, i) => ({
+        tag: 'div', data: { class: 'oald-sense' }, content: [
+            ...(i >= 6 ? [{ tag: 'span', data: { class: 'oald-idiom-title' }, content: '♦ on the run' }] : []),
+            { tag: 'span', data: { class: 'oald-eng' }, content: 'meaning ' + i },
+        ],
+    })));
+    return {
+        expression, matched: expression, frequencies: [], pitches: [], rules: [],
+        glossaries: [{ dictionary: 'OALD', glossaryIndex: 0, definitionTags: 'v', senses, content }],
+    };
+}
+
+function hintPopup(request, options) {
+    const setup = popupContext(options);
+    const { context, document } = setup;
+    const { window } = context;
+    window.hoshiSelection.options = { language: 'en' };
+    window.HoshiAndroidPopup = { requestMessage: request };
+    window.usesSelectedSense = true;
+    window.dictionaryStyles = {};
+    const create = document.createElement;
+    document.createElement = tag => {
+        const node = create(tag);
+        Object.defineProperty(node, 'innerHTML', {
+            get() { return this.children.map(c => c.textContent || c.innerHTML).join(''); },
+            set(value) { if (value === '') this.children = []; },
+        });
+        return node;
+    };
+    const all = (node, cls) => descendants(node).filter(el => el.classList?.contains(cls));
+    const groups = () => all(setup.entriesContainer, 'glossary-group');
+    const controls = cls => all(document.body, 'sense-nav-' + cls);
+    const open = async (index = 0) => {
+        await flushAsyncWork();
+        window.hoshiSenseNavigator.openFor(groups()[index]);
+        await flushAsyncWork();
+    };
+    const click = node => node.dispatch('click', { preventDefault() {}, stopPropagation() {} });
+    return { ...setup, window, groups, controls, open, click, all };
+}
+
+test('context is lazy and dictionary-local, phrase jumps preserve All, scroll, duplicate previews and both exports', async () => {
+    const calls = [];
+    const setup = hintPopup((name, body) => {
+        calls.push([name, body.rootKey, body.resultKey]);
+        return { rootKey: 'root', words: ['on', 'the', 'run'], hit: 2 };
+    }, { htmlZoom: '2' });
+    const { window, context, groups, controls, click, open, all, document } = setup;
+    const entry = hintEntry();
+    const other = hintEntry().glossaries[0];
+    other.dictionary = 'Different';
+    other.glossaryIndex = 1;
+    other.content = other.content.replaceAll('on the run', 'in the long run');
+    entry.glossaries.push(other);
+    window.replacePopupResults(2, [entry, hintEntry()], null, null, false, 'root');
+    await flushAsyncWork(16);
+    assert.equal(calls.length, 0);
+    assert.equal(setup.searchTextContainer.hidden, true);
+    assert.equal(window.hoshiSenseNavigator.stateFor(groups()[0]).items, null);
+    click(all(groups()[0], 'sense-select-btn')[0]);
+    const getExport = () => JSON.stringify(context.ankiGlossaries(0));
+    const getPreview = () => JSON.stringify(context.duplicateValuesForEntry(entry, 0));
+    const before = getExport(), preview = getPreview();
+    assert.match(before, /meaning 0/);
+    const duplicates = setup.duplicateCheckMessages.length;
+    document.scrollingElement.scrollTop = 80;
+    await open();
+    assert.deepEqual(calls, [['englishSenseContext', 'root', 'root']]);
+    assert.equal(document.scrollingElement.scrollTop, 80);
+    assert.equal(controls('context')[0].hidden, false);
+    assert.equal(controls('context-label')[0].textContent, 'In this sentence');
+    assert.deepEqual(controls('phrase').map(b => b.textContent), ['on the run #7', '#8']);
+    assert.equal(controls('chip')[0].getAttribute('aria-pressed'), 'true');
+    assert.equal(controls('row').length, 8);
+    click(controls('phrase')[1]);
+    assert.equal(window.hoshiSenseNavigator.stateFor(groups()[0]).lastViewedSenseId, 'g0:7');
+    assert.equal(vm.runInContext('selectedSenses[0].senseId', context), 'g0:0');
+    assert.equal(getExport(), before);
+    assert.equal(getPreview(), preview);
+    assert.equal(setup.duplicateCheckMessages.length, duplicates);
+    assert.equal(setup.showNotesMessages.length, 0);
+    assert.equal(setup.mineEntryMessages.length, 0);
+    await context.showNotesAtIndex(0, 'format-sense');
+    assert.equal(JSON.stringify(setup.showNotesMessages[0].values), preview);
+    await open(1);
+    assert.equal(controls('phrase').length, 0);
+    await open(2);
+    assert.equal(calls.length, 2);
+    assert.equal(controls('phrase').length, 0);
+});
+
+test('deferred first entry keeps hints in the scroll area across theme changes and manual filtering', async () => {
+    let calls = 0;
+    const { window, document, controls, click, open } = hintPopup(() => {
+        calls++;
+        return { rootKey: 'root', words: ['on', 'the', 'run'], hit: 2 };
+    }, { htmlZoom: '2', getEntry: () => hintEntry() });
+    window.innerWidth = 100;
+    window.innerHeight = 63;
+    const css = fs.readFileSync(new URL('popup.css', popupSourceUrl), 'utf8');
+    const tiny = css.slice(css.indexOf('@media (max-height: 140px), (max-width: 180px)'));
+    assert.match(tiny, /summary\.dict-label\s*\{[^}]*zoom:\s*var\(--hoshi-sense-nav-unzoom/);
+    assert.match(tiny, /\.sense-nav-btn\s*\{[^}]*max-width:\s*100%/);
+    window.replacePopupResults(1, [], null, null, false, 'root');
+    await flushAsyncWork();
+    assert.equal(calls, 0);
+    await open();
+    const banner = controls('context')[0];
+    const scroll = controls('scroll')[0];
+    assert.equal(banner.parentElement, scroll);
+    assert.ok(scroll.children.indexOf(banner) < scroll.children.indexOf(controls('chips')[0]));
+    for (const [darkMode, eInkMode] of [[true, false], [false, true], [false, false]]) {
+        window.setHoshiPopupTheme({ darkMode, eInkMode });
+        assert.equal(document.documentElement.dataset.hoshiEinkMode, String(eInkMode));
+        assert.equal(controls('context')[0], banner);
+        assert.equal(banner.hidden, false);
+        assert.equal(controls('row').length, 8);
+    }
+    click(controls('chip').find(button => button.dataset.group === 'verb'));
+    assert.equal(banner.hidden, true);
+    click(controls('chip')[0]);
+    assert.equal(banner.hidden, false);
+    assert.equal(calls, 1);
+});
+
+test('a long phrasal entry starts compact and exposes every sense on demand', async () => {
+    const { window, controls, open, click, groups } = hintPopup(
+        () => ({ rootKey: 'r', words: ['on', 'the', 'run'], hit: 2 }),
+    );
+    const entry = hintEntry();
+    const item = entry.glossaries[0];
+    const nodes = JSON.parse(item.content);
+    item.content = JSON.stringify(nodes.map(() => nodes[7]));
+    window.replacePopupResults(1, [entry], null, null, false, 'r');
+    await open();
+    assert.equal(controls('phrase')[3].textContent, '+5');
+    click(controls('phrase')[3]);
+    assert.equal(controls('phrase').length, 8);
+    click(controls('phrase')[7]);
+    assert.equal(window.hoshiSenseNavigator.stateFor(groups()[0]).lastViewedSenseId, 'g0:7');
+});
+
+test('suggestion is a chip cue only and vanishes with a bare, mismatched or non-English lookup', async () => {
+    let reply = { rootKey: 'r', words: ['can', 'run'], hit: 1 };
+    const { window, controls, open, click, context } = hintPopup(() => reply);
+    window.replacePopupResults(1, [hintEntry()], null, null, false, 'r');
+    await open();
+    const suggested = controls('chip').filter(b => b.dataset.suggested);
+    assert.equal(suggested.length, 1);
+    assert.equal(suggested[0].dataset.group, 'verb');
+    assert.equal(suggested[0].getAttribute('aria-pressed'), 'false');
+    assert.match(suggested[0].getAttribute('aria-label'), /Suggested by sentence/);
+    assert.equal(controls('row').length, 8);
+    assert.equal(vm.runInContext('selectedSenses[0]', context), undefined);
+    click(suggested[0]);
+    assert.equal(controls('row').length, 4);
+    for (const value of [null, { rootKey: 'other', words: ['can', 'run'], hit: 1 },
+        { rootKey: 'r', words: ['can', 'jump'], hit: 1 }, { rootKey: 'r', words: ['run'], hit: 0 }]) {
+        reply = value;
+        window.replacePopupResults(1, [hintEntry()], null, null, false, 'r');
+        await open();
+        assert.ok(controls('chip').every(b => !b.dataset.suggested));
+        assert.equal(controls('context')[0].hidden, true);
+        assert.equal(controls('row').length, 8);
+    }
+    window.hoshiSelection.options.language = 'ja';
+    reply = { rootKey: 'r', words: ['can', 'run'], hit: 1 };
+    await open();
+    assert.ok(controls('chip').every(b => !b.dataset.suggested));
+});
+
+test('only the original root requests hints through back/forward, same-headword redirects and kanji', async () => {
+    const requests = [];
+    let finish;
+    const { context, window, controls, open } = hintPopup((name, body) => {
+        requests.push([body.rootKey, body.resultKey]);
+        return { rootKey: 'r', words: ['on', 'the', 'run'], hit: 2 };
+    }, { lookupRedirect: () => new Promise(resolve => { finish = resolve; }) });
+    window.replacePopupResults(1, [hintEntry()], null, null, false, 'r');
+    const redirect = context.lookupRedirect('run', result => context.redirect(1, 0, null, result.firstEntry, result.resultKey));
+    await open();
+    assert.equal(requests.length, 0, 'no hint while a redirect is outstanding');
+    finish(redirectReply(hintEntry(), 'next'));
+    await redirect;
+    await open();
+    assert.equal(requests.length, 0);
+    assert.equal(controls('phrase').length, 0);
+    window.navigateBack();
+    await open();
+    assert.equal(window.hoshiSenseNavigator.resultKey(), 'next', 'scroll state always identifies the native result');
+    assert.deepEqual(requests, [['r', 'next']]);
+    assert.equal(controls('phrase').length, 2);
+    window.navigateForward();
+    await open();
+    assert.equal(controls('phrase').length, 0);
+    assert.equal(requests.length, 1);
+    window.navigateBack();
+    context.redirectKanji({ character: '星', entries: [] });
+    assert.equal(context.snapshot().senseRootKey, null);
+    window.navigateBack();
+    await open();
+    assert.equal(controls('phrase').length, 2);
+    window.navigateForward();
+    assert.equal(context.snapshot().senseRootKey, null);
+    window.resetPopupResults();
+    assert.equal(context.snapshot().senseRootKey, null);
+    window.navigateBack();
+    assert.equal(window.entryCount, 0);
+});
+
+test('term keys and pending term moves cannot scroll behind a directory', async () => {
+    const { context, window, open } = hintPopup(() => null);
+    window.replacePopupResults(2, [hintEntry(), hintEntry('other')], null, null, false, 'r');
+    const moves = [];
+    context.recordMove = direction => moves.push(direction);
+    vm.runInContext('popupTermNavigator.navigate = recordMove', context);
+    await open();
+    window.navigatePopupTerm('next');
+    assert.deepEqual(moves, []);
+    window.hoshiSenseNavigator.close();
+    window.navigatePopupTerm('next');
+    assert.deepEqual(moves, ['next']);
+});
+
+test('a redirect with unchanged scroll offset reports the new result key without a DOM scroll event', () => {
+    const { context, window, document } = hintPopup(() => null);
+    const reports = [];
+    window.replacePopupResults(1, [hintEntry()], 'run into town', 0, false, 'root');
+    document.scrollingElement.scrollTop = 30;
+    window.hoshiPostPopupScrollState = () => reports.push([window.hoshiSenseNavigator.resultKey(), document.scrollingElement.scrollTop]);
+    context.redirect(1, 30, null, hintEntry('town'), 'town');
+    assert.deepEqual(reports.at(-1), ['town', 30]);
+    reports.length = 0;
+    window.navigateBack();
+    assert.deepEqual(reports.at(-1), ['town', 30]);
+});
+
+test('a detached summary long press cannot select a glossary on replacement or history restore', async () => {
+    const { context, window, groups, all } = hintPopup(() => null);
+    window.replacePopupResults(1, [hintEntry()], null, null, false, 'root');
+    await flushAsyncWork();
+    let finish;
+    context.setTimeout = callback => { finish = callback; };
+    const summary = all(groups()[0], 'dict-label')[0];
+    summary.dispatch('pointerdown');
+    context.redirect(1, 0, null, hintEntry('jump'), 'next');
+    finish();
+    assert.equal(vm.runInContext('selectedDictionaries[0]', context), undefined);
+    window.navigateBack();
+    assert.equal(vm.runInContext('selectedDictionaries[0]', context), undefined);
+});
+
+test('pending kanji and failed term redirects suspend hints without losing the original result', async () => {
+    let resolveKanji;
+    const { context, window, open, controls } = hintPopup(
+        () => ({ rootKey: 'r', words: ['on', 'the', 'run'], hit: 2 }),
+        { kanjiResult: () => new Promise(resolve => { resolveKanji = resolve; }) },
+    );
+    window.replacePopupResults(1, [hintEntry()], null, null, false, 'r');
+    await open();
+    const target = new FakeElement(['.kanji-char']);
+    target.textContent = '星';
+    context.handlePopupTap(target, 0, 0);
+    assert.equal(window.hoshiSenseNavigator.isOpen(), false);
+    await open();
+    assert.equal(controls('phrase').length, 0);
+    resolveKanji(null);
+    await flushAsyncWork();
+    await open();
+    assert.equal(controls('phrase').length, 2);
+    await context.lookupRedirect('unlisted', () => assert.fail('no term result'));
+    await open();
+    assert.equal(controls('phrase').length, 2);
+});
+
+test('late bridge replies cannot decorate detached or superseded directories', async () => {
+    for (const action of ['replace', 'reset', 'redirect', 'kanji', 'reopen']) {
+        const replies = [];
+        const { context, window, controls, open } = hintPopup(() => new Promise(resolve => replies.push(resolve)));
+        window.replacePopupResults(1, [hintEntry()], null, null, false, 'r');
+        await open();
+        const previous = controls('context')[0];
+        if (action === 'replace') window.replacePopupResults(1, [hintEntry()], null, null, false, 'new');
+        if (action === 'reset') window.resetPopupResults();
+        if (action === 'redirect') context.redirect(1, 0, null, hintEntry('jump'), 'latest');
+        if (action === 'kanji') context.redirectKanji({ character: '星', entries: [] });
+        if (action !== 'kanji' && action !== 'reset') await open();
+        replies[0]({ rootKey: 'r', words: ['on', 'the', 'run'], hit: 2 });
+        await flushAsyncWork();
+        assert.equal(previous.children.length, 0, action);
+        assert.equal(controls('phrase').length, 0, action);
+    }
 });

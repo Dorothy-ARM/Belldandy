@@ -179,7 +179,7 @@ internal fun DictionarySearchView(
     var searchBarHeightPx by remember { mutableIntStateOf(0) }
     val searchBarBottomDp = with(density) { searchBarHeightPx.toDp().value.toDouble() }
     var pullDistancePx by remember(session, session.rendererVersion) { mutableFloatStateOf(0f) }
-    var rootSenseNavOpen by remember(session, session.rendererVersion) { mutableStateOf(false) }
+    var englishScroll by remember(session, session.rendererVersion) { mutableStateOf<EnglishRootScroll?>(null) }
     var localFocusRequestKey by remember { mutableIntStateOf(0) }
     val initialFocusRequestKey = remember { focusRequestKey }
     var suppressAutomaticFocus by remember {
@@ -283,6 +283,7 @@ internal fun DictionarySearchView(
         )
     }
     val rootContent = uiState.rootContent.takeIf { uiState.hasLookupContent }
+    val currentScroll = englishScroll?.takeIf { it.key == rootContent?.contentKey }
     val iframePayloads = remember(
         rootContent,
         uiState.sentenceOffset,
@@ -332,13 +333,9 @@ internal fun DictionarySearchView(
             keyboardController?.hide()
         }
     }
-    LaunchedEffect(uiState.rootContent?.contentKey, uiState.hasLookupContent) {
-        rootSenseNavOpen = false
-    }
     val runLookup = {
         childHistories = emptyMap()
         rootIframeAtTop = true
-        rootSenseNavOpen = false
         searchViewModel.runLookup()
     }
     LaunchedEffect(focusRequestKey) {
@@ -357,7 +354,6 @@ internal fun DictionarySearchView(
             session.profileId = profileState.effectiveProfile.id
             childHistories = emptyMap()
             rootIframeAtTop = true
-            rootSenseNavOpen = false
             pullDistancePx = 0f
         }
         searchViewModel.onEffectiveProfileChanged(profileState.effectiveProfile.id, profileState.effectiveProfile.dictionaryLanguageId)
@@ -370,7 +366,6 @@ internal fun DictionarySearchView(
         }
         childHistories = emptyMap()
         rootIframeAtTop = true
-        rootSenseNavOpen = false
         pullDistancePx = 0f
         searchViewModel.applyExternalLookup(request.query, profile)
         when (dictionaryExternalLookupFocus(request.query)) {
@@ -581,6 +576,11 @@ internal fun DictionarySearchView(
                     )
                 }
             }
+            is ReaderLookupPopupBridgeMessage.EnglishSenseContext -> {
+                val state = searchViewModel.uiState.value
+                val context = state.rootContent?.englishSenseContextJson(message, state.lastQuery)
+                replyIframeMessage(message.popupId, message.messageId, context ?: "null")
+            }
             is ReaderLookupPopupBridgeMessage.GetEntry -> {
                 val entryJson = searchViewModel.entryJsonForPopup(message.popupId, message.resultKey, message.index)
                 replyIframeMessage(
@@ -606,9 +606,11 @@ internal fun DictionarySearchView(
                 }
             }
             is ReaderLookupPopupBridgeMessage.ScrollState -> {
-                if (message.popupId == DictionarySearchRootPopupId) {
+                val content = searchViewModel.uiState.value.rootContent ?: return
+                if (content.dictionaryLanguageId == ContentLanguageProfile.EnglishLanguageId) {
+                    content.englishRootScroll(message)?.let { englishScroll = it }
+                } else if (message.popupId == DictionarySearchRootPopupId && message.resultKey == null) {
                     rootIframeAtTop = message.atTop
-                    rootSenseNavOpen = message.senseNavOpen
                 }
             }
             is ReaderLookupPopupBridgeMessage.HistoryNavigated -> {
@@ -643,7 +645,7 @@ internal fun DictionarySearchView(
                     isActive = isActive,
                     callbackHolder = readerPopupBridgeHolder,
                     resourceHandler = readerPopupResourceHandler,
-                    rootAtTop = rootIframeAtTop,
+                    rootAtTop = currentScroll?.atTop ?: rootIframeAtTop,
                     popupFrames = iframePayloads,
                     onPullStarted = { keyboardController?.hide() },
                     onPullDistance = { distance -> pullDistancePx = distance },
@@ -670,7 +672,7 @@ internal fun DictionarySearchView(
                             backCount = uiState.backCount,
                             forwardCount = uiState.forwardCount,
                             canStart = { position ->
-                                !rootSenseNavOpen && dictionarySearchHistorySwipeGestureCanStart(
+                                currentScroll?.navOpen != true && dictionarySearchHistorySwipeGestureCanStart(
                                     popups = iframePayloads,
                                     x = with(density) { position.x.toDp().value.toDouble() },
                                     y = with(density) { position.y.toDp().value.toDouble() },

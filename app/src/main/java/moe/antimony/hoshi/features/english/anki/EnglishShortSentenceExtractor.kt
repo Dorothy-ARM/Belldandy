@@ -61,6 +61,9 @@ internal object EnglishShortSentenceExtractor {
         val tokens = tokenize(sentence)
         val totalWords = tokens.size
         if (totalWords < MIN_TRIGGER_WORDS) return ""
+        // A redirect can match a unique substring of an unrelated word in the original sentence.
+        if (tokens.any { (it.start < matchStart && matchStart < it.end) ||
+                (it.start < matchEnd && matchEnd < it.end) }) return ""
         val maxWords = maxWordsFor(totalWords)
 
         val quotePairs = findQuotePairs(sentence)

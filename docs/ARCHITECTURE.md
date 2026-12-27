@@ -196,7 +196,7 @@ Names without an extension are searchable types, not necessarily filenames.
   The effective profile language travels with the in-memory Anki snapshot, never the settings file.
   English Lapis and Lapis-EN defaults leave furigana and pitch empty and use IPA,
   raw popup text or the selected sense, and `{short-sentence}` for `ShortSentence`
-  (leaving it empty when short or ambiguous, and keeping preview/duplicate keys aligned
+  (leaving it empty when short, ambiguous or matched inside another word, and keeping preview/duplicate keys aligned
   with mining via `withAnkiMiningContextMetadata`). Explicit English Lapis-EN selection replaces
   only empty mappings or an upstream built-in preset, preserving deliberately cleared fields
   on `Lapis-EN` even across note-type switches. English popup formats describe
@@ -1336,10 +1336,20 @@ and copying an asset snapshot creates independent template caches.
   English `popup.js` lazily indexes per-dictionary sense anchors (`≡ N` when a dictionary
   section has at least 8 senses) for an on-demand quick-jump overlay that filters by normalized
   part of speech / idiom / phrasal group and keywords without altering `selectedSenses` or
-  Anki exports; while open, the overlay locks popup scrolling and reports `atTop = false` and
-  `senseNavOpen = true` through `scrollState` so `DictionarySearchView` pull-reset and history
-  swipe gestures stay suppressed, and `scrollByViewport` deducts sticky-header occlusion on
-  reduced-motion page turns.
+  Anki exports. Opening a directory for the initial English result's first entry requests
+  `englishSenseContext`. Reader, Dictionary and Process Text only serve the root popup,
+  checking its ID, current host result key and original root key. `EnglishSenseWindow`
+  takes up to six whole words on either side of the UTF-16 hit, stopping at punctuation,
+  unsupported word forms or paragraph breaks. Reader uses the selected occurrence.
+  Dictionary and Process Text use the start of the original query, independently of
+  source-strip mining offsets. The request never populates `sourceText`.
+  History restores the root key separately from the host key. Redirects, replacement and
+  closure invalidate outstanding hints. The directory matches its own phrase headings first,
+  then falls back to a POS chip cue without scrolling, filtering or selecting a sense.
+  While open, the overlay blocks background paging and term navigation. English `scrollState`
+  carries the host result key, `atTop = false` and `senseNavOpen = true` while open.
+  `DictionarySearchView` ties pull-reset and history swipe suppression to the displayed root
+  until it is replaced. Reduced-motion page turns deduct the visible sticky header.
   `popup.js` derives escaped HTML ruby and bracketed readings from the same
   segments. Duplicate checks and Show Notes share the first-field preview and
   mining context. First-field previews and card creation resolve both selected

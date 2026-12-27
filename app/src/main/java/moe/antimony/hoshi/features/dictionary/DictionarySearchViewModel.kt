@@ -378,6 +378,7 @@ internal class DictionarySearchViewModel : ViewModel {
             .getOrElse { return null }
         if (results.isEmpty()) return null
         return DictionarySearchRootContent(
+            originalKey = state.rootContent?.senseRootKey,
             dictionaryLanguageId = state.lookupProfile?.dictionaryLanguageId ?: dictionaryLanguageId,
             results = results,
             sourceText = state.lastQuery.takeIf { it.isNotBlank() },

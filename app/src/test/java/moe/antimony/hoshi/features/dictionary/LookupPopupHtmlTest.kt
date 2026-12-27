@@ -225,6 +225,7 @@ class LookupPopupHtmlTest {
         assertTrue(enHtml.contains("var navOpen = Boolean(window.hoshiSenseNavigator?.isOpen?.());"))
         assertTrue(enHtml.contains("atTop: !navOpen && scrollTop <= 1"))
         assertTrue(enHtml.contains("senseNavOpen: navOpen"))
+        assertTrue(enHtml.contains("resultKey: window.hoshiSenseNavigator?.resultKey()"))
         assertTrue(enHtml.contains("--hoshi-sense-nav-zoom: 0.63;"))
         assertTrue(enHtml.contains("--hoshi-sense-nav-unzoom: 0.5;"))
         assertFalse(jaHtml.contains("hoshiSenseNavigator"))

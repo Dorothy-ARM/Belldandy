@@ -24,6 +24,16 @@ class EnglishShortSentenceExtractorTest {
     }
 
     @Test
+    fun refusesAUniqueSubstringOfAnotherWordAfterRedirect() {
+        val sentence = "Although the weather was getting worse and everyone else had already returned home, " +
+            "she refused to abandon her search for the missing child."
+        assertEquals("", EnglishShortSentenceExtractor.extractHtml(sentence, "arch", null))
+        assertEquals("", EnglishShortSentenceExtractor.extractHtml(sentence, "miss", sentence.indexOf("missing")))
+        assertEquals("She refused to abandon her <b>search</b> for the missing child.",
+            EnglishShortSentenceExtractor.extractHtml(sentence, "search", null))
+    }
+
+    @Test
     fun leavesShortSentencesUnder22WordsEmpty() {
         val shortSentence =
             "Although the weather was getting worse, she refused to abandon her search for the missing child."

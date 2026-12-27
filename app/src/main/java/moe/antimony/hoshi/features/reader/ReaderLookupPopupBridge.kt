@@ -301,6 +301,14 @@ internal sealed class ReaderLookupPopupBridgeMessage {
         val resultKey: String,
     ) : ReaderLookupPopupBridgeMessage()
 
+    // The native host keeps the latest committed key even when the iframe is viewing history.
+    data class EnglishSenseContext(
+        override val popupId: String,
+        override val messageId: String,
+        val resultKey: String,
+        val rootKey: String,
+    ) : ReaderLookupPopupBridgeMessage()
+
     data class GetEntry(
         override val popupId: String,
         override val messageId: String?,
@@ -324,6 +332,7 @@ internal sealed class ReaderLookupPopupBridgeMessage {
         val atTop: Boolean,
         val scrollTop: Double,
         val senseNavOpen: Boolean = false,
+        val resultKey: String? = null,
     ) : ReaderLookupPopupBridgeMessage()
 
     data class HistoryNavigated(
@@ -437,6 +446,14 @@ internal sealed class ReaderLookupPopupBridgeMessage {
                     messageId = messageId,
                     resultKey = payload.string("body") ?: return null,
                 )
+                "englishSenseContext" -> {
+                    val body = payload.obj("body") ?: return null
+                    EnglishSenseContext(
+                        popupId, messageId ?: return null,
+                        body.string("resultKey") ?: return null,
+                        body.string("rootKey") ?: return null,
+                    )
+                }
                 "getEntry" -> {
                     val body = payload.obj("body") ?: return null
                     GetEntry(
@@ -456,6 +473,7 @@ internal sealed class ReaderLookupPopupBridgeMessage {
                         atTop = body.boolean("atTop") ?: return null,
                         scrollTop = body.double("scrollTop") ?: return null,
                         senseNavOpen = body.boolean("senseNavOpen") ?: false,
+                        resultKey = body.string("resultKey"),
                     )
                 }
                 "historyNavigated" -> {

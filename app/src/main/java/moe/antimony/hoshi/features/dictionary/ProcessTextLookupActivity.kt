@@ -515,6 +515,10 @@ private fun ProcessTextLookupOverlay(
                         )
                     )
                 }
+                is ReaderLookupPopupBridgeMessage.EnglishSenseContext -> {
+                    val context = popups.firstOrNull().englishSenseContextJson(message, processText = true)
+                    replyIframeMessage(message.popupId, message.messageId, context)
+                }
                 is ReaderLookupPopupBridgeMessage.GetEntry -> {
                     val entryJson = popupById(message.popupId)?.takeIf { it.resultKey == message.resultKey }?.entryJson(message.index)
                     replyIframeMessage(

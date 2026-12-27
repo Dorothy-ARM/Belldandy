@@ -752,6 +752,7 @@ html[data-hoshi-eink-mode="true"] .sense-select-btn {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
+    overflow-anchor: none;
     overscroll-behavior: contain;
     touch-action: pan-y;
     zoom: var(--hoshi-sense-nav-zoom, 1);
@@ -786,6 +787,52 @@ html[data-hoshi-eink-mode="true"] .sense-select-btn {
 
 .sense-nav-search-input:focus {
     border-color: var(--accent-color, #1a73e8);
+}
+
+.sense-nav-context {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--light-border-color, rgba(128, 128, 128, 0.2));
+    font: 500 11px/1.25 sans-serif;
+    overflow-wrap: anywhere;
+}
+
+.sense-nav-context[hidden] {
+    display: none;
+}
+
+.sense-nav-phrase {
+    appearance: none;
+    min-width: 0;
+    max-width: 100%;
+    padding: 3px 6px;
+    border: 1px solid var(--medium-border-color, rgba(128, 128, 128, 0.45));
+    border-radius: 5px;
+    background: var(--background-color-dark1, rgba(128, 128, 128, 0.12));
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    touch-action: manipulation;
+    cursor: pointer;
+}
+
+.sense-nav-phrase:active {
+    border-color: currentColor;
+}
+
+.sense-nav-chip[data-suggested="true"]::before {
+    content: "";
+    display: inline-block;
+    width: 0.45em;
+    height: 0.45em;
+    margin-inline-end: 0.35em;
+    vertical-align: 0.12em;
+    border-radius: 50%;
+    background: currentColor;
 }
 
 .sense-nav-chips {
@@ -939,6 +986,7 @@ html[data-hoshi-eink-mode="true"] .sense-select-btn {
 }
 
 html[data-hoshi-eink-mode="true"] .sense-nav-btn,
+html[data-hoshi-eink-mode="true"] .sense-nav-phrase,
 html[data-hoshi-eink-mode="true"] .sense-nav-chip,
 html[data-hoshi-eink-mode="true"] .sense-nav-icon-btn,
 html[data-hoshi-eink-mode="true"] .sense-nav-search-input,
@@ -968,6 +1016,20 @@ html[data-hoshi-eink-mode="true"] .glossary-group[open][data-has-sense-nav="true
 }
 
 @media (max-height: 140px), (max-width: 180px) {
+    .glossary-group[data-has-sense-nav="true"] > summary.dict-label {
+        zoom: var(--hoshi-sense-nav-unzoom, 1);
+        gap: 0;
+        padding: 1px 0;
+    }
+
+    .sense-nav-btn {
+        min-height: 18px;
+        max-width: 100%;
+        padding: 1px 3px;
+        font-size: 10px;
+        white-space: nowrap;
+    }
+
     .sense-nav-header,
     .sense-nav-scroll {
         zoom: var(--hoshi-sense-nav-unzoom, 1);
@@ -1001,6 +1063,15 @@ html[data-hoshi-eink-mode="true"] .glossary-group[open][data-has-sense-nav="true
         font-size: 11px;
     }
 
+    .sense-nav-context {
+        font-size: 10px;
+    }
+
+    .sense-nav-phrase {
+        padding: 1px 4px;
+    }
+
+    .sense-nav-context,
     .sense-nav-chips {
         padding: 3px 5px;
         gap: 3px;
