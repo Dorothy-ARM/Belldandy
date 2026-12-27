@@ -141,6 +141,17 @@ data class EnglishAnkiMiningPayload(
     }
 }
 
+internal const val ShortSentenceSourceKey = "shortSentenceSource"
+internal const val ShortSentenceMatchedKey = "shortSentenceMatched"
+internal const val ShortSentenceOffsetKey = "shortSentenceOffset"
+
+internal fun Map<String, String>.withAnkiMiningContextMetadata(context: AnkiMiningContext): Map<String, String> =
+    this.withAnkiMiningContext(context) + mapOf(
+        ShortSentenceSourceKey to context.sentence,
+        ShortSentenceMatchedKey to get("{sentence}").orEmpty(),
+        ShortSentenceOffsetKey to (context.sentenceOffset?.toString().orEmpty()),
+    )
+
 internal object EnglishAnkiHandlebarRenderer {
     private val handlebarRegex = Regex("\\{[^}]*\\}")
     private val tagValueWhitespaceRegex = Regex("[\\p{Z}\\u0009-\\u000D\\u0085]+")
@@ -156,6 +167,11 @@ internal object EnglishAnkiHandlebarRenderer {
         val parts = clozeParts(matched, context)
         return mapOf(
             "{sentence}" to parts.sentence,
+            "{short-sentence}" to EnglishShortSentenceExtractor.extractHtml(
+                context.sentence,
+                matched,
+                context.sentenceOffset,
+            ),
             "{document-title}" to context.documentTitle.orEmpty(),
             "{cloze-prefix}" to parts.prefix,
             "{cloze-body}" to parts.body,
@@ -169,29 +185,61 @@ internal object EnglishAnkiHandlebarRenderer {
         values: Map<String, String>,
         fallback: String,
         selectedGlossaryFallback: String = "",
+        includeShortSentence: Boolean = true,
         loadTermDictionaries: () -> List<AnkiTermDictionary>,
     ): Map<String, String> {
-        val previewGlossary = "{selected-glossary}" in values
-        val previewSense = "{selected-sense}" in values || PopupSelectionToken in values
-        if (!previewSense && !previewGlossary && (!values[PopupSelectionToken].isNullOrEmpty() || !isFallback(fallback))) return values
-        val payload = values["selectionDetails"]?.let { runCatching { EnglishAnkiMiningPayload.fromJson(it) }.getOrNull() }
+        val enrichedValues = if (includeShortSentence && "{short-sentence}" !in values) {
+            val shortSentence = when {
+                ShortSentenceSourceKey in values -> EnglishShortSentenceExtractor.extractHtml(
+                    sentence = values[ShortSentenceSourceKey].orEmpty(),
+                    matched = values[ShortSentenceMatchedKey].orEmpty(),
+                    sentenceOffset = values[ShortSentenceOffsetKey]?.toIntOrNull(),
+                )
+                "{cloze-prefix}" in values && "{cloze-body}" in values && "{cloze-suffix}" in values -> {
+                    val prefix = values["{cloze-prefix}"].orEmpty()
+                    val body = values["{cloze-body}"].orEmpty()
+                    val suffix = values["{cloze-suffix}"].orEmpty()
+                    // Without explicit offset metadata, refuse ambiguous first-occurrence guesses so preview
+                    // stays consistent with mining's strict duplicate-match guard.
+                    if (body.isEmpty() || (!prefix.contains(body) && suffix.contains(body))) {
+                        ""
+                    } else {
+                        EnglishShortSentenceExtractor.extractHtmlFromRange(
+                            sentence = prefix + body + suffix,
+                            matchStart = prefix.length,
+                            matchEnd = prefix.length + body.length,
+                        )
+                    }
+                }
+                else -> null
+            }
+            if (shortSentence != null) values + ("{short-sentence}" to shortSentence) else values
+        } else {
+            values
+        }
+        val previewGlossary = "{selected-glossary}" in enrichedValues
+        val previewSense = "{selected-sense}" in enrichedValues || PopupSelectionToken in enrichedValues
+        if (!previewSense && !previewGlossary && (!enrichedValues[PopupSelectionToken].isNullOrEmpty() || !isFallback(fallback))) {
+            return enrichedValues
+        }
+        val payload = enrichedValues["selectionDetails"]?.let { runCatching { EnglishAnkiMiningPayload.fromJson(it) }.getOrNull() }
         val dictionaries by lazy { loadTermDictionaries() }
         fun resolve(token: String): String? {
             if (!isFallback(token)) return ""
-            values[token]?.let { return it }
+            enrichedValues[token]?.let { return it }
             if (payload == null || token.previewInput() == AnkiPreviewInput.None) return null
             val order = if (payload.singleGlossaries.isEmpty() || !token.needsDictionaryOrder()) emptyList() else dictionaries
             return directValue(token, payload, AnkiMiningContext(""), order)
         }
-        return values.toMutableMap().apply {
-            if (values[PopupSelectionToken].isNullOrEmpty() && isFallback(fallback)) {
+        return enrichedValues.toMutableMap().apply {
+            if (enrichedValues[PopupSelectionToken].isNullOrEmpty() && isFallback(fallback)) {
                 val value = resolve(fallback)
                 if (value == null) remove(PopupSelectionToken) else put(PopupSelectionToken, value)
             }
             if (previewSense) {
                 // Read the original selection, never a value resolved through the popup fallback.
                 for (token in senseTokens) {
-                    put(token, senseValue(token, values[PopupSelectionToken].orEmpty(), payload?.selectedSenseHtml.orEmpty()))
+                    put(token, senseValue(token, enrichedValues[PopupSelectionToken].orEmpty(), payload?.selectedSenseHtml.orEmpty()))
                 }
             }
             if (previewGlossary) {
@@ -363,6 +411,11 @@ internal object EnglishAnkiHandlebarRenderer {
             "{selected-glossary-brief-fallback}" -> stripGlossaryHeaders(payload.selectedGlossaryOrFallback())
             "{selected-glossary-no-dictionary-fallback}" -> stripDictionaryName(payload.selectedGlossaryOrFallback())
             "{sentence}" -> clozeParts(payload.matched, context).sentence
+            "{short-sentence}" -> EnglishShortSentenceExtractor.extractHtml(
+                context.sentence,
+                payload.matched,
+                context.sentenceOffset,
+            )
             "{cloze-prefix}" -> clozeParts(payload.matched, context).prefix
             "{cloze-body}" -> clozeParts(payload.matched, context).body
             "{cloze-suffix}" -> clozeParts(payload.matched, context).suffix

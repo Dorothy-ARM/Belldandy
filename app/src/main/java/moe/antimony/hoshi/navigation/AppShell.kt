@@ -649,6 +649,9 @@ private fun SettingsDetailDestination(
             onSasayakiSettingsChange = onSasayakiSettingsChange,
             fontManager = readerFontManager,
             onClose = onClose,
+            isEnglishProfile = profileState.effectiveContentLanguageProfile.dictionaryLanguageId ==
+                moe.antimony.hoshi.content.ContentLanguageProfile.EnglishLanguageId,
+            profileId = profileState.effectiveProfile.id,
             modifier = Modifier.fillMaxSize(),
         )
         SettingsDetailSection.Behavior -> ReaderBehaviorScreen(

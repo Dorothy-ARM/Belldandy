@@ -1510,3 +1510,103 @@ test('English selection handles NFD combining marks across hyphens/apostrophes a
     assert.equal(joined.sentence, 'First line continues here.');
     assert.equal(joined.sentenceOffset, 'First line '.length);
 });
+
+test('English sentence extraction keeps quoted questions, exclamations, and ellipses attached to dialogue tags', () => {
+    for (const [text, target, expected] of [
+        ['“Are you sure?” she whispered.', 'whispered', '“Are you sure?” she whispered.'],
+        ['“Are you sure?” she whispered.', 'sure', '“Are you sure?” she whispered.'],
+        ['“Shoo!” said Mr. Dursley loudly.', 'said', '“Shoo!” said Mr. Dursley loudly.'],
+        ['‘What?’ asked Ron.', 'asked', '‘What?’ asked Ron.'],
+        ['“Wait!” she cried, “don’t go!”', 'cried', '“Wait!” she cried, “don’t go!”'],
+        ['“What?!” she gasped.', 'gasped', '“What?!” she gasped.'],
+        ['“What?!” she gasped.', 'What', '“What?!” she gasped.'],
+        ['“Really?!” Harry asked.', 'asked', '“Really?!” Harry asked.'],
+        ['“Where do you come from?” Harry asked.', 'asked', '“Where do you come from?” Harry asked.'],
+        ['“How many androids escaped?” Rachael inquired.', 'inquired', '“How many androids escaped?” Rachael inquired.'],
+        ['“Wouldn’t it be better?” Aunt Petunia suggested timidly.', 'suggested', '“Wouldn’t it be better?” Aunt Petunia suggested timidly.'],
+        ['“ALL WHAT?” Hagrid thundered.', 'thundered', '“ALL WHAT?” Hagrid thundered.'],
+        ['"Oh, no!" I cried.', 'cried', '"Oh, no!" I cried.'],
+        ['“Is that wise?” Isidore spoke up, summoning courage.', 'spoke', '“Is that wise?” Isidore spoke up, summoning courage.'],
+        ['“Hil-lo!” Dorothy went on, standing there.', 'went', '“Hil-lo!” Dorothy went on, standing there.'],
+        ['“Wait...” Harry asked.', 'asked', '“Wait...” Harry asked.'],
+        ['“Wait...” she asked.', 'asked', '“Wait...” she asked.'],
+        // First-person present-tense dialogue tags.
+        ['“Are you ready?” I ask.', 'ask', '“Are you ready?” I ask.'],
+        ['“No!” I say.', 'say', '“No!” I say.'],
+        ['“Shh!” I whisper softly.', 'whisper', '“Shh!” I whisper softly.'],
+        ['“Wait...” I reply.', 'reply', '“Wait...” I reply.'],
+        // Polysemous speech verbs stay merged as tags, but split on direct action objects.
+        ['“Wait!” Harry added softly.', 'added', '“Wait!” Harry added softly.'],
+        ['“Wait!” Harry added, smiling.', 'added', '“Wait!” Harry added, smiling.'],
+        ['“Wait!” Harry added sugar to his tea.', 'sugar', 'Harry added sugar to his tea.'],
+        ['“Stop!” Harry continued down the road.', 'road', 'Harry continued down the road.'],
+        ['“Stop!” Harry continued slowly down the road.', 'road', 'Harry continued slowly down the road.'],
+        ['“Wait!” I put in my earplugs.', 'earplugs', 'I put in my earplugs.'],
+        ['“Wait!” I put in softly.', 'put', '“Wait!” I put in softly.'],
+        ['“Stop!” Harry snapped the stick in half.', 'stick', 'Harry snapped the stick in half.'],
+        ['“No!” Harry snapped angrily.', 'snapped', '“No!” Harry snapped angrily.'],
+        ['“No!” Harry snapped at Ron.', 'snapped', '“No!” Harry snapped at Ron.'],
+        ['“Hey!” Harry called his brother on the phone.', 'brother', 'Harry called his brother on the phone.'],
+        ['“Sit!” Harry ordered coffee.', 'coffee', 'Harry ordered coffee.'],
+        ['“Look!” Harry observed the stars.', 'stars', 'Harry observed the stars.'],
+        ['“Hey!” Harry called out.', 'called', '“Hey!” Harry called out.'],
+        ['“Hey!” Harry called to Ron.', 'called', '“Hey!” Harry called to Ron.'],
+        // Single CRLF soft wrap and NBSP stay joined; double CRLF blank line stays split.
+        ['“Are you sure?”\r\nshe whispered.', 'whispered', '“Are you sure?” she whispered.'],
+        ['“Are you sure?”\u00A0she whispered.', 'whispered', '“Are you sure?”\u00A0she whispered.'],
+        ['Wait...\u00A0what happened?', 'happened', 'Wait...\u00A0what happened?'],
+        ['“Are you sure?”\r\n\r\nshe whispered.', 'whispered', 'she whispered.'],
+        // Distinct sentences / action beats must remain split.
+        ['“What are you doing?” He chuckled at his own joke.', 'chuckled', 'He chuckled at his own joke.'],
+        ['“What are you doing?” He chuckled at his own joke.', 'doing', '“What are you doing?”'],
+        ['“Pardon?” Irmgard Baty glanced inquiringly at Pris.', 'glanced', 'Irmgard Baty glanced inquiringly at Pris.'],
+        ['“You mean a live lobster?” The gauges did not register.', 'gauges', 'The gauges did not register.'],
+        ['“What?” Quirrell laughed.', 'laughed', 'Quirrell laughed.'],
+        ['“What?” Hagrid looked shocked.', 'shocked', 'Hagrid looked shocked.'],
+        ['“Run!” Harry went on down the hall.', 'hall', 'Harry went on down the hall.'],
+        ['“Wait...” He left.', 'left', 'He left.'],
+        ['“Go!” “Stop!”', 'Stop', '“Stop!”'],
+        ['“Are you sure?”\n\nshe whispered.', 'whispered', 'she whispered.'],
+    ]) {
+        const { selection, textNode } = loadSelection(text);
+        selection.configure({ language: 'en' });
+        const result = selection.getSentenceContext(textNode, text.indexOf(target));
+        assert.equal(result.sentence, expected, `${text} [${target}]`);
+        assert.equal(
+            result.sentence.slice(result.sentenceOffset, result.sentenceOffset + target.length),
+            target,
+            `offset for ${text} [${target}]`,
+        );
+    }
+
+    // Cross inline element nodes around closing quote and dialogue tag.
+    {
+        const { document, selection, textNode } = loadSelection('“');
+        const paragraph = textNode.parentElement;
+        const em = { nodeType: 1, tagName: 'EM', parentElement: paragraph, closest: (s) => paragraph.closest(s) };
+        const span = { nodeType: 1, tagName: 'SPAN', parentElement: paragraph, closest: (s) => paragraph.closest(s) };
+        const n1 = { nodeType: 3, textContent: '“', parentElement: paragraph };
+        const n2 = { nodeType: 3, textContent: 'Are you sure?', parentElement: em };
+        const n3 = { nodeType: 3, textContent: '” ', parentElement: paragraph };
+        const n4 = { nodeType: 3, textContent: 'she', parentElement: span };
+        const n5 = { nodeType: 3, textContent: ' whispered.', parentElement: paragraph };
+        document.createTreeWalker = () => treeWalker([n1, n2, n3, n4, n5]);
+        selection.configure({ language: 'en' });
+        const fromVerb = selection.getSentenceContext(n5, n5.textContent.indexOf('whispered'));
+        assert.equal(fromVerb.sentence, '“Are you sure?” she whispered.');
+        assert.equal(fromVerb.sentence.slice(fromVerb.sentenceOffset, fromVerb.sentenceOffset + 'whispered'.length), 'whispered');
+        const fromQuote = selection.getSentenceContext(n2, n2.textContent.indexOf('sure'));
+        assert.equal(fromQuote.sentence, '“Are you sure?” she whispered.');
+        assert.equal(fromQuote.sentence.slice(fromQuote.sentenceOffset, fromQuote.sentenceOffset + 'sure'.length), 'sure');
+    }
+
+    // Hard newline inside white-space: pre must stay a sentence boundary.
+    {
+        const { selection, textNode, window } = loadSelection('“Are you sure?”\nshe whispered.');
+        window.getComputedStyle = () => ({ writingMode: 'horizontal-tb', whiteSpace: 'pre' });
+        selection.configure({ language: 'en' });
+        const result = selection.getSentenceContext(textNode, textNode.textContent.indexOf('whispered'));
+        assert.equal(result.sentence, 'she whispered.');
+        assert.equal(result.sentenceOffset, 'she '.length);
+    }
+});

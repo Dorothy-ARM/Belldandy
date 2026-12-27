@@ -11,10 +11,10 @@ class AnkiHandlebarOptionsTest {
     }
 
     @Test
-    fun englishAddsOnlySenseChoices() {
+    fun englishAddsOnlyEnglishChoices() {
         val english = EnglishAnkiHandlebarOptions.choices(emptyList(), true, Int::toString)
         val original = AnkiHandlebarOptions.choices(emptyList(), label = Int::toString)
-        assertEquals(listOf("selected-sense", "selection-or-sense"), (english - original.toSet()).map { it.name })
+        assertEquals(listOf("selected-sense", "selection-or-sense", "short-sentence"), (english - original.toSet()).map { it.name })
         assertEquals(original, english.filter { it in original })
     }
 

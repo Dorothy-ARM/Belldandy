@@ -774,8 +774,18 @@ internal class AnkiRepository(
         }
         val pending = if (isConnect) queue.notes.value else emptyList()
         val preview = if (snapshot.dictionaryLanguageId == "en") {
+            val needsShortSentence = "{short-sentence}" in settings.popupSelectionTextFallback ||
+                "{short-sentence}" in settings.selectedGlossaryFallback ||
+                settings.cardFormats.any { format ->
+                    val noteType = format.noteTypeIn(availableNoteTypes)
+                    val template = noteType?.fields?.firstOrNull()?.let(format.fieldMappings::get).orEmpty()
+                    "{short-sentence}" in template
+                }
             EnglishAnkiHandlebarRenderer.previewValues(
-                valuesByHandlebar, settings.popupSelectionTextFallback, settings.selectedGlossaryFallback,
+                valuesByHandlebar,
+                settings.popupSelectionTextFallback,
+                settings.selectedGlossaryFallback,
+                includeShortSentence = needsShortSentence,
             ) { termDictionaries ?: loadTermDictionaries() }
         } else AnkiHandlebarRenderer.previewValues(
             valuesByHandlebar, settings.popupSelectionTextFallback, settings.selectedGlossaryFallback,
@@ -832,8 +842,14 @@ internal class AnkiRepository(
         val firstField = noteType.fields.firstOrNull() ?: return@withContext false
         val template = format.fieldMappings[firstField] ?: return@withContext false
         val preview = if (snapshot.dictionaryLanguageId == "en") {
+            val needsShortSentence = "{short-sentence}" in template ||
+                "{short-sentence}" in settings.popupSelectionTextFallback ||
+                "{short-sentence}" in settings.selectedGlossaryFallback
             EnglishAnkiHandlebarRenderer.previewValues(
-                valuesByHandlebar, settings.popupSelectionTextFallback, settings.selectedGlossaryFallback,
+                valuesByHandlebar,
+                settings.popupSelectionTextFallback,
+                settings.selectedGlossaryFallback,
+                includeShortSentence = needsShortSentence,
             ) { termDictionaries ?: loadTermDictionaries() }
         } else AnkiHandlebarRenderer.previewValues(
             valuesByHandlebar, settings.popupSelectionTextFallback, settings.selectedGlossaryFallback,

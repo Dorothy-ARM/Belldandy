@@ -49,8 +49,13 @@ internal fun ReaderPageCounter(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentOnCounts = rememberUpdatedState(onCountsChanged)
     val fontLibrary by fontManager.libraryState.collectAsState()
-    val font = remember(settings.selectedFont, settings.selectedFontFamilyId, settings.selectedFontVariantId, fontLibrary.revision) {
-        fontManager.resolveRenderSpec(settings.selectedFont, settings.selectedFontFamilyId, settings.selectedFontVariantId)
+    val font = remember(settings.selectedFont, settings.selectedFontFamilyId, settings.selectedFontVariantId, contentLanguage, fontLibrary.revision) {
+        fontManager.resolveRenderSpec(
+            settings.selectedFont,
+            settings.selectedFontFamilyId,
+            settings.selectedFontVariantId,
+            allowEnglishRecommended = contentLanguage.id == ContentLanguageProfile.EnglishLanguageId,
+        )
     }
     val geometry = settings.readerContentReloadKey()
     val englishTypographyPolicy = remember(

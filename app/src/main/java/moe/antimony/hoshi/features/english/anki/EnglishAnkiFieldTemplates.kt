@@ -58,6 +58,7 @@ object EnglishAnkiFieldTemplates {
         .minus(listOf("ExpressionFurigana", "PitchPosition", "PitchCategories"))
         .plus("ExpressionReading" to "{phonetic-transcriptions}")
         .plus("SelectionText" to "{selection-or-sense}")
+        .plus("ShortSentence" to "{short-sentence}")
 
     private fun defaults(name: String, dictionaryLanguageId: String) =
         if (dictionaryLanguageId == "en" && (name == "Lapis" || name.startsWith("Lapis-EN"))) {
@@ -149,21 +150,38 @@ internal fun fitDirectEnglishNote(
     if (!aggregateOmitted && fits(fields)) return fields
     if (!standardPages) throw AnkiNoteTooLargeException()
 
+    fun fitOrDropShortSentence(candidate: Map<String, String>): Map<String, String>? {
+        if (fits(candidate)) return candidate
+        if (!candidate["ShortSentence"].isNullOrBlank()) {
+            val withoutShort = candidate - "ShortSentence"
+            if (fits(withoutShort)) return withoutShort
+        }
+        return null
+    }
+
+    if (!aggregateOmitted) {
+        fitOrDropShortSentence(fields)?.let { return it }
+    }
+
     val hasPrimary = !fields["MainDefinition"].isNullOrBlank()
     val hasOthers = glossaryWithoutFirst.isNotBlank()
     val hasFocus = !fields["SelectionText"].isNullOrBlank()
 
     if (hasPrimary && hasOthers) {
         val deduplicated = fields + ("Glossary" to glossaryWithoutFirst)
-        if (fits(deduplicated)) return deduplicated
+        fitOrDropShortSentence(deduplicated)?.let { return it }
     }
     val primary = fields - "Glossary"
-    if (hasPrimary && fits(primary)) return primary
+    if (hasPrimary) {
+        fitOrDropShortSentence(primary)?.let { return it }
+    }
     if (hasOthers) {
         val focusedAndOthers = (fields - "MainDefinition") + ("Glossary" to glossaryWithoutFirst)
-        if (fits(focusedAndOthers)) return focusedAndOthers
+        fitOrDropShortSentence(focusedAndOthers)?.let { return it }
     }
     val focused = primary - "MainDefinition"
-    if (hasFocus && fits(focused)) return focused
+    if (hasFocus) {
+        fitOrDropShortSentence(focused)?.let { return it }
+    }
     throw AnkiNoteTooLargeException()
 }

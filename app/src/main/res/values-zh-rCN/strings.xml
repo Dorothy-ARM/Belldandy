@@ -1452,4 +1452,6 @@
     <string name="backup_dictionaries_wrong_archive">请选择不含书籍或 ッツ 数据的 Hoshi 辞典备份。</string>
     <string name="backup_archive_empty">备份中没有文件。</string>
     <string name="sasayaki_playback_save_failed">有声书播放进度保存失败。</string>
+    <string name="anki_handle_short_sentence">智能短句</string>
+    <string name="anki_handle_short_sentence_hint">对英文长句（22 词及以上）离线提取可独立阅读的精简子句。短句或无法可靠拆分时留空，自动回退原句。</string>
 </resources>

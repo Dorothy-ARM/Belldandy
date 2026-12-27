@@ -167,7 +167,9 @@ Names without an extension are searchable types, not necessarily filenames.
   sessions, input locale, typography and shared selection policies independently
   of the app UI language. Chinese and Korean scan from the tapped codepoint,
   while English rewinds to the word start. English sentence extraction joins soft
-  source wraps within blocks and computes the hit offset on the normalized prefix. The legacy `scanNonJapaneseText` key
+  source wraps within blocks, keeps quoted questions, exclamations, and ellipses
+  attached to following dialogue tags without merging distinct action beats, and
+  computes the hit offset on the normalized prefix. The legacy `scanNonJapaneseText` key
   controls scanning outside the current Japanese/Chinese/Korean character ranges;
   explicit dictionary searches remain unrestricted. Reader and popup asset loaders
   must supply the same language policy, including externally loaded iframe scripts.
@@ -189,11 +191,15 @@ Names without an extension are searchable types, not necessarily filenames.
   cannot refer to either selection. Explicit Japanese fetch assigns the first non-default deck (or the first deck)
   and first note type with fresh default mappings to each format, matching upstream.
   English profiles resolve existing bindings independently by ID then name and use
-  new defaults only for missing models. Only English offers sense tokens in the picker.
+  new defaults only for missing models. Only English offers sense tokens and
+  offline `{short-sentence}` in the picker.
   The effective profile language travels with the in-memory Anki snapshot, never the settings file.
-  English Lapis and Lapis-EN defaults leave furigana and pitch empty and use IPA and
-  raw popup text or the selected sense. Explicit English Lapis-EN selection replaces
-  only empty mappings or a complete built-in preset. English popup formats describe
+  English Lapis and Lapis-EN defaults leave furigana and pitch empty and use IPA,
+  raw popup text or the selected sense, and `{short-sentence}` for `ShortSentence`
+  (leaving it empty when short or ambiguous, and keeping preview/duplicate keys aligned
+  with mining via `withAnkiMiningContextMetadata`). Explicit English Lapis-EN selection replaces
+  only empty mappings or an upstream built-in preset, preserving deliberately cleared fields
+  on `Lapis-EN` even across note-type switches. English popup formats describe
   required definition inputs from active fields, tags and reachable fallbacks.
   Rendering caches live for one media session. English dictionary CSS scoping
   strips comments, preserves conditional at-rules and functional pseudo-classes,
@@ -210,8 +216,8 @@ Names without an extension are searchable types, not necessarily filenames.
   editor preview receives every field. Literal card switches and sentence audio
   can vary without changing those pages. Before uploading dictionary media—and
   again after media filename replacement and gaiji style normalization—the
-  repository prefers deduplicating the first dictionary out of `Glossary` before
-  omitting whole reference pages silently. Sync failures still surface after a
+  repository prefers dropping optional `ShortSentence` and deduplicating the first
+  dictionary out of `Glossary` before omitting whole reference pages silently. Sync failures still surface after a
   successful add, and wrapped `TransactionTooLargeException` causes map to the
   size-limit dialog. Custom fields never get truncated. The AnkiConnect queue
   retains complete rendered notes.
@@ -333,7 +339,11 @@ Names without an extension are searchable types, not necessarily filenames.
   sections inside the scroll area. Feature owners supply the selected value,
   enabled actions, grouping and callbacks. Build picker-only lists inside
   the menu or sheet. Appearance uses `ReaderFontManager.resolveFont`
-  for the selected family and variant. Only rendering needs `resolveRenderSpec`
+  for the selected family and variant; English recommended fonts live in
+  `EnglishRecommendedFontCatalog`, are exposed only via `pickerFamilies(isEnglish = true)`
+  and `allowEnglishRecommended = true` (never in `fontFamilies()` or `allFontNames()`),
+  and `ReaderAppearanceViewModel.bindProfile` isolates font downloads and pending
+  selections across profile switches. Only rendering needs `resolveRenderSpec`
   and its local file URLs. Book and shelf previews embed the same menu group
   in their gesture-owned popup. Both orientations of the Books selection toolbar
   use the outlined page colors in E-ink mode and Material's vibrant palette otherwise.

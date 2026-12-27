@@ -55,7 +55,7 @@ import moe.antimony.hoshi.features.audio.withLocalizedSourceNames
 import moe.antimony.hoshi.features.audio.WordAudioPlayer
 import moe.antimony.hoshi.features.anki.AnkiViewModel
 import moe.antimony.hoshi.features.anki.englishPopupSettings
-import moe.antimony.hoshi.features.anki.withAnkiMiningContext
+import moe.antimony.hoshi.features.anki.withAnkiMiningContextMetadata
 import moe.antimony.hoshi.features.anki.ProfileAnkiOperationErrorDialog
 import moe.antimony.hoshi.features.anki.AnkiMiningContext
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupBridgeCallbackHolder
@@ -439,7 +439,7 @@ private fun ProcessTextLookupOverlay(
                 is ReaderLookupPopupBridgeMessage.DuplicateCheck -> {
                     val messageId = message.messageId ?: return
                     val miningContext = popupById(message.popupId)?.state?.ankiContext ?: return
-                    ankiViewModel.duplicateStatesAsync(message.valuesByHandlebar.withAnkiMiningContext(miningContext)) { states ->
+                    ankiViewModel.duplicateStatesAsync(message.valuesByHandlebar.withAnkiMiningContextMetadata(miningContext)) { states ->
                         replyIframeMessage(message.popupId, messageId, readerPopupAnkiDuplicatesJson(states))
                     }
                 }
@@ -447,7 +447,7 @@ private fun ProcessTextLookupOverlay(
                     val messageId = message.messageId ?: return
                     val miningContext = popupById(message.popupId)?.state?.ankiContext ?: return
                     ankiViewModel.showNotesAsync(
-                        message.formatId, message.valuesByHandlebar.withAnkiMiningContext(miningContext),
+                        message.formatId, message.valuesByHandlebar.withAnkiMiningContextMetadata(miningContext),
                         onError = { ankiOperationError = it },
                     ) { shown ->
                         replyIframeMessage(message.popupId, messageId, shown.toString())

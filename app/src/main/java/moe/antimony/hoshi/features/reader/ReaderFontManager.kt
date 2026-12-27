@@ -75,6 +75,7 @@ class ReaderFontManager @Inject constructor(
     private val legacyAliasesFile = File(fontsDirectory, ".legacy-font-aliases.json")
     private val libraryLock = ReentrantLock()
     private var legacyAliases = readLegacyAliases()
+    @Volatile private var englishRecommendedFamilies: List<ReaderFontFamily> = EnglishRecommendedFontCatalog.families
     private val _libraryState = MutableStateFlow(initialLibrary())
 
     val libraryState: StateFlow<ReaderFontLibraryState> = _libraryState.asStateFlow()
@@ -120,6 +121,13 @@ class ReaderFontManager @Inject constructor(
     }
 
     fun fontFamilies(): List<ReaderFontFamily> = _libraryState.value.families
+
+    internal fun findFamily(familyId: String): ReaderFontFamily? =
+        fontFamilies().firstOrNull { it.id == familyId }
+            ?: englishRecommendedFamilies.firstOrNull { it.id == familyId }
+
+    internal fun pickerFamilies(isEnglish: Boolean): List<ReaderFontFamily> =
+        EnglishRecommendedFontCatalog.pickerFamilies(fontFamilies(), englishRecommendedFamilies, isEnglish)
 
     fun refresh() {
         libraryLock.withLock { publishLibraryLocked() }
@@ -194,9 +202,11 @@ class ReaderFontManager @Inject constructor(
         selectedFont: String,
         familyId: String? = null,
         variantId: String? = null,
+        allowEnglishRecommended: Boolean = false,
     ): Pair<ReaderFontFamily, ReaderFontVariant> {
         val families = fontFamilies()
         val explicitFamily = families.firstOrNull { it.id == familyId }
+            ?: if (allowEnglishRecommended) englishRecommendedFamilies.firstOrNull { it.id == familyId } else null
         val displayFamily = families.firstOrNull { it.displayName == selectedFont }
         val legacySelection = if (explicitFamily == null && displayFamily == null) {
             families.firstNotNullOfOrNull { candidate ->
@@ -208,9 +218,15 @@ class ReaderFontManager @Inject constructor(
                 }
             }
         } else null
+        val englishFallbackFamily = if (allowEnglishRecommended && explicitFamily == null && displayFamily == null && legacySelection == null) {
+            englishRecommendedFamilies.firstOrNull {
+                it.displayName == selectedFont && it.variants.any(ReaderFontVariant::isInstalled)
+            }
+        } else null
         val family = explicitFamily
             ?: displayFamily
             ?: legacySelection?.first
+            ?: englishFallbackFamily
             ?: families.first { it.id == systemMinchoFamilyId }
         val variant = family.variants.firstOrNull { it.id == variantId }
             ?: legacySelection?.second
@@ -223,8 +239,9 @@ class ReaderFontManager @Inject constructor(
         selectedFont: String,
         familyId: String? = null,
         variantId: String? = null,
+        allowEnglishRecommended: Boolean = false,
     ): ReaderFontRenderSpec {
-        val (family, variant) = resolveFont(selectedFont, familyId, variantId)
+        val (family, variant) = resolveFont(selectedFont, familyId, variantId, allowEnglishRecommended)
         if (family.source == ReaderFontSource.PUBLISHER) {
             return ReaderFontRenderSpec(
                 familyId = family.id,
@@ -335,6 +352,7 @@ class ReaderFontManager @Inject constructor(
         fontsDirectory.mkdirs()
         managedFontsDirectory.mkdirs()
         legacyAliases = readLegacyAliases()
+        englishRecommendedFamilies = EnglishRecommendedFontCatalog.resolveInstalledFamilies(managedFontsDirectory)
         return ReaderFontLibraryState(
             families = systemFamilies() + recommendedFamilies() + userFamilies(),
             revision = revision,

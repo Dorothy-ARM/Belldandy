@@ -93,7 +93,7 @@ import moe.antimony.hoshi.features.audio.withLocalizedSourceNames
 import moe.antimony.hoshi.features.audio.WordAudioPlayer
 import moe.antimony.hoshi.features.anki.AnkiViewModel
 import moe.antimony.hoshi.features.anki.englishPopupSettings
-import moe.antimony.hoshi.features.anki.withAnkiMiningContext
+import moe.antimony.hoshi.features.anki.withAnkiMiningContextMetadata
 import moe.antimony.hoshi.features.anki.ProfileAnkiOperationErrorDialog
 import moe.antimony.hoshi.features.dictionary.DictionaryImageRequestHandler
 import moe.antimony.hoshi.features.dictionary.lookupOptions
@@ -1125,7 +1125,7 @@ fun ReaderWebView(
             }
             is ReaderLookupPopupBridgeMessage.DuplicateCheck -> {
                 val miningContext = popupById(message.popupId)?.state?.ankiContext ?: return
-                ankiViewModel.duplicateStatesAsync(message.valuesByHandlebar.withAnkiMiningContext(miningContext)) { states ->
+                ankiViewModel.duplicateStatesAsync(message.valuesByHandlebar.withAnkiMiningContextMetadata(miningContext)) { states ->
                     replyReaderPopupMessage(message.popupId, message.messageId ?: return@duplicateStatesAsync, readerPopupAnkiDuplicatesJson(states))
                 }
             }
@@ -1133,7 +1133,7 @@ fun ReaderWebView(
                 val miningContext = popupById(message.popupId)?.state?.ankiContext ?: return
                 ankiViewModel.showNotesAsync(
                     message.formatId,
-                    message.valuesByHandlebar.withAnkiMiningContext(miningContext),
+                    message.valuesByHandlebar.withAnkiMiningContextMetadata(miningContext),
                     onError = { ankiOperationError = it },
                 ) { shown ->
                     replyReaderPopupMessage(message.popupId, message.messageId ?: return@showNotesAsync, shown.toString())
@@ -2604,6 +2604,8 @@ fun ReaderWebView(
                 onSasayakiSettingsChange = ::updateSasayakiSettings,
                 fontManager = fontManager,
                 onDismiss = stateHolder::dismissAppearance,
+                isEnglishProfile = isEnglishContentProfile,
+                profileId = profileState.effectiveProfile.id,
             )
         }
         if (isEnglishContentProfile) {

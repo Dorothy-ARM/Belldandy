@@ -21,12 +21,27 @@ class AnkiFieldTemplatesTest {
 
     @Test
     fun englishLapisUsesIpaAndLeavesJapaneseFieldsEmpty() {
-        val fields = listOf("Expression", "ExpressionFurigana", "ExpressionReading", "SelectionText", "PitchPosition", "PitchCategories", "ContextNote")
+        val fields = listOf("Expression", "ExpressionFurigana", "ExpressionReading", "SelectionText", "PitchPosition", "PitchCategories", "ContextNote", "ShortSentence")
         for (name in listOf("Lapis", "Lapis-EN", "Lapis-EN custom")) {
             val model = AnkiNoteType(7, name, fields)
             assertEquals(
-                mapOf("Expression" to "{expression}", "ExpressionReading" to "{phonetic-transcriptions}", "SelectionText" to "{selection-or-sense}"),
+                mapOf(
+                    "Expression" to "{expression}",
+                    "ExpressionReading" to "{phonetic-transcriptions}",
+                    "SelectionText" to "{selection-or-sense}",
+                    "ShortSentence" to "{short-sentence}",
+                ),
                 EnglishAnkiFieldTemplates.defaultMappings(model, "en"),
+            )
+            // Legacy 23-field models without ShortSentence omit ShortSentence automatically.
+            val legacyModel = AnkiNoteType(7, name, fields - "ShortSentence")
+            assertEquals(
+                mapOf(
+                    "Expression" to "{expression}",
+                    "ExpressionReading" to "{phonetic-transcriptions}",
+                    "SelectionText" to "{selection-or-sense}",
+                ),
+                EnglishAnkiFieldTemplates.defaultMappings(legacyModel, "en"),
             )
             val custom = mapOf("Expression" to "manual")
             assertEquals(custom, EnglishAnkiFieldTemplates.applyDefaultsIfUnmapped(model, custom, "en"))
@@ -73,6 +88,26 @@ class AnkiFieldTemplatesTest {
         )
         assertFalse(model.hasStandardEnglishPages(preset + ("Glossary" to "my own text")))
         assertFalse(model.hasStandardEnglishPages(preset + ("SentenceAudio" to "{glossary}")))
+
+        // Optional ShortSentence is dropped before Glossary/MainDefinition on borderline budget overflow.
+        val modelWithShort = AnkiNoteType(
+            7, "Lapis-EN",
+            listOf("Expression", "SelectionText", "MainDefinition", "Glossary", "ShortSentence"),
+        )
+        val presetWithShort = EnglishAnkiFieldTemplates.defaultMappings(modelWithShort, "en")
+        val overhead = modelWithShort.fields.size
+        val borderlineGlossary = "g".repeat(LapisPreviewCharacterBudget - overhead - "have".length - "focus".length - "main".length)
+        val borderline = mapOf(
+            "Expression" to "have",
+            "SelectionText" to "focus",
+            "MainDefinition" to "main",
+            "Glossary" to borderlineGlossary,
+            "ShortSentence" to "She <b>had</b> a long day.",
+        )
+        assertEquals(
+            borderline - "ShortSentence",
+            fitDirectEnglishNote(borderline, emptySet(), modelWithShort, presetWithShort),
+        )
     }
 
     @Test
@@ -154,9 +189,30 @@ class AnkiFieldTemplatesTest {
         val target = AnkiNoteType(2, "Lapis-EN", fields + listOf("ContextNote", "ShortSentence"))
         val old = AnkiFieldTemplates.defaultMappings(lapis)
         val english = EnglishAnkiFieldTemplates.defaultMappings(target, "en")
+        val legacyEnglish = english - "ShortSentence"
         assertTrue(target.hasStandardEnglishPages(english))
-        fun switched(current: Map<String, String>) = EnglishAnkiFieldTemplates.applyDefaultsIfUnmapped(target, current, "en")
+        assertTrue(target.hasStandardEnglishPages(legacyEnglish))
+        assertEquals("{short-sentence}", english["ShortSentence"])
+        fun switched(current: Map<String, String>) =
+            EnglishAnkiFieldTemplates.applyDefaultsIfUnmapped(target, current, "en")
         assertEquals(english, switched(old))
+        // Deliberately clearing ShortSentence on Lapis-EN (removing the key via withTemplate) must NOT be re-filled,
+        // even after switching away to another note type (e.g. Lapis) and back to Lapis-EN.
+        val format = AnkiCardFormat(
+            id = "f1",
+            name = "Word",
+            selectedNoteTypeId = target.id,
+            selectedNoteTypeName = target.name,
+            fieldMappings = english,
+        )
+        val clearedShortSentence = AnkiSettings(cardFormats = listOf(format))
+            .withTemplate(format, "ShortSentence", "")
+            .cardFormat("f1")!!
+            .fieldMappings
+        assertEquals(legacyEnglish, clearedShortSentence)
+        val afterLapis = EnglishAnkiFieldTemplates.applyDefaultsIfUnmapped(lapis, clearedShortSentence, "en")
+        assertEquals(clearedShortSentence, afterLapis)
+        assertEquals(clearedShortSentence, switched(afterLapis))
         assertEquals(english, switched(emptyMap()))
         for (custom in listOf(old - "PitchPosition", old + ("Sentence" to "custom"),
             old + ("Inactive" to "custom"), mapOf("Expression" to ""), mapOf("Other" to "custom"))) {

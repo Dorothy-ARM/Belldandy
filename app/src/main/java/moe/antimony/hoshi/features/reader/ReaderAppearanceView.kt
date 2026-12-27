@@ -88,6 +88,8 @@ internal fun ReaderAppearanceScreen(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: ReaderAppearanceViewModel = hiltViewModel(),
+    isEnglishProfile: Boolean = false,
+    profileId: String = "",
 ) {
     SettingsDetailScaffold(
         state = combineSettingsLoadStates(settings, sasayakiSettings) { reader, sasayaki -> reader to sasayaki },
@@ -109,6 +111,8 @@ internal fun ReaderAppearanceScreen(
             onSasayakiSettingsChange = onSasayakiSettingsChange,
             fontManager = fontManager,
             viewModel = viewModel,
+            isEnglishProfile = isEnglishProfile,
+            profileId = profileId,
             modifier = Modifier.fillMaxSize().padding(padding).padding(top = 8.dp),
         )
     }
@@ -125,6 +129,8 @@ internal fun ReaderAppearanceSheet(
     fontManager: ReaderFontManager,
     onDismiss: () -> Unit,
     viewModel: ReaderAppearanceViewModel = hiltViewModel(),
+    isEnglishProfile: Boolean = false,
+    profileId: String = "",
 ) {
     ReaderBottomPanel(
         onDismiss = {
@@ -141,6 +147,8 @@ internal fun ReaderAppearanceSheet(
                 onSasayakiSettingsChange = onSasayakiSettingsChange,
                 fontManager = fontManager,
                 viewModel = viewModel,
+                isEnglishProfile = isEnglishProfile,
+                profileId = profileId,
                 background = hoshiSurfaces.overlay,
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
@@ -158,6 +166,8 @@ private fun ReaderAppearanceContent(
     onSasayakiSettingsChange: ((SasayakiSettings) -> SasayakiSettings) -> Unit,
     fontManager: ReaderFontManager,
     viewModel: ReaderAppearanceViewModel,
+    isEnglishProfile: Boolean = false,
+    profileId: String = "",
     background: Color = hoshiSurfaces.page,
 ) {
     val context = LocalContext.current
@@ -166,6 +176,9 @@ private fun ReaderAppearanceContent(
     var fontMenuExpanded by remember { mutableStateOf(false) }
     var fontVariantMenuExpanded by remember { mutableStateOf(false) }
     var fontToDelete by remember { mutableStateOf<ReaderFontFamily?>(null) }
+    LaunchedEffect(profileId) {
+        if (profileId.isNotEmpty()) viewModel.bindProfile(profileId)
+    }
     val fontImporter = rememberLauncherForActivityResult(FileImportContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
@@ -174,25 +187,27 @@ private fun ReaderAppearanceContent(
         viewModel.importFont(context.contentResolver, uri)
     }
     val (selectedFontFamily, selectedFontVariant) = remember(
-        fontManager, fontUiState.library.revision,
+        fontManager, fontUiState.library.revision, isEnglishProfile,
         settings.selectedFont, settings.selectedFontFamilyId, settings.selectedFontVariantId,
     ) {
         fontManager.resolveFont(
             selectedFont = settings.selectedFont,
             familyId = settings.selectedFontFamilyId,
             variantId = settings.selectedFontVariantId,
+            allowEnglishRecommended = isEnglishProfile,
         )
     }
     val publisherFont = selectedFontFamily.source == ReaderFontSource.PUBLISHER
     val downloadingFamily = fontUiState.download?.let { activeDownload ->
-        fontUiState.library.families.firstOrNull { it.id == activeDownload.familyId }
+        fontManager.findFamily(activeDownload.familyId)
     }
     val downloadingVariant = downloadingFamily?.variants?.firstOrNull {
         it.id == fontUiState.download?.variantId
     }
-    LaunchedEffect(fontUiState.selectionToApply) {
+    LaunchedEffect(fontUiState.selectionToApply, profileId) {
         val selection = fontUiState.selectionToApply ?: return@LaunchedEffect
-        val family = fontManager.fontFamilies().firstOrNull { it.id == selection.familyId }
+        val targetMatches = viewModel.matchesSelectionProfile(profileId)
+        val family = if (targetMatches) fontManager.findFamily(selection.familyId) else null
         val variant = family?.variants?.firstOrNull { it.id == selection.variantId }
         if (family != null && variant != null) {
             currentOnSettingsChange { current -> current.withFontSelection(family, variant) }
@@ -254,8 +269,11 @@ private fun ReaderAppearanceContent(
                             canDeleteFont = selectedFontFamily.source == ReaderFontSource.USER,
                             onDeleteFont = { fontToDelete = selectedFontFamily },
                         ) {
+                            val pickerFamilies = remember(fontManager, fontUiState.library.revision, isEnglishProfile) {
+                                fontManager.pickerFamilies(isEnglishProfile)
+                            }
                             ReaderFontFamilyDropdownContent(
-                                families = fontUiState.library.families,
+                                families = pickerFamilies,
                                 activeFamilyId = selectedFontFamily.id,
                                 rememberedVariants = settings.fontVariantSelections,
                                 onFamilySelected = { family ->
@@ -265,6 +283,7 @@ private fun ReaderAppearanceContent(
                                         family.id,
                                         variant.id,
                                         ReaderFontDownloadOrigin.FAMILY,
+                                        profileId = profileId,
                                     )
                                 },
                             )
@@ -300,6 +319,7 @@ private fun ReaderAppearanceContent(
                                         selectedFontFamily.id,
                                         variant.id,
                                         ReaderFontDownloadOrigin.VARIANT,
+                                        profileId = profileId,
                                     )
                                 },
                             )
@@ -740,6 +760,7 @@ private fun ReaderAppearanceContent(
                                 failedSelection.familyId,
                                 failedSelection.variantId,
                                 failedSelection.origin,
+                                profileId = profileId,
                             )
                         }
                     },

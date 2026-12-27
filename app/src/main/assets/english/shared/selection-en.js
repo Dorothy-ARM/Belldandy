@@ -22,6 +22,89 @@
     const SentenceStarterWordPattern = /^(?:The|This|That|These|Those|There|Here|He|She|It|They|We|You|I|But|And|Or|So|Yet|Then|Now|Still|Soon|Later|Finally|However|Meanwhile|Suddenly|After|Before|When|While|If|Although|Though|Because|Since|Once|Until|Unless|Every|All|Some|Most|Many|Few|No|Not|None|Neither|Both|Each|One|Two|Three|Yes|Well|Perhaps|Maybe|My|His|Her|Our|Their|Your|Its|In|On|At|For|From|With|Without|By|As|To|Of)\b/;
     const TrailingSentencePunctuation = '。、！？」』）)】〉》〕｝}］].!?…‥”’»›)]}';
     const LeadingSentenceQuoteOpeners = /^[“"‘'\(\[]*/;
+    const ClosingQuoteRunPattern = /^[”’"'»›]+/;
+    const NonProperDialogueSubjectWords = new Set([
+        'He', 'She', 'It', 'They', 'We', 'You',
+        'The', 'This', 'That', 'These', 'Those', 'There', 'Here', 'A', 'An',
+        'And', 'But', 'Or', 'So', 'Yet', 'Nor',
+        'Then', 'Now', 'Still', 'Again', 'Soon', 'Later', 'Once',
+        'When', 'While', 'After', 'Before', 'If', 'Although', 'Though', 'Because', 'Since', 'Until', 'Unless',
+        'Sometimes', 'Suddenly', 'Meanwhile', 'However', 'Finally', 'Perhaps', 'Maybe',
+        'Nobody', 'Everyone', 'Everybody', 'Someone', 'Somebody', 'Anyone', 'Anybody',
+        'No', 'Not', 'None', 'Neither', 'Both', 'Each', 'Every', 'All', 'Some', 'Many', 'Most', 'Few',
+        'Yes', 'Well', 'Oh', 'Ah',
+        'My', 'His', 'Her', 'Our', 'Their', 'Your', 'Its',
+        'In', 'On', 'At', 'For', 'From', 'With', 'Without', 'By', 'As', 'To', 'Of',
+        'What', 'Who', 'Where', 'Why', 'How', 'Which',
+    ]);
+    const PolysemousDialogueTagFollow =
+        '(?=\\s*(?:[,.;:!?]|[”’"\'“‘]|$)|\\s+(?:[a-z]+ly(?=(?:\\s*(?:[,.;:!?]|[”’"\'“‘]|$)|\\s+(?:as|while|before|after|without|in\\s+a|with\\s+a|smiling|frowning|glancing|looking|turning|nodding|shaking|pointing|sighing|grinning)\\b))|in\\s+a\\b|with\\s+a\\b|without\\s+|after\\s+a\\b|smiling\\b|frowning\\b|glancing\\b|looking\\b|turning\\b|nodding\\b|shaking\\b|pointing\\b|sighing\\b|grinning\\b))';
+    const ThirdPersonSpeechCore =
+        'said|asked|replied|answered|whispered|shouted|cried|yelled|screamed|murmured|muttered|mumbled|growled|snarled|hissed|roared|bellowed|thundered|gasped|moaned|groaned|sneered|mouthed|wondered|pleaded|begged|demanded|inquired|enquired|questioned|exclaimed|declared|announced|insisted|protested|interrupted|explained|admitted|confessed|warned|urged|suggested|breathed|stammered|stuttered|blurted|barked|squeaked|shrieked|howled|retorted|countered|echoed|spoke|faltered|ventured|remarked|commented|concluded|' +
+        'says|asks|replies|answers|whispers|shouts|cries|yells|screams|murmurs|mutters|mumbles|growls|snarls|hisses|roars|bellows|thunders|gasps|moans|groans|sneers|mouths|wonders|pleads|begs|demands|inquires|enquires|questions|exclaims|declares|announces|insists|protests|interrupts|explains|admits|confesses|warns|urges|suggests|breathes|stammers|stutters|blurts|barks|squeaks|shrieks|howls|retorts|counters|echoes|speaks|falters|ventures|remarks|comments|concludes';
+    const ThirdPersonPolysemousSpeech =
+        'added|adds|continued|continues|called|calls|ordered|orders|observed|observes|repeated|repeats|corrected|corrects|agreed|agrees|commanded|commands|snapped|snaps|went\\s+on|goes\\s+on|put\\s+in|puts\\s+in';
+    const ThirdPersonPhrasalSpeech =
+        'spoke\\s+up|speaks\\s+up|chimed\\s+in|chimes\\s+in|called\\s+out|calls\\s+out|called\\s+to|calls\\s+to|cried\\s+out|cries\\s+out|blurted\\s+out|blurts\\s+out|called\\s+back|calls\\s+back|shouted\\s+back|shouts\\s+back|yelled\\s+back|yells\\s+back|snapped\\s+back|snaps\\s+back|snapped\\s+at|snaps\\s+at|shot\\s+back|shoots\\s+back|was\\s+(?:saying|asking|shouting|yelling|calling)';
+    const FirstPersonSpeechCore =
+        'said|asked|replied|answered|whispered|shouted|cried|yelled|screamed|murmured|muttered|mumbled|growled|snarled|hissed|roared|bellowed|thundered|gasped|moaned|groaned|sneered|mouthed|wondered|pleaded|begged|demanded|inquired|enquired|questioned|exclaimed|declared|announced|insisted|protested|interrupted|explained|admitted|confessed|warned|urged|suggested|breathed|stammered|stuttered|blurted|barked|squeaked|shrieked|howled|retorted|countered|echoed|spoke|faltered|ventured|remarked|commented|concluded|' +
+        'say|ask|reply|answer|whisper|shout|cry|yell|scream|murmur|mutter|mumble|growl|snarl|hiss|roar|bellow|thunder|gasp|moan|groan|sneer|mouth|wonder|plead|beg|demand|inquire|enquire|question|exclaim|declare|announce|insist|protest|interrupt|explain|admit|confess|warn|urge|suggest|breathe|stammer|stutter|blurt|bark|squeak|shriek|howl|retort|counter|echo|speak|falter|venture|remark|comment|conclude';
+    const FirstPersonPolysemousSpeech =
+        'added|add|continued|continue|called|call|ordered|order|observed|observe|repeated|repeat|corrected|correct|agreed|agree|commanded|command|snapped|snap|went\\s+on|go\\s+on|put\\s+in';
+    const FirstPersonPhrasalSpeech =
+        'spoke\\s+up|speak\\s+up|chimed\\s+in|chime\\s+in|called\\s+out|call\\s+out|called\\s+to|call\\s+to|cried\\s+out|cry\\s+out|blurted\\s+out|blurt\\s+out|called\\s+back|call\\s+back|shouted\\s+back|shout\\s+back|yelled\\s+back|yell\\s+back|snapped\\s+back|snap\\s+back|snapped\\s+at|snap\\s+at|shot\\s+back|shoot\\s+back|was\\s+(?:saying|asking|shouting|yelling|calling)';
+    const DialogueSpeechVerbPattern = new RegExp(
+        `^(?:${ThirdPersonSpeechCore}|${ThirdPersonPhrasalSpeech})\\b|^(?:${ThirdPersonPolysemousSpeech})${PolysemousDialogueTagFollow}`,
+    );
+    const FirstPersonDialogueSpeechVerbPattern = new RegExp(
+        `^(?:${FirstPersonSpeechCore}|${FirstPersonPhrasalSpeech})\\b|^(?:${FirstPersonPolysemousSpeech})${PolysemousDialogueTagFollow}`,
+    );
+    const DialogueHonorificPrefixPattern =
+        /^(?:(?:Mr|Mrs|Ms|Mx|Dr|Prof|Rev|Capt|Lt|Gen|Col|Sgt|Hon|St)\.\s+|(?:Professor|Aunt|Uncle|Sir|Lord|Lady|Madam|Madame|Captain|Inspector|Doctor|Father|Mother|Brother|Sister|King|Queen|Prince|Princess|Miss)\s+)/;
+    const ProperNameHeadPattern = /^([A-Z][A-Za-z'’\-]*)(?:\s+([A-Z][A-Za-z'’\-]*))?\s+/;
+
+    function hasHardLineBreak(ws, preserveNewlines) {
+        if (!ws) return false;
+        const normalized = ws.replace(/\r\n/g, '\n');
+        if (preserveNewlines && /[\r\n]/.test(normalized)) return true;
+        return /[\r\n][^\S\r\n]*[\r\n]/.test(normalized);
+    }
+
+    function isProperOrFirstPersonDialogueTag(follow) {
+        if (!follow) return false;
+        // Handle first-person pronoun "I" before generic sentence-starter exclusions.
+        if (/^I\s+/.test(follow)) {
+            return FirstPersonDialogueSpeechVerbPattern.test(follow.replace(/^I\s+/, ''));
+        }
+        let rest = follow;
+        const honorificMatch = rest.match(DialogueHonorificPrefixPattern);
+        const hasHonorific = !!honorificMatch;
+        if (hasHonorific) {
+            rest = rest.slice(honorificMatch[0].length);
+        }
+        const nameMatch = rest.match(ProperNameHeadPattern);
+        if (!nameMatch) return false;
+        if (!hasHonorific && NonProperDialogueSubjectWords.has(nameMatch[1])) return false;
+        const afterName = rest.slice(nameMatch[0].length);
+        return DialogueSpeechVerbPattern.test(afterName);
+    }
+
+    function isQuotedDialogueTagContinuation(after, preserveNewlines) {
+        const closeQuoteMatch = after.match(ClosingQuoteRunPattern);
+        if (!closeQuoteMatch) return false;
+        const rest = after.slice(closeQuoteMatch[0].length);
+        const wsMatch = rest.match(/^\s+/);
+        if (!wsMatch || hasHardLineBreak(wsMatch[0], preserveNewlines)) return false;
+        let follow = rest.slice(wsMatch[0].length).replace(/\r\n/g, '\n');
+        const hardBreak = preserveNewlines
+            ? follow.search(/[\r\n]/)
+            : follow.search(/[\r\n][^\S\r\n]*[\r\n]/);
+        if (hardBreak >= 0) follow = follow.slice(0, hardBreak);
+        follow = follow.replace(/\s+/g, ' ');
+        if (!follow) return false;
+        if (/^[a-z]/.test(follow)) return true;
+        return isProperOrFirstPersonDialogueTag(follow);
+    }
 
     function isEnglishLetter(char) {
         return !!char && EnglishLetterPattern.test(char);
@@ -213,6 +296,17 @@
                 return hasAdjacentLineBreak(prevContext, leftOffset, leftNode, leftText) ||
                     hasAdjacentLineBreak(nextContext, rightOffset, rightNode, rightText);
             }
+            if (char === '?' || char === '!') {
+                const next = nextContext(text, offset, selection, context);
+                // Keep consecutive ?/! runs (?!, !?, ???) atomic; decide sentence end on the final mark.
+                if (next?.char === '?' || next?.char === '!') return false;
+                const element = context?.node?.parentElement;
+                const whitespace = element && window.getComputedStyle?.(element)?.whiteSpace;
+                const preserveNewlines = whitespace?.startsWith('pre') || whitespace === 'break-spaces';
+                const after = readAfterText(text, offset, selection, context, 80);
+                if (isQuotedDialogueTagContinuation(after, preserveNewlines)) return false;
+                return true;
+            }
             if (char === '.') {
                 const prev = prevContext(text, offset, selection, context);
                 const next = nextContext(text, offset, selection, context);
@@ -220,10 +314,17 @@
                 // Keep consecutive ellipsis dots atomic; decide sentence end on the final dot.
                 if (next?.char === '.') return false;
                 const before = readBeforeText(text, offset, selection, context, 24);
-                const after = readAfterText(text, offset, selection, context, 32);
+                const after = readAfterText(text, offset, selection, context, 80);
                 if (prev?.char === '.') {
+                    const element = context?.node?.parentElement;
+                    const whitespace = element && window.getComputedStyle?.(element)?.whiteSpace;
+                    const preserveNewlines = whitespace?.startsWith('pre') || whitespace === 'break-spaces';
+                    if (isQuotedDialogueTagContinuation(after, preserveNewlines)) return false;
                     const afterTrailing = after.replace(/^[”’"'»›)\]}]+/, '');
-                    if (/^\s+[a-z]/.test(afterTrailing)) return false;
+                    const wsMatch = afterTrailing.match(/^\s+/);
+                    if (wsMatch && !hasHardLineBreak(wsMatch[0], preserveNewlines) && /^[a-z]/.test(afterTrailing.slice(wsMatch[0].length))) {
+                        return false;
+                    }
                     return true;
                 }
                 if (HonorificTitlePattern.test(before) && HonorificFollowPattern.test(after)) return false;

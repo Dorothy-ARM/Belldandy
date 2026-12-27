@@ -62,6 +62,8 @@ internal class ReaderAppearanceViewModel @Inject constructor(
     private val failedSelection = MutableStateFlow<ReaderFontSelectionRequest?>(null)
     private val selectionToApply = MutableStateFlow<ReaderFontSelection?>(null)
     private var downloadJob: Job? = null
+    private var activeProfileId: String = ""
+    private var pendingSelectionProfileId: String = ""
 
     private val baseUiState = combine(
         fontManager.libraryState,
@@ -83,18 +85,35 @@ internal class ReaderAppearanceViewModel @Inject constructor(
         initialValue = ReaderAppearanceFontUiState(fontManager.libraryState.value),
     )
 
+    fun bindProfile(profileId: String) {
+        if (profileId.isEmpty()) return
+        if (activeProfileId.isNotEmpty() && activeProfileId != profileId) {
+            cancelDownload()
+            clearError()
+            selectionToApply.value = null
+            pendingSelectionProfileId = ""
+        }
+        activeProfileId = profileId
+    }
+
+    fun matchesSelectionProfile(profileId: String): Boolean =
+        profileId.isEmpty() || pendingSelectionProfileId == profileId
+
     fun selectVariant(
         familyId: String,
         variantId: String,
         origin: ReaderFontDownloadOrigin,
+        profileId: String = "",
     ) {
         if (downloadJob?.isActive == true) return
+        if (profileId.isNotEmpty()) activeProfileId = profileId
         error.value = null
         failedSelection.value = null
-        val family = fontManager.fontFamilies().firstOrNull { it.id == familyId } ?: return
+        val family = fontManager.findFamily(familyId) ?: return
         val variant = family.variants.firstOrNull { it.id == variantId } ?: return
         val remote = variant.remoteFile
         if (remote == null || variant.localFile != null) {
+            pendingSelectionProfileId = profileId
             selectionToApply.value = ReaderFontSelection(familyId, variantId)
             return
         }
@@ -110,12 +129,17 @@ internal class ReaderAppearanceViewModel @Inject constructor(
                     downloadState.value = ReaderFontDownloadUiState(familyId, variantId, origin, progress)
                 }
                 withContext(ioDispatcher) { fontManager.refresh() }
-                selectionToApply.value = ReaderFontSelection(familyId, variantId)
+                if (profileId.isEmpty() || activeProfileId.isEmpty() || activeProfileId == profileId) {
+                    pendingSelectionProfileId = profileId
+                    selectionToApply.value = ReaderFontSelection(familyId, variantId)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                error.value = UiText.Resource(R.string.reader_appearance_font_download_failed).withErrorDetails(failure)
-                failedSelection.value = ReaderFontSelectionRequest(familyId, variantId, origin)
+                if (profileId.isEmpty() || activeProfileId.isEmpty() || activeProfileId == profileId) {
+                    error.value = UiText.Resource(R.string.reader_appearance_font_download_failed).withErrorDetails(failure)
+                    failedSelection.value = ReaderFontSelectionRequest(familyId, variantId, origin)
+                }
             } finally {
                 downloadState.value = null
                 if (downloadJob === currentCoroutineContext()[Job]) downloadJob = null
@@ -126,7 +150,9 @@ internal class ReaderAppearanceViewModel @Inject constructor(
     }
 
     fun acknowledgeSelection(selection: ReaderFontSelection) {
-        selectionToApply.compareAndSet(selection, null)
+        if (selectionToApply.compareAndSet(selection, null)) {
+            pendingSelectionProfileId = ""
+        }
     }
 
     fun cancelDownload() {

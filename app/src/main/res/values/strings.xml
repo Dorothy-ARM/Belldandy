@@ -1528,4 +1528,6 @@
     <string name="backup_dictionaries_wrong_archive">Select a Hoshi dictionaries backup without book or TTU data.</string>
     <string name="backup_archive_empty">The backup contains no files.</string>
     <string name="sasayaki_playback_save_failed">Could not save audiobook playback progress.</string>
+    <string name="anki_handle_short_sentence">Short sentence</string>
+    <string name="anki_handle_short_sentence_hint">Offline excerpt for long English sentences (22+ words). Left empty for short sentences or when splitting is unreliable.</string>
 </resources>

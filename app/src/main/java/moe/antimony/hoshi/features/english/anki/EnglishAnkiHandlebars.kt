@@ -44,6 +44,9 @@ internal object EnglishAnkiHandlebarOptions {
         glossary("monolingual-definition-fallback", R.string.anki_handle_mono_first, R.string.anki_handle_mono_first_hint)
         glossary("bilingual-definition-fallback", R.string.anki_handle_bi_first, R.string.anki_handle_bi_first_hint)
         context("sentence", R.string.anki_handle_sentence, R.string.anki_handle_sentence_hint)
+        if (english) {
+            context("short-sentence", R.string.anki_handle_short_sentence, R.string.anki_handle_short_sentence_hint)
+        }
         context("popup-selection-text", R.string.anki_handle_selection, R.string.anki_handle_selection_hint)
         context("cloze-prefix", R.string.anki_handle_prefix, R.string.anki_handle_prefix_hint)
         context("cloze-body", R.string.anki_handle_body, R.string.anki_handle_body_hint)

@@ -188,12 +188,14 @@ internal fun ChapterWebView(
         readerSettings.selectedFont,
         readerSettings.selectedFontFamilyId,
         readerSettings.selectedFontVariantId,
+        contentLanguageProfile,
         fontLibraryState.revision,
     ) {
         fontManager.resolveRenderSpec(
             selectedFont = readerSettings.selectedFont,
             familyId = readerSettings.selectedFontFamilyId,
             variantId = readerSettings.selectedFontVariantId,
+            allowEnglishRecommended = contentLanguageProfile.id == ContentLanguageProfile.EnglishLanguageId,
         )
     }
     val fontFaceUrl = fontRenderSpec.faces.firstOrNull()?.url
