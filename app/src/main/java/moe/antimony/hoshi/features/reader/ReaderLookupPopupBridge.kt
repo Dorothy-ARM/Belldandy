@@ -323,6 +323,7 @@ internal sealed class ReaderLookupPopupBridgeMessage {
         override val messageId: String?,
         val atTop: Boolean,
         val scrollTop: Double,
+        val senseNavOpen: Boolean = false,
     ) : ReaderLookupPopupBridgeMessage()
 
     data class HistoryNavigated(
@@ -454,6 +455,7 @@ internal sealed class ReaderLookupPopupBridgeMessage {
                         messageId = messageId,
                         atTop = body.boolean("atTop") ?: return null,
                         scrollTop = body.double("scrollTop") ?: return null,
+                        senseNavOpen = body.boolean("senseNavOpen") ?: false,
                     )
                 }
                 "historyNavigated" -> {

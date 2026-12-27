@@ -26,6 +26,11 @@ let lastSelection = '';
 let currentDictionaryMedia = null;
 let selectedDictionaries = {};
 let selectedSenses = {};
+const SENSE_NAV_MIN_SENSES = 8;
+const senseSectionStates = new WeakMap();
+let activeSenseNav = null;
+let activeSenseNavTarget = null;
+let senseJumpGeneration = 0;
 let dictionaryMediaObserver = null;
 let renderGeneration = 0;
 const pendingGlossaryIndexes = new WeakMap();
@@ -77,9 +82,39 @@ window.createPopupGeometry = function({
         if (!root) return;
         const height = viewportHeight();
         const maxScrollTop = Math.max(0, (root.scrollHeight || 0) - height);
+        const rawDelta = height * scale;
+        let stickyInset = 0;
+        const stickySummaries = documentRef.querySelectorAll?.(
+            '.glossary-group[open][data-has-sense-nav="true"] > summary.dict-label',
+        );
+        if (stickySummaries) {
+            for (const summary of stickySummaries) {
+                const rect = summary?.getBoundingClientRect?.();
+                if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.height) || rect.height <= 0) {
+                    continue;
+                }
+                const bottom = Number.isFinite(rect.bottom) ? rect.bottom : rect.top + rect.height;
+                if (direction > 0) {
+                    // Account for both already-pinned headers and headers that will pin during this downward page turn.
+                    if (rect.top <= rawDelta) {
+                        const detailsRect = summary.parentElement?.getBoundingClientRect?.();
+                        const detailsBottom = detailsRect && Number.isFinite(detailsRect.bottom) && detailsRect.height > 0
+                            ? detailsRect.bottom
+                            : Number.POSITIVE_INFINITY;
+                        const projectedStep = Math.max(0, height - Math.min(rect.height, height * 0.4)) * scale;
+                        if (detailsBottom > projectedStep) {
+                            stickyInset = Math.max(stickyInset, Math.min(rect.height, detailsBottom - projectedStep));
+                        }
+                    }
+                } else if (rect.top <= 2 && bottom > 0) {
+                    stickyInset = Math.max(stickyInset, Math.min(rect.height, bottom));
+                }
+            }
+        }
+        const stepHeight = Math.max(0, height - Math.min(stickyInset, height * 0.4));
         const target = Math.max(0, Math.min(
             maxScrollTop,
-            scrollTop() + height * scale * direction,
+            scrollTop() + stepHeight * scale * direction,
         ));
         setScrollTop(target);
     }
@@ -355,7 +390,9 @@ function showDescription(element) {
 }
 
 function closeOverlay() {
-    document.querySelector('.overlay').style.display = 'none';
+    const overlay = document.querySelector?.('.overlay');
+    if (overlay) overlay.style.display = 'none';
+    closeSenseNavigator();
 }
 
 // https://github.com/yomidevs/yomitan/blob/c24d4c9b39ceec1b5fd133df774c41972e9ebbdc/ext/js/language/ja/japanese.js#L171
@@ -1698,7 +1735,790 @@ function attachSenseButton(container, sense, context) {
         }
     });
     container.appendChild(button);
+    if (context.sectionState) {
+        context.sectionState.anchors.push({
+            entryIdx,
+            glossaryIndex: item.glossaryIndex,
+            sessionSenseId: senseId,
+            displayIndex: sense.displayIndex,
+            container,
+            button,
+            partOfSpeech: sense.partOfSpeech ?? null,
+            summaryText: sense.summaryText ?? '',
+            definitionTags: item.definitionTags ?? '',
+        });
+    }
 }
+
+const SENSE_NAV_EXCLUDED_CLASSES = new Set([
+    'ld-exlist', 'ld-ex', 'ld-excn', 'ld-corpexa-corpus',
+    'exmplgrp', 'exmplunit', 'exmpl', 'exmpl-start',
+    'opv-example', 'opv-derivatives', 'opv-note', 'opv-sense-meta',
+    'oald-ex-en', 'oald-ex-zh', 'oald-panel', 'oald-def-num',
+    'mw-vi', 'mw-vis', 'mw-vis_w', 'mw-ex-sent',
+    'examples', 'example-sentence', 'xref', 'synonyms', 'collocations', 'forms', 'attribution',
+    'sense-select-btn',
+]);
+const SENSE_NAV_CJK_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
+
+function senseNavScClasses(element) {
+    if (!element || element.nodeType !== 1) return [];
+    const sc = element.getAttribute?.('data-sc-class') || element.dataset?.scClass || '';
+    const raw = sc ? sc.split(/\s+/).filter(Boolean) : [];
+    const cls = typeof element.className === 'string' && element.className
+        ? element.className.split(/\s+/).filter(Boolean)
+        : [];
+    return cls.length ? raw.concat(cls) : raw;
+}
+
+function senseNavHasAnyClass(element, targets) {
+    const classes = senseNavScClasses(element);
+    for (const c of classes) {
+        if (targets.has(c)) return true;
+    }
+    return false;
+}
+
+function senseNavCleanText(raw) {
+    return String(raw || '')
+        .replace(/[\u00A0\s]+/g, ' ')
+        .replace(/^[♦◆•·:\-—–\s]+/, '')
+        .replace(/\s+([,.;:!?）)】」』])/g, '$1')
+        .trim();
+}
+
+function senseNavTextOf(node, extraExcluded = null) {
+    if (!node) return '';
+    if (node.nodeType === 3) return node.textContent || '';
+    if (node.nodeType !== 1) return '';
+    const classes = senseNavScClasses(node);
+    for (const c of classes) {
+        if (SENSE_NAV_EXCLUDED_CLASSES.has(c) || c.startsWith('ld-panel-') || extraExcluded?.has(c)) {
+            return '';
+        }
+    }
+    if (!node.childNodes?.length) return node.textContent || '';
+    let out = '';
+    for (const child of node.childNodes) {
+        const piece = senseNavTextOf(child, extraExcluded);
+        if (piece) out += (out && !/\s$/.test(out) && !/^\s/.test(piece) ? ' ' : '') + piece;
+    }
+    return out;
+}
+
+function senseNavFindFirst(root, targetSet, extraExcluded = null, maxDepth = 16) {
+    if (!root || maxDepth < 0) return null;
+    const queue = [{ node: root, depth: 0 }];
+    while (queue.length) {
+        const { node, depth } = queue.shift();
+        if (!node || node.nodeType !== 1 || depth > maxDepth) continue;
+        if (node !== root) {
+            const classes = senseNavScClasses(node);
+            let skip = false;
+            for (const c of classes) {
+                if (SENSE_NAV_EXCLUDED_CLASSES.has(c) || c.startsWith('ld-panel-') || extraExcluded?.has(c)) {
+                    skip = true;
+                    break;
+                }
+            }
+            if (skip) continue;
+            for (const c of classes) {
+                if (targetSet.has(c)) return node;
+            }
+        }
+        const children = node.children || node.childNodes || [];
+        for (const child of children) {
+            if (child?.nodeType === 1) queue.push({ node: child, depth: depth + 1 });
+        }
+    }
+    return null;
+}
+
+function senseNavFindDirectOrShallow(root, targetSet, stopClasses, maxDepth = 4) {
+    if (!root) return null;
+    const queue = [{ node: root, depth: 0 }];
+    while (queue.length) {
+        const { node, depth } = queue.shift();
+        if (!node || node.nodeType !== 1 || depth > maxDepth) continue;
+        if (node !== root) {
+            const classes = senseNavScClasses(node);
+            for (const c of classes) {
+                if (targetSet.has(c)) return node;
+            }
+            let stop = false;
+            for (const c of classes) {
+                if (stopClasses.has(c) || SENSE_NAV_EXCLUDED_CLASSES.has(c)) {
+                    stop = true;
+                    break;
+                }
+            }
+            if (stop) continue;
+        }
+        const children = node.children || node.childNodes || [];
+        for (const child of children) {
+            if (child?.nodeType === 1) queue.push({ node: child, depth: depth + 1 });
+        }
+    }
+    return null;
+}
+
+function senseNavSplitSignpost(raw) {
+    const cleaned = senseNavCleanText(raw);
+    if (!cleaned) return { en: '', zh: '' };
+    const cjkIdx = cleaned.search(SENSE_NAV_CJK_RE);
+    if (cjkIdx < 0) return { en: cleaned, zh: '' };
+    const enPart = senseNavCleanText(cleaned.slice(0, cjkIdx));
+    const zhPart = senseNavCleanText(cleaned.slice(cjkIdx));
+    return { en: enPart, zh: zhPart };
+}
+
+function senseNavTrimEnglish(raw) {
+    const text = senseNavCleanText(raw).replace(/^:\s*/, '');
+    if (!text) return '';
+    return text.length > 140 ? `${text.slice(0, 139).trimEnd()}…` : text;
+}
+
+function senseNavNormalizeGroup(rawPos, flags = {}) {
+    if (flags.isIdiom) return { key: 'idiom', label: 'idiom' };
+    if (flags.isPhrasal) return { key: 'phrasal', label: 'phr.v.' };
+    const text = senseNavCleanText(rawPos);
+    if (!text) return null;
+    if (/\b(?:phrasal[\s-]*v(?:erb)?|v_phr|phr\.?\s*v)\b/i.test(text)) return { key: 'phrasal', label: 'phr.v.' };
+    if (/\b(?:idiom|idm|phrase)\b/i.test(text)) return { key: 'idiom', label: 'idiom' };
+    if (/\b(?:verb|vb|vt|vi|v-t|v-i|v-erg|v-recip|v-link|v)\b/i.test(text)) return { key: 'verb', label: 'v.' };
+    if (/\b(?:noun|n-count|n-uncount|n-var|n-sing|n-plural|n-mass|n-in-names|n-proper|n)\b/i.test(text)) return { key: 'noun', label: 'n.' };
+    if (/\b(?:adjective|adj-graded|adj)\b/i.test(text)) return { key: 'adj', label: 'adj.' };
+    if (/\b(?:adverb|adv)\b/i.test(text)) return { key: 'adv', label: 'adv.' };
+    if (/\b(?:preposition|prep|conjunction|conj|pronoun|pron|determiner|det|interjection|interj|excl|exclamation|auxiliary|modal)\b/i.test(text)) {
+        return { key: 'other', label: 'other' };
+    }
+    return null;
+}
+
+function senseNavExtractAncestorMeta(container, boundary, fallbackPos = '', boundaryPosCache = null) {
+    let posText = '';
+    let posScopeSealed = false;
+    let inheritedSignpost = '';
+    let phraseTitle = '';
+    let isIdiom = false;
+    let isPhrasal = false;
+    const ownClasses = new Set(senseNavScClasses(container));
+    if (ownClasses.has('idmgrp') || ownClasses.has('opv-idiom-entry') || ownClasses.has('oald-idiom')) {
+        isIdiom = true;
+    }
+    if (ownClasses.has('ld-phrvb')) {
+        isPhrasal = true;
+    }
+    const stopWithinScope = new Set([
+        'ld-sense', 'ld-subsense', 'ld-entry', 'sensecat', 'gramcat',
+        'mw-sense', 'mw-entry', 'oald-entry', 'datablk', 'ol', 'ul', 'li',
+    ]);
+    let node = container?.parentElement || null;
+    let steps = 0;
+    while (node && node !== boundary && steps < 20) {
+        steps++;
+        const classes = senseNavScClasses(node);
+        const classSet = new Set(classes);
+        if (classSet.has('ld-sense')) {
+            if (!inheritedSignpost) {
+                const sp = senseNavFindDirectOrShallow(node, new Set(['ld-signpost']), new Set(['ld-subsense']), 2);
+                if (sp) inheritedSignpost = senseNavCleanText(senseNavTextOf(sp));
+            }
+            if (!phraseTitle) {
+                const hwd = senseNavFindDirectOrShallow(node, new Set(['ld-refhwd', 'ld-phr', 'ld-lexunit']), new Set(['ld-subsense', 'ld-senselist']), 2);
+                if (hwd) phraseTitle = senseNavCleanText(senseNavTextOf(hwd));
+            }
+            if (!posText) {
+                const sensePos = senseNavFindDirectOrShallow(node, new Set(['ld-pos']), new Set(['ld-subsense', 'ld-senselist']), 2);
+                if (sensePos) posText = senseNavCleanText(senseNavTextOf(sensePos));
+            }
+        }
+        if (classSet.has('idmgrp') || classSet.has('opv-idiom-entry') || classSet.has('oald-idiom')) {
+            isIdiom = true;
+            if (!phraseTitle) {
+                const hw = senseNavFindDirectOrShallow(node, new Set(['idm', 'hw', 'hwblk', 'oald-idiom-title', 'opv-phrase']), stopWithinScope, 3);
+                if (hw) phraseTitle = senseNavCleanText(senseNavTextOf(hw));
+            }
+        }
+        if (classSet.has('subentry') || classSet.has('ld-phrvb') || classSet.has('ld-phrase') || classSet.has('opv-phrase-entry')) {
+            if (!phraseTitle) {
+                const hw = senseNavFindDirectOrShallow(node, new Set(['hwblk', 'hw', 'ld-refhwd', 'ld-phr', 'ld-phrvb-head', 'ld-lexunit', 'opv-phrase']), stopWithinScope, 3);
+                if (hw) phraseTitle = senseNavCleanText(senseNavTextOf(hw));
+            }
+            if (classSet.has('ld-phrvb')) isPhrasal = true;
+        }
+        if (!posText && !posScopeSealed && (classSet.has('ld-entry') || classSet.has('gramcat') || classSet.has('mw-entry') || classSet.has('oald-entry'))) {
+            const posEl = senseNavFindDirectOrShallow(node, new Set(['ld-pos', 'posp', 'mw-fl', 'oald-pos']), stopWithinScope, 4);
+            if (posEl) posText = senseNavCleanText(senseNavTextOf(posEl));
+            posScopeSealed = true;
+        }
+        if (!posText && !posScopeSealed && !fallbackPos && node.parentElement === boundary) {
+            if (boundaryPosCache?.has(node)) {
+                posText = boundaryPosCache.get(node);
+            } else {
+                const posEl = senseNavFindDirectOrShallow(node, new Set(['mw-fl', 'ld-pos', 'posp', 'oald-pos']), stopWithinScope, 4);
+                const resolved = posEl ? senseNavCleanText(senseNavTextOf(posEl)) : '';
+                boundaryPosCache?.set(node, resolved);
+                if (resolved) posText = resolved;
+            }
+        }
+        node = node.parentElement;
+    }
+    return { posText, inheritedSignpost, phraseTitle, isIdiom, isPhrasal };
+}
+
+function buildSenseNavEntry(anchor, dictWrapper, boundaryPosCache = null) {
+    const container = anchor.container;
+    const ancestorMeta = senseNavExtractAncestorMeta(container, dictWrapper, anchor.partOfSpeech || '', boundaryPosCache);
+    let phraseTitle = ancestorMeta.phraseTitle;
+    let isIdiom = ancestorMeta.isIdiom;
+    let isPhrasal = ancestorMeta.isPhrasal;
+
+    // 1. Phrase / idiom title inside sense container (OALD idioms, OPV phrases, LDOCE phrases).
+    const idiomEl = senseNavFindFirst(container, new Set(['oald-idiom-title', 'idm']), null, 6);
+    if (idiomEl) {
+        isIdiom = true;
+        phraseTitle = senseNavCleanText(senseNavTextOf(idiomEl));
+    }
+    if (!phraseTitle) {
+        const phrEl = senseNavFindFirst(container, new Set(['opv-phrase', 'ld-refhwd', 'ld-phr', 'ld-phrvb-head', 'ld-lexunit']), new Set(['ld-subsense']), 5);
+        if (phrEl) phraseTitle = senseNavCleanText(senseNavTextOf(phrEl));
+    }
+    const localPosEl = senseNavFindDirectOrShallow(container, new Set(['ld-pos', 'posp', 'mw-fl', 'oald-pos']), new Set(['ld-subsense']), 3);
+    const localPosText = localPosEl ? senseNavCleanText(senseNavTextOf(localPosEl)) : '';
+
+    // 2. Semantic signpost / guideword (OALD shortcut, LDOCE signpost).
+    const signpostEl = senseNavFindFirst(container, new Set(['oald-shortcut', 'ld-signpost']), new Set(['ld-subsense']), 5);
+    const rawSignpost = signpostEl ? senseNavCleanText(senseNavTextOf(signpostEl)) : ancestorMeta.inheritedSignpost;
+    const signpost = senseNavSplitSignpost(rawSignpost);
+
+    // 3. Concise Chinese & English definitions (strictly scoped away from examples).
+    let zh = '';
+    let en = '';
+
+    // OALD10
+    const oaldChn = senseNavFindFirst(container, new Set(['oald-chn']), null, 6);
+    const oaldEng = senseNavFindFirst(container, new Set(['oald-eng']), null, 6);
+    if (oaldChn) zh = senseNavCleanText(senseNavTextOf(oaldChn));
+    if (oaldEng) en = senseNavTrimEnglish(senseNavTextOf(oaldEng));
+
+    // LDOCE5++ (bilingual + pure EN)
+    if (!zh) {
+        const ldZh = senseNavFindFirst(container, new Set(['ld-defcn']), new Set(['ld-subsense']), 6);
+        if (ldZh) zh = senseNavCleanText(senseNavTextOf(ldZh));
+    }
+    if (!en) {
+        const ldEn = senseNavFindFirst(container, new Set(['ld-def']), new Set(['ld-subsense']), 6);
+        if (ldEn) en = senseNavTrimEnglish(senseNavTextOf(ldEn));
+    }
+
+    // COBUILD & Collins 2024: ONLY inspect defgrp/defunit so example translations are never picked up.
+    if (!zh || !en) {
+        const defGrp = senseNavFindFirst(container, new Set(['defgrp', 'defunit']), null, 5);
+        if (defGrp) {
+            if (!zh) {
+                const tran = senseNavFindFirst(defGrp, new Set(['tran']), null, 4);
+                if (tran) zh = senseNavCleanText(senseNavTextOf(tran));
+            }
+            if (!en) {
+                const def = senseNavFindFirst(defGrp, new Set(['def']), null, 4);
+                if (def) en = senseNavTrimEnglish(senseNavTextOf(def));
+            }
+        } else if (!en) {
+            const def = senseNavFindFirst(container, new Set(['def']), null, 5);
+            if (def) en = senseNavTrimEnglish(senseNavTextOf(def));
+        }
+    }
+
+    // Oxford Phrasal Verbs: opv-definition embeds English + opv-translation; ignore sibling opv-example.
+    if (!zh || !en) {
+        const opvDef = senseNavFindFirst(container, new Set(['opv-definition']), null, 5);
+        if (opvDef) {
+            if (!zh) {
+                const opvZh = senseNavFindFirst(opvDef, new Set(['opv-translation']), null, 3);
+                if (opvZh) zh = senseNavCleanText(senseNavTextOf(opvZh));
+            }
+            if (!en) {
+                en = senseNavTrimEnglish(senseNavTextOf(opvDef, new Set(['opv-translation'])));
+            }
+        }
+    }
+
+    // MWALD & Merriam-Webster Unabridged: mw-def_text / mw-dt, excluding mw-vi / mw-ex-sent.
+    if (!zh || !en) {
+        const mwDef = senseNavFindFirst(container, new Set(['mw-def_text', 'mw-dt']), null, 6);
+        if (mwDef) {
+            if (!zh) {
+                const mwZh = senseNavFindFirst(mwDef, new Set(['mw-mw_zh']), null, 4)
+                    || senseNavFindDirectOrShallow(container, new Set(['mw-mw_zh']), new Set(['mw-vi', 'mw-vis']), 3);
+                if (mwZh) zh = senseNavCleanText(senseNavTextOf(mwZh));
+            }
+            if (!en) {
+                en = senseNavTrimEnglish(senseNavTextOf(mwDef, new Set(['mw-mw_zh'])));
+            }
+        }
+    }
+
+    if (!zh && signpost.zh) zh = signpost.zh;
+    if (!en && !zh && anchor.summaryText) {
+        const fallback = senseNavCleanText(anchor.summaryText);
+        if (SENSE_NAV_CJK_RE.test(fallback) && !/^[A-Za-z]{2,}/.test(fallback)) {
+            zh = fallback;
+        } else {
+            en = senseNavTrimEnglish(fallback);
+        }
+    }
+
+    // Determine normalized POS / entry-type group.
+    const rawPos = localPosText || ancestorMeta.posText || anchor.partOfSpeech || anchor.definitionTags || '';
+    if (!isPhrasal && /\b(?:phrasal[\s-]*v(?:erb)?|v_phr|phr\.?\s*v)\b/i.test(rawPos)) {
+        isPhrasal = true;
+    }
+    const group = senseNavNormalizeGroup(rawPos, { isIdiom, isPhrasal });
+
+    // Format primary + badge + secondary for both bilingual and monolingual workflows.
+    let primary = '';
+    let badge = '';
+    let secondary = '';
+    let monolingual = false;
+
+    if (phraseTitle) {
+        if (zh && en) {
+            badge = phraseTitle;
+            primary = zh;
+            secondary = en;
+        } else if (zh) {
+            primary = phraseTitle;
+            secondary = zh;
+        } else {
+            primary = phraseTitle;
+            secondary = en || senseNavCleanText(anchor.summaryText);
+            monolingual = true;
+        }
+    } else if (zh) {
+        primary = zh;
+        if (signpost.en && signpost.en.toLowerCase() !== zh.toLowerCase()) {
+            badge = signpost.en;
+        }
+        secondary = en && en.toLowerCase() !== signpost.en.toLowerCase() ? en : '';
+    } else {
+        monolingual = true;
+        if (signpost.en) {
+            primary = signpost.en;
+            secondary = en && en.toLowerCase() !== signpost.en.toLowerCase() ? en : '';
+        } else {
+            primary = en || senseNavCleanText(anchor.summaryText) || `#${anchor.displayIndex}`;
+        }
+    }
+
+    const searchBlob = [
+        String(anchor.displayIndex),
+        phraseTitle,
+        signpost.en,
+        signpost.zh,
+        zh,
+        en,
+        (!zh && !en) ? anchor.summaryText : '',
+        group?.label || '',
+        rawPos,
+    ].filter(Boolean).join(' ').toLowerCase();
+
+    return {
+        anchor,
+        sessionSenseId: anchor.sessionSenseId,
+        displayIndex: anchor.displayIndex,
+        groupKey: group?.key || 'other',
+        groupLabel: group?.label || 'other',
+        hasExplicitGroup: Boolean(group),
+        primary,
+        badge,
+        secondary,
+        monolingual,
+        searchBlob,
+    };
+}
+
+function ensureSenseNavItems(sectionState) {
+    if (!sectionState.items) {
+        const boundaryPosCache = new Map();
+        sectionState.items = sectionState.anchors
+            .filter(a => a.container)
+            .map(a => buildSenseNavEntry(a, sectionState.dictWrapper, boundaryPosCache));
+    }
+    return sectionState.items;
+}
+
+function clearActiveSenseNavTarget() {
+    activeSenseNavTarget?.classList?.toggle('sense-nav-target', false);
+    activeSenseNavTarget = null;
+}
+
+function closeSenseNavigator() {
+    if (!activeSenseNav) return;
+    const {
+        overlay,
+        searchInput,
+        scrollEl,
+        sectionState,
+        keydownHandler,
+        prevHtmlOverflow,
+        prevBodyOverflow,
+    } = activeSenseNav;
+    if (sectionState && scrollEl && Number.isFinite(scrollEl.scrollTop)) {
+        sectionState.lastListScrollTop = scrollEl.scrollTop;
+    }
+    searchInput?.blur?.();
+    if (keydownHandler) document.removeEventListener?.('keydown', keydownHandler);
+    overlay?.remove?.();
+    if (document.documentElement?.style && prevHtmlOverflow !== undefined) {
+        document.documentElement.style.overflow = prevHtmlOverflow;
+    }
+    if (document.body?.style && prevBodyOverflow !== undefined) {
+        document.body.style.overflow = prevBodyOverflow;
+    }
+    activeSenseNav = null;
+    window.hoshiPostPopupScrollState?.();
+}
+
+function openEnclosingDetails(element, stopAt) {
+    let cur = element?.parentElement || null;
+    while (cur && cur !== stopAt) {
+        if (cur.tagName === 'DETAILS' && !cur.open) {
+            cur.open = true;
+        }
+        cur = cur.parentElement;
+    }
+}
+
+function jumpToSenseAnchor(sectionState, item) {
+    const targetContainer = item?.anchor?.container;
+    const jumpGen = ++senseJumpGeneration;
+    const expectedVersion = activeEntrySetVersion;
+    const expectedRenderGen = renderGeneration;
+    closeSenseNavigator();
+    if (!targetContainer || targetContainer.isConnected === false) return;
+    if (expectedVersion !== activeEntrySetVersion || expectedRenderGen !== renderGeneration) return;
+
+    if (sectionState.details && !sectionState.details.open) {
+        sectionState.details.open = true;
+    }
+    openEnclosingDetails(targetContainer, document.getElementById('entries-container'));
+
+    clearActiveSenseNavTarget();
+    targetContainer.classList?.add('sense-nav-target');
+    activeSenseNavTarget = targetContainer;
+    sectionState.lastViewedSenseId = item.sessionSenseId;
+
+    const scrollToTarget = () => {
+        const stickyHeight = Number(sectionState.summary?.getBoundingClientRect?.().height) || 0;
+        const docTop = popupGeometry.elementDocumentTop(targetContainer);
+        if (!Number.isFinite(docTop)) return null;
+        const desired = Math.max(0, docTop - stickyHeight - 8);
+        popupGeometry.setScrollTop(desired);
+        return desired;
+    };
+
+    const initialTarget = scrollToTarget();
+    if (initialTarget == null || typeof requestAnimationFrame !== 'function') return;
+    requestAnimationFrame(() => {
+        if (
+            jumpGen !== senseJumpGeneration ||
+            expectedVersion !== activeEntrySetVersion ||
+            expectedRenderGen !== renderGeneration ||
+            targetContainer.isConnected === false
+        ) {
+            return;
+        }
+        const stickyHeight = Number(sectionState.summary?.getBoundingClientRect?.().height) || 0;
+        const nextTop = popupGeometry.elementDocumentTop(targetContainer);
+        if (!Number.isFinite(nextTop)) return;
+        const corrected = Math.max(0, nextTop - stickyHeight - 8);
+        if (Math.abs(corrected - popupGeometry.scrollTop()) > 6) {
+            popupGeometry.setScrollTop(corrected);
+        }
+    });
+}
+
+function openSenseNavigator(sectionState) {
+    if (!sectionState || sectionState.anchors.length < SENSE_NAV_MIN_SENSES) return;
+    closeSenseNavigator();
+    const items = ensureSenseNavItems(sectionState);
+    if (!items.length) return;
+
+    const overlay = el('div', { className: 'sense-nav-overlay', role: 'dialog' });
+    const stopGesture = (e) => { e.stopPropagation(); };
+    overlay.addEventListener('pointerdown', stopGesture);
+    overlay.addEventListener('touchstart', stopGesture, { passive: true });
+    overlay.addEventListener('touchmove', stopGesture, { passive: true });
+    overlay.addEventListener('touchend', stopGesture, { passive: true });
+    overlay.addEventListener('click', stopGesture);
+    overlay.addEventListener('wheel', stopGesture, { passive: true });
+
+    const titleText = sectionState.headword
+        ? `${sectionState.headword} · ${sectionState.dictName}`
+        : sectionState.dictName;
+    const header = el('div', { className: 'sense-nav-header' });
+    const blockHeaderScroll = (e) => {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+    };
+    header.addEventListener('wheel', blockHeaderScroll, { passive: false });
+    header.addEventListener('touchmove', blockHeaderScroll, { passive: false });
+    header.appendChild(el('span', { className: 'sense-nav-title', textContent: titleText }));
+
+    const searchBtn = el('button', {
+        type: 'button',
+        className: 'sense-nav-icon-btn',
+        textContent: '⌕',
+        title: 'Filter senses',
+    });
+    searchBtn.setAttribute('aria-label', 'Filter senses');
+    searchBtn.setAttribute('aria-pressed', sectionState.lastQuery ? 'true' : 'false');
+
+    const closeBtn = el('button', {
+        type: 'button',
+        className: 'sense-nav-icon-btn',
+        textContent: '×',
+        title: 'Close',
+    });
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeSenseNavigator();
+    });
+    header.appendChild(searchBtn);
+    header.appendChild(closeBtn);
+    overlay.appendChild(header);
+
+    const scrollEl = el('div', { className: 'sense-nav-scroll' });
+    const searchRow = el('div', { className: 'sense-nav-search-row' });
+    searchRow.hidden = !sectionState.lastQuery;
+    const searchInput = el('input', {
+        type: 'search',
+        className: 'sense-nav-search-input',
+        placeholder: 'Filter meaning, signpost, phrase…',
+        value: sectionState.lastQuery || '',
+    });
+    const clearSearchBtn = el('button', {
+        type: 'button',
+        className: 'sense-nav-icon-btn',
+        textContent: '×',
+    });
+    clearSearchBtn.setAttribute('aria-label', 'Clear filter');
+    searchRow.appendChild(searchInput);
+    searchRow.appendChild(clearSearchBtn);
+    scrollEl.appendChild(searchRow);
+
+    // Build normalized group chips (only when >= 2 distinct groups exist).
+    const groupCounts = new Map();
+    const groupLabels = new Map();
+    let explicitCount = 0;
+    for (const item of items) {
+        if (item.hasExplicitGroup) explicitCount++;
+        groupCounts.set(item.groupKey, (groupCounts.get(item.groupKey) || 0) + 1);
+        groupLabels.set(item.groupKey, item.groupLabel);
+    }
+    const orderedKeys = [...groupCounts.keys()];
+    const showChips = explicitCount > 0 && orderedKeys.length >= 2;
+    if (!showChips || (sectionState.lastFilterGroup !== 'all' && !groupCounts.has(sectionState.lastFilterGroup))) {
+        sectionState.lastFilterGroup = 'all';
+    }
+
+    const chipsRow = el('div', { className: 'sense-nav-chips' });
+    chipsRow.hidden = !showChips;
+    const chipButtons = new Map();
+    const setFilterGroup = (key) => {
+        sectionState.lastFilterGroup = key;
+        for (const [k, btn] of chipButtons.entries()) {
+            btn.setAttribute('aria-pressed', String(k === key));
+        }
+        renderList();
+    };
+    if (showChips) {
+        const makeChip = (key, text) => {
+            const btn = el('button', { type: 'button', className: 'sense-nav-chip', textContent: text });
+            btn.dataset.group = key;
+            btn.setAttribute('aria-pressed', String(sectionState.lastFilterGroup === key));
+            btn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setFilterGroup(key);
+            });
+            chipButtons.set(key, btn);
+            chipsRow.appendChild(btn);
+        };
+        makeChip('all', `All ${items.length}`);
+        for (const key of orderedKeys) {
+            makeChip(key, `${groupLabels.get(key)} ${groupCounts.get(key)}`);
+        }
+    }
+    scrollEl.appendChild(chipsRow);
+
+    const listEl = el('div', { className: 'sense-nav-list' });
+    scrollEl.appendChild(listEl);
+    overlay.appendChild(scrollEl);
+
+    const renderList = () => {
+        const query = (sectionState.lastQuery || '').trim().toLowerCase();
+        const terms = query ? query.split(/\s+/).filter(Boolean) : [];
+        const activeGroup = sectionState.lastFilterGroup || 'all';
+        const selectedSenseId = selectedSenses[sectionState.entryIdx]?.senseId || null;
+
+        const filtered = items.filter((item) => {
+            if (activeGroup !== 'all' && item.groupKey !== activeGroup) return false;
+            for (const term of terms) {
+                if (!item.searchBlob.includes(term)) return false;
+            }
+            return true;
+        });
+
+        listEl.replaceChildren();
+        if (!filtered.length) {
+            const empty = el('div', { className: 'sense-nav-empty' });
+            empty.appendChild(el('div', { textContent: 'No matching senses in this dictionary.' }));
+            const resetBtn = el('button', {
+                type: 'button',
+                className: 'sense-nav-empty-reset',
+                textContent: 'Show all senses',
+            });
+            resetBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                sectionState.lastQuery = '';
+                searchInput.value = '';
+                setFilterGroup('all');
+            });
+            empty.appendChild(resetBtn);
+            listEl.appendChild(empty);
+            return;
+        }
+
+        for (const item of filtered) {
+            const row = el('button', { type: 'button', className: 'sense-nav-row' });
+            row.dataset.senseId = item.sessionSenseId;
+            if (item.monolingual) row.dataset.monolingual = 'true';
+            const isViewed = sectionState.lastViewedSenseId === item.sessionSenseId;
+            const isSelected = selectedSenseId === item.sessionSenseId;
+            if (isViewed) row.dataset.viewed = 'true';
+            if (isSelected) row.dataset.selected = 'true';
+
+            row.appendChild(el('span', { className: 'sense-nav-num', textContent: String(item.displayIndex) }));
+            const body = el('span', { className: 'sense-nav-body' });
+            const primaryEl = el('span', { className: 'sense-nav-primary' });
+            if (item.badge) {
+                primaryEl.appendChild(el('span', { className: 'sense-nav-badge', textContent: item.badge }));
+            }
+            primaryEl.appendChild(document.createTextNode(item.primary));
+            body.appendChild(primaryEl);
+            if (item.secondary) {
+                body.appendChild(el('span', { className: 'sense-nav-secondary', textContent: item.secondary }));
+            }
+            row.appendChild(body);
+
+            if (isSelected || isViewed) {
+                const marks = el('span', { className: 'sense-nav-marks' });
+                if (isSelected) marks.appendChild(el('span', { textContent: '✓' }));
+                if (isViewed) marks.appendChild(el('span', { textContent: '←' }));
+                row.appendChild(marks);
+            }
+
+            row.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                jumpToSenseAnchor(sectionState, item);
+            });
+            listEl.appendChild(row);
+        }
+    };
+
+    searchBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const opening = searchRow.hidden;
+        searchRow.hidden = !opening;
+        searchBtn.setAttribute('aria-pressed', String(opening));
+        if (opening) {
+            scrollEl.scrollTop = 0;
+            searchInput.focus?.();
+        } else {
+            searchInput.blur?.();
+            if (sectionState.lastQuery) {
+                sectionState.lastQuery = '';
+                searchInput.value = '';
+                renderList();
+            }
+        }
+    });
+
+    searchInput.addEventListener('input', () => {
+        sectionState.lastQuery = searchInput.value;
+        renderList();
+    });
+
+    clearSearchBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        sectionState.lastQuery = '';
+        searchInput.value = '';
+        renderList();
+        searchInput.focus?.();
+    });
+
+    const keydownHandler = (e) => {
+        if (e.key === 'Escape') {
+            e.preventDefault?.();
+            closeSenseNavigator();
+        }
+    };
+    document.addEventListener?.('keydown', keydownHandler);
+
+    const prevHtmlOverflow = document.documentElement?.style
+        ? (document.documentElement.style.overflow ?? '')
+        : undefined;
+    const prevBodyOverflow = document.body?.style
+        ? (document.body.style.overflow ?? '')
+        : undefined;
+    if (document.documentElement?.style) {
+        document.documentElement.style.overflow = 'hidden';
+    }
+    if (document.body?.style) {
+        document.body.style.overflow = 'hidden';
+    }
+
+    renderList();
+    document.body?.appendChild?.(overlay);
+    if (Number.isFinite(sectionState.lastListScrollTop) && sectionState.lastListScrollTop > 0) {
+        scrollEl.scrollTop = sectionState.lastListScrollTop;
+    }
+    activeSenseNav = {
+        overlay,
+        searchInput,
+        scrollEl,
+        sectionState,
+        keydownHandler,
+        prevHtmlOverflow,
+        prevBodyOverflow,
+    };
+    window.hoshiPostPopupScrollState?.();
+}
+
+window.hoshiSenseNavigator = {
+    close: closeSenseNavigator,
+    buildEntry: buildSenseNavEntry,
+    normalizeGroup: senseNavNormalizeGroup,
+    stateFor: (details) => senseSectionStates.get(details) ?? null,
+    openFor: (details) => {
+        const state = senseSectionStates.get(details);
+        if (state) openSenseNavigator(state);
+    },
+    isOpen: () => Boolean(activeSenseNav),
+};
+
+const cancelSenseJumpOnUserInput = () => { senseJumpGeneration++; };
+document.addEventListener?.('pointerdown', cancelSenseJumpOnUserInput, { passive: true });
+document.addEventListener?.('touchstart', cancelSenseJumpOnUserInput, { passive: true });
+document.addEventListener?.('wheel', cancelSenseJumpOnUserInput, { passive: true });
 
 const SENSE_ANCESTOR_WRAPPER_TAGS = new Set(['div', 'span', 'ol', 'ul', 'li', 'section', 'article']);
 
@@ -3021,7 +3841,7 @@ function createEntryHeader(entry, idx) {
     return header;
 }
 
-function createGlossarySection(dictName, contents, isFirst, entryIdx) {
+function createGlossarySection(dictName, contents, isFirst, entryIdx, headword = '') {
     const details = el('details', { className: 'glossary-group' });
     const collapsed = window.collapseMode === 'Collapse All'
         || (window.collapseMode === 'Custom' && window.collapsedDictionaries.includes(dictName));
@@ -3064,6 +3884,22 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
     const dictWrapper = document.createElement('div');
     dictWrapper.setAttribute('data-dictionary', dictName);
 
+    const sectionState = {
+        dictName,
+        entryIdx,
+        headword: headword || window.lookupEntries?.[entryIdx]?.expression || '',
+        details,
+        summary,
+        dictWrapper,
+        anchors: [],
+        items: null,
+        lastViewedSenseId: null,
+        lastFilterGroup: 'all',
+        lastListScrollTop: 0,
+        lastQuery: '',
+    };
+    senseSectionStates.set(details, sectionState);
+
     const dictStyle = window.dictionaryStyles?.[dictName] ?? '';
     dictWrapper.appendChild(el('style', {
         textContent: `
@@ -3087,7 +3923,7 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
         }
         const root = parseGlossaryContent(item.content);
         // Resolve only the supplied paths, without allocating a path per rendered node.
-        const context = { nodes: new Map(), item, entryIdx };
+        const context = { nodes: new Map(), item, entryIdx, sectionState };
         for (const sense of item.senses) {
             if (!sense.nodePath.length) attachSenseButton(parent, sense, context);
             else {
@@ -3138,6 +3974,31 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
     }
 
     details.appendChild(dictWrapper);
+    if (sectionState.anchors.length >= SENSE_NAV_MIN_SENSES) {
+        details.dataset.hasSenseNav = 'true';
+        const navBtn = el('button', {
+            type: 'button',
+            className: 'sense-nav-btn',
+            textContent: `≡ ${sectionState.anchors.length}`,
+        });
+        navBtn.setAttribute('aria-label', `Sense directory (${sectionState.anchors.length})`);
+        const stopSummaryGesture = (e) => { e.stopPropagation(); };
+        const cancelAndStopSummaryGesture = (e) => {
+            cancel();
+            e.stopPropagation();
+        };
+        navBtn.addEventListener('pointerdown', stopSummaryGesture);
+        navBtn.addEventListener('pointerup', cancelAndStopSummaryGesture);
+        navBtn.addEventListener('pointercancel', cancelAndStopSummaryGesture);
+        navBtn.addEventListener('touchstart', stopSummaryGesture, { passive: true });
+        navBtn.addEventListener('touchend', stopSummaryGesture, { passive: true });
+        navBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openSenseNavigator(sectionState);
+        });
+        summary.appendChild(navBtn);
+    }
     return details;
 }
 
@@ -3152,6 +4013,9 @@ function replaceHostEntrySet(resultKey = null) {
 }
 
 window.resetPopupResults = function() {
+    closeSenseNavigator();
+    clearActiveSenseNavTarget();
+    senseJumpGeneration++;
     renderSourceText(null);
     renderGeneration++;
     finishPopupReveal?.();
@@ -3170,6 +4034,7 @@ window.resetPopupResults = function() {
     resetDictionaryMediaObserver();
     document.getElementById('entries-container')?.replaceChildren();
     popupGeometry.setScrollTop(0);
+    window.hoshiPostPopupScrollState?.();
 };
 
 function appendPendingHistoryRestore(flush = false) {
@@ -3210,6 +4075,9 @@ async function lookupRedirect(query, apply) {
 }
 
 function redirect(count, scrollTop = 0, query = null, firstEntry = null, resultKey = null) {
+    closeSenseNavigator();
+    clearActiveSenseNavTarget();
+    senseJumpGeneration++;
     lookupNavigationGeneration++;
     popupTermNavigator.reset();
     flushPendingHistoryRestore();
@@ -3287,6 +4155,9 @@ function buildKanjiEntry(data) {
 }
 
 function redirectKanji(data) {
+    closeSenseNavigator();
+    clearActiveSenseNavTarget();
+    senseJumpGeneration++;
     lookupNavigationGeneration++;
     popupTermNavigator.reset();
     flushPendingHistoryRestore();
@@ -3355,6 +4226,8 @@ function renderSourceText(sourceText, sentenceOffset = null) {
 window.replacePopupResults = function(count, initialEntries, sourceText = null, sentenceOffset = null, waitForHostReveal = false, resultKey = null) {
     renderSourceText(sourceText, sentenceOffset);
     closeOverlay();
+    clearActiveSenseNavTarget();
+    senseJumpGeneration++;
     popupTermNavigator.reset();
     flushPendingHistoryRestore();
     renderGeneration++;
@@ -3411,6 +4284,9 @@ function renderedEntry(container, index) {
 }
 
 function restore(snapshot) {
+    closeSenseNavigator();
+    clearActiveSenseNavTarget();
+    senseJumpGeneration++;
     lookupNavigationGeneration++;
     applySourceTextContext(snapshot.sourceTextContext);
     if (sourceTextContext) {
@@ -3490,7 +4366,7 @@ function popupEventTarget(event) {
 }
 
 function isPopupInteractiveTapTarget(target) {
-    if (target?.closest('#search-text, summary, a, button, .button-slot, .deinflection-tag, .frequency-group, .pitch-group, .overlay, .overlay-close, .overlay-content')) {
+    if (target?.closest('#search-text, summary, a, button, .button-slot, .deinflection-tag, .frequency-group, .pitch-group, .overlay, .overlay-close, .overlay-content, .sense-nav-btn, .sense-nav-overlay')) {
         return true;
     }
     const tagRow = target?.closest('.tag-row');
@@ -3680,7 +4556,7 @@ window.renderPopup = function(waitForHostReveal = false) {
 
             const dictNames = Object.keys(grouped);
             for (let dictIdx = pendingGlossaryIndexes.get(entryDiv); dictIdx < dictNames.length; dictIdx++) {
-                entryDiv.appendChild(createGlossarySection(dictNames[dictIdx], grouped[dictNames[dictIdx]], dictIdx === 0, idx));
+                entryDiv.appendChild(createGlossarySection(dictNames[dictIdx], grouped[dictNames[dictIdx]], dictIdx === 0, idx, entry.expression));
                 pendingGlossaryIndexes.set(entryDiv, dictIdx + 1);
                 applyHoshiPopupThemeOverrides(entryDiv);
                 await (initialHostedEntry && dictIdx === 0

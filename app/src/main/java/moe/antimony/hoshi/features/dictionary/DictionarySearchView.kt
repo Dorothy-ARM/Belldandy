@@ -179,6 +179,7 @@ internal fun DictionarySearchView(
     var searchBarHeightPx by remember { mutableIntStateOf(0) }
     val searchBarBottomDp = with(density) { searchBarHeightPx.toDp().value.toDouble() }
     var pullDistancePx by remember(session, session.rendererVersion) { mutableFloatStateOf(0f) }
+    var rootSenseNavOpen by remember(session, session.rendererVersion) { mutableStateOf(false) }
     var localFocusRequestKey by remember { mutableIntStateOf(0) }
     val initialFocusRequestKey = remember { focusRequestKey }
     var suppressAutomaticFocus by remember {
@@ -331,9 +332,13 @@ internal fun DictionarySearchView(
             keyboardController?.hide()
         }
     }
+    LaunchedEffect(uiState.rootContent?.contentKey, uiState.hasLookupContent) {
+        rootSenseNavOpen = false
+    }
     val runLookup = {
         childHistories = emptyMap()
         rootIframeAtTop = true
+        rootSenseNavOpen = false
         searchViewModel.runLookup()
     }
     LaunchedEffect(focusRequestKey) {
@@ -352,6 +357,7 @@ internal fun DictionarySearchView(
             session.profileId = profileState.effectiveProfile.id
             childHistories = emptyMap()
             rootIframeAtTop = true
+            rootSenseNavOpen = false
             pullDistancePx = 0f
         }
         searchViewModel.onEffectiveProfileChanged(profileState.effectiveProfile.id, profileState.effectiveProfile.dictionaryLanguageId)
@@ -364,6 +370,7 @@ internal fun DictionarySearchView(
         }
         childHistories = emptyMap()
         rootIframeAtTop = true
+        rootSenseNavOpen = false
         pullDistancePx = 0f
         searchViewModel.applyExternalLookup(request.query, profile)
         when (dictionaryExternalLookupFocus(request.query)) {
@@ -601,6 +608,7 @@ internal fun DictionarySearchView(
             is ReaderLookupPopupBridgeMessage.ScrollState -> {
                 if (message.popupId == DictionarySearchRootPopupId) {
                     rootIframeAtTop = message.atTop
+                    rootSenseNavOpen = message.senseNavOpen
                 }
             }
             is ReaderLookupPopupBridgeMessage.HistoryNavigated -> {
@@ -662,7 +670,7 @@ internal fun DictionarySearchView(
                             backCount = uiState.backCount,
                             forwardCount = uiState.forwardCount,
                             canStart = { position ->
-                                dictionarySearchHistorySwipeGestureCanStart(
+                                !rootSenseNavOpen && dictionarySearchHistorySwipeGestureCanStart(
                                     popups = iframePayloads,
                                     x = with(density) { position.x.toDp().value.toDouble() },
                                     y = with(density) { position.y.toDp().value.toDouble() },

@@ -1325,11 +1325,21 @@ and copying an asset snapshot creates independent template caches.
 - Reader, Dictionary search and Process Text use `AnkiViewModel.popupUiState`
   to share the active profile's ordered term dictionary categories for exclusions
   and duplicate previews. Anki settings use `uiState` without starting this scan.
-  English entry serialization calls `DictionarySenseExtractor` on original glossary JSON.
+  English entry serialization calls `DictionarySenseExtractor` on original glossary JSON
+  (including scoped POS tracking and dedicated rules for OALD, LDOCE, COBUILD/Collins,
+  Oxford Phrasal Verbs, and Merriam-Webster with generic `ol`/`li` fallback only when no
+  dedicated structure is recognized).
   A path step is an array index or -1 for object content. An empty path denotes the entire entry.
   Popup history keeps numbered selections with their DOM nodes. Exports resolve paths again
   in the same dictionary media session as full definitions. Selection-or-sense uses raw nonblank
   text before the manually selected sense, independent of both fallback settings.
+  English `popup.js` lazily indexes per-dictionary sense anchors (`≡ N` when a dictionary
+  section has at least 8 senses) for an on-demand quick-jump overlay that filters by normalized
+  part of speech / idiom / phrasal group and keywords without altering `selectedSenses` or
+  Anki exports; while open, the overlay locks popup scrolling and reports `atTop = false` and
+  `senseNavOpen = true` through `scrollState` so `DictionarySearchView` pull-reset and history
+  swipe gestures stay suppressed, and `scrollByViewport` deducts sticky-header occlusion on
+  reduced-motion page turns.
   `popup.js` derives escaped HTML ruby and bracketed readings from the same
   segments. Duplicate checks and Show Notes share the first-field preview and
   mining context. First-field previews and card creation resolve both selected

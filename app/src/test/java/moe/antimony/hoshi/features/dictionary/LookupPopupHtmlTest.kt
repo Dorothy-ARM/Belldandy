@@ -20,6 +20,7 @@ import moe.antimony.hoshi.webview.SelectionLanguageAssets
 import moe.antimony.hoshi.features.anki.AnkiPopupSettings
 import moe.antimony.hoshi.features.anki.AnkiPopupFormat
 import moe.antimony.hoshi.features.anki.AnkiFormatIcon
+import moe.antimony.hoshi.features.anki.AnkiUiState
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.audio.AudioSource
 import org.junit.Assert.assertEquals
@@ -206,6 +207,27 @@ class LookupPopupHtmlTest {
             """window.hoshiSelection?.configure?.({ language: "en" });""",
             "popup.js",
         )
+    }
+
+    @Test
+    fun englishProfilePopupSuppressesAtTopWhileSenseDirectoryIsOpenWithoutTouchingJapanese() {
+        val enHtml = ProfilePopup.renderIframeDocument(
+            ankiState = AnkiUiState(),
+            popupScale = 2.0,
+            contentLanguageProfile = ContentLanguageProfile.English,
+        )
+        val jaHtml = ProfilePopup.renderIframeDocument(
+            ankiState = AnkiUiState(),
+            popupScale = 2.0,
+            contentLanguageProfile = ContentLanguageProfile.Japanese,
+        )
+
+        assertTrue(enHtml.contains("var navOpen = Boolean(window.hoshiSenseNavigator?.isOpen?.());"))
+        assertTrue(enHtml.contains("atTop: !navOpen && scrollTop <= 1"))
+        assertTrue(enHtml.contains("senseNavOpen: navOpen"))
+        assertTrue(enHtml.contains("--hoshi-sense-nav-zoom: 0.63;"))
+        assertTrue(enHtml.contains("--hoshi-sense-nav-unzoom: 0.5;"))
+        assertFalse(jaHtml.contains("hoshiSenseNavigator"))
     }
 
     @Test

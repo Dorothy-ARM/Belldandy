@@ -7,7 +7,7 @@ Release notes for v1.4.0 and earlier are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARC
 
 ### Added
 
-- In English lookups, tap a sense number to select just that definition for Anki, or select text to override it with `{selection-or-sense}`.
+- In English lookups, tap a sense number to select just that definition for Anki, or select text to override it with `{selection-or-sense}`. Long English dictionary entries (8 or more senses) also show an on-demand `≡ N` sense directory in the sticky dictionary header so you can filter by part of speech, idiom, phrasal verb, or keyword across both bilingual and monolingual dictionaries and jump straight to a sense without changing your Anki selection.
 - English profiles can use [Lapis-EN](../templates/Lapis-EN/README.md) or Lapis with IPA readings and a focused definition.
 - Selecting Lapis-EN in an English profile applies its recommended fields over an unchanged built-in preset and keeps custom mappings.
 - Lapis-EN shows the source sentence above the definition, populates `ShortSentence` offline via `{short-sentence}` for long sentences (with a front-card toggle to expand the full sentence and seamless fallback to the full sentence and audio when short or unsafe to split), groups IPA readings by accent flag, and labels Word/Sentence audio controls cleanly across header, fixed, and inline layouts.

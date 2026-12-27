@@ -33,15 +33,16 @@ internal object DictionarySenseExtractor {
     )
     private val redirect = Regex("""^(?:[→⇒↪]|see(?: also)?\s|@@@LINK=)""", RegexOption.IGNORE_CASE)
     private val label = Regex("""\[[^]]+]""")
-    private val pos = Regex("""\b(?:noun|verb|adjective|adverb|preposition|phrasal verb|adj|adv|n|v)\b""", RegexOption.IGNORE_CASE)
+    private val pos = Regex("""\b(?:phrasal\s+verb|phrasal-v|noun|verb|adjective|adverb|preposition|conjunction|pronoun|interjection|determiner|idiom|adj|adv|vb|vt|vi|n|v)\b""", RegexOption.IGNORE_CASE)
 
-    private enum class Rule { Longman, Collins, Oxford, Phrasal, Lighthouse, Kenkyusha, Generic }
+    private enum class Rule { Longman, Collins, Oxford, Phrasal, MerriamWebster, Lighthouse, Kenkyusha, Generic }
 
     private fun rule(name: String) = when {
         name.startsWith("LDOCE5++", true) -> Rule.Longman
-        "柯林斯高阶" in name || name.contains("COBUILD", true) -> Rule.Collins
+        "柯林斯高阶" in name || name.contains("COBUILD", true) || name.contains("Collins", true) -> Rule.Collins
         name.replace(" ", "").startsWith("OALD10", true) -> Rule.Oxford
         name.startsWith("Oxford Phrasal Verbs", true) -> Rule.Phrasal
+        name.contains("MWALD", true) || name.contains("Merriam-Webster", true) || "韦氏" in name -> Rule.MerriamWebster
         "ライトハウス英和" in name -> Rule.Lighthouse
         "新英和大辞典" in name -> Rule.Kenkyusha
         else -> Rule.Generic
@@ -50,12 +51,22 @@ internal object DictionarySenseExtractor {
     private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.content.orEmpty()
     private val JsonObject.data get() = get("data") as? JsonObject
     private val JsonObject.classes get() = data?.string("class").orEmpty()
+    private val excludedClasses = setOf(
+        "mw-vi", "mw-vis", "mw-vis_w", "mw-ex-sent",
+        "ld-exlist", "ld-ex", "ld-excn",
+        "exmplgrp", "exmplunit", "exmpl",
+        "opv-example", "opv-derivatives", "opv-note",
+        "oald-ex-en", "oald-ex-zh", "oald-panel",
+    )
+
     private fun JsonObject.excluded(): Boolean {
         val tag = string("tag")
-        return tag == "style" || tag == "script" || tag == "summary" ||
-            data?.let { nonDefinition.containsMatchIn(classes) || nonDefinition.containsMatchIn(it.string("content")) ||
-                it.keys.any(nonDefinition::matches) || "ColumnG" in it || "example" in it
-            } == true
+        if (tag == "style" || tag == "script" || tag == "summary") return true
+        val d = data ?: return false
+        val cls = classes
+        if (cls.isNotEmpty() && cls.split(' ').any { it in excludedClasses || it.startsWith("ld-panel-") }) return true
+        return nonDefinition.containsMatchIn(cls) || nonDefinition.containsMatchIn(d.string("content")) ||
+            d.keys.any(nonDefinition::matches) || "ColumnG" in d || "example" in d
     }
 
     private fun text(node: JsonElement, skipLinks: Boolean = false): String {
@@ -97,9 +108,10 @@ internal object DictionarySenseExtractor {
         val path = mutableListOf<Int>()
         val defaultPos = pos.find(definitionTags)?.value ?: if (rule == Rule.Phrasal) "phrasal verb" else null
         var currentPos = defaultPos
-        fun add(summary: String) {
+        var matchedDedicatedStructure = false
+        fun add(summary: String, activeRule: Rule = rule) {
             if (summary.none(Char::isLetter) || redirect.containsMatchIn(summary)) return
-            if (rule == Rule.Generic && (pos.matches(summary.trimEnd('.')) || label.matches(summary))) return
+            if (activeRule == Rule.Generic && (pos.matches(summary.trimEnd('.')) || label.matches(summary))) return
             val prefix = summary.take(160).dropLastWhile(Char::isHighSurrogate)
             val identity = buildString(dictionary.length + headword.length + prefix.length + 4) {
                 append(Version).append('\u0000')
@@ -123,12 +135,12 @@ internal object DictionarySenseExtractor {
         }
 
         // Return only the definition text to a containing sense. Examples remain in its original export subtree.
-        fun visit(node: JsonElement, listItem: Boolean = false): String {
+        fun visit(node: JsonElement, activeRule: Rule, listItem: Boolean = false): String {
             if (path.size > 80) return ""
             if (node is JsonPrimitive) return ""
             fun child(index: Int, value: JsonElement, item: Boolean = false): String {
                 path.add(index)
-                val result = visit(value, item)
+                val result = visit(value, activeRule, item)
                 path.removeAt(path.lastIndex)
                 return result
             }
@@ -145,9 +157,9 @@ internal object DictionarySenseExtractor {
             val cls = node.classes.substringBefore(' ')
             val tag = node.string("tag")
             val data = node.data
-            if (rule == Rule.Generic) {
+            if (activeRule == Rule.Generic) {
                 if (listItem && tag == "li") {
-                    add(text(node, skipLinks = true))
+                    add(text(node, skipLinks = true), activeRule)
                     return ""
                 }
                 if (tag == "a" || tag == "details" || tag == "table") return ""
@@ -155,28 +167,35 @@ internal object DictionarySenseExtractor {
                 if (listItem || (list && path.size > 7)) return ""
                 return child(-1, body, list)
             }
-            if (cls == "ld-pos" || cls == "posp") {
+            val isRuleStructure = when (activeRule) {
+                Rule.Collins -> cls == "sensecat" || cls == "gramcat" || cls == "posp" || cls == "def"
+                Rule.MerriamWebster -> cls == "mw-sense" || cls == "mw-entry" || cls == "mw-fl" || cls == "mw-def_text" || cls == "mw-dt"
+                else -> false
+            }
+            if (isRuleStructure) matchedDedicatedStructure = true
+            if (cls == "ld-pos" || cls == "posp" || cls == "mw-fl" || cls == "oald-pos") {
                 currentPos = text(body).take(48).ifBlank { defaultPos }
                 return ""
             }
-            if (cls == "ld-entry" || cls == "gramcat") currentPos = defaultPos
             if (cls in definitionClasses) return text(body)
-            if (cls == "opv-derivatives" || cls == "opv-note" || cls == "ld-exlist" || cls == "exmplgrp" ||
-                cls == "oald-panel" || cls.startsWith("ld-panel-") || data?.containsKey("details") == true
-            ) return ""
-            val candidate = when (rule) {
+            if (data?.containsKey("details") == true) return ""
+            val candidate = when (activeRule) {
                 Rule.Longman -> cls == "ld-sense" || cls == "ld-subsense"
                 Rule.Collins -> cls == "sensecat"
                 Rule.Oxford -> cls == "oald-sense"
                 Rule.Phrasal -> cls == "opv-sense" || cls == "opv-idiom-entry" || cls == "opv-phrase-entry"
+                Rule.MerriamWebster -> cls == "mw-sense"
                 Rule.Lighthouse -> data != null && "MG" in data
                 Rule.Kenkyusha -> data != null && "meaning" in data && "pos" !in data
                 Rule.Generic -> false
             }
+            val resetsPosScope = cls == "ld-entry" || cls == "gramcat" || cls == "mw-entry" || cls == "oald-entry"
+            val savedPos = currentPos
+            if (resetsPosScope) currentPos = defaultPos
             val before = senses.size
             val definition = child(-1, body)
             if (candidate && senses.size == before) {
-                when (rule) {
+                when (activeRule) {
                     Rule.Lighthouse -> {
                         val meaning = (body as? JsonArray)?.filterIsInstance<JsonObject>()
                             ?.firstOrNull { it.data?.containsKey("meaning") == true }
@@ -190,15 +209,24 @@ internal object DictionarySenseExtractor {
                     else -> add(definition)
                 }
             }
+            if (resetsPosScope) currentPos = savedPos
             return definition
         }
-        visit(root)
-        if (rule == Rule.Generic && multipleEntries && senses.isEmpty()) {
+        visit(root, rule)
+        // Third-party Yomitan builds whose title mentions Collins/Merriam-Webster may use generic ol/li markup;
+        // only fall back to Rule.Generic when the dedicated rule recognized no dictionary-specific structure.
+        val genericFallback = rule == Rule.Generic ||
+            ((rule == Rule.Collins || rule == Rule.MerriamWebster) && senses.isEmpty() && !matchedDedicatedStructure)
+        if (rule != Rule.Generic && genericFallback) {
+            currentPos = defaultPos
+            visit(root, Rule.Generic)
+        }
+        if (genericFallback && multipleEntries && senses.isEmpty()) {
             val redirects = root is JsonArray && root.any { it is JsonArray && it.lastOrNull() is JsonArray }
-            if (!redirects) add(text(root, skipLinks = true))
+            if (!redirects) add(text(root, skipLinks = true), Rule.Generic)
         }
         return senses
     }
 
-    private val definitionClasses = setOf("ld-def", "def", "oald-eng", "opv-definition")
+    private val definitionClasses = setOf("ld-def", "def", "oald-eng", "opv-definition", "mw-def_text", "mw-dt")
 }

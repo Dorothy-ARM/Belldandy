@@ -234,6 +234,18 @@ class ReaderLookupPopupBridgeMessageTest {
                 """{"name":"scrollState","popupId":"root","body":{"atTop":true,"scrollTop":0.0}}""",
             ),
         )
+        assertEquals(
+            ReaderLookupPopupBridgeMessage.ScrollState(
+                popupId = "root",
+                messageId = null,
+                atTop = false,
+                scrollTop = 0.0,
+                senseNavOpen = true,
+            ),
+            ReaderLookupPopupBridgeMessage.fromJson(
+                """{"name":"scrollState","popupId":"root","body":{"atTop":false,"scrollTop":0.0,"senseNavOpen":true}}""",
+            ),
+        )
     }
 
     @Test

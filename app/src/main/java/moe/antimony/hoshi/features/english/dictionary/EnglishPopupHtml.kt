@@ -49,11 +49,14 @@ internal object EnglishPopupHtml {
         val styles = dictionaryStylesJson(dictionaryStyles)
         val popupCss = assets?.let { """<style>${it.popupCss}</style>""" }
             ?: """<link rel="stylesheet" href="$PopupAssetBaseUrl/popup.css">"""
+        val coercedPopupScale = popupScale.coerceReaderPopupScale()
+        val senseNavZoom = coercedPopupScale.coerceAtMost(1.25) / coercedPopupScale
+        val senseNavUnzoom = 1.0 / coercedPopupScale
         val popupTypographyCss = """
             <style>
                 ${fontFaceCss.trim()}
-                :root { --hoshi-content-font-family: ${contentLanguageProfile.webViewFontFamilyCss}; }
-                html { zoom: ${popupCssNumber(popupScale.coerceReaderPopupScale())}; }
+                :root { --hoshi-content-font-family: ${contentLanguageProfile.webViewFontFamilyCss}; --hoshi-sense-nav-zoom: ${popupCssNumber(senseNavZoom)}; --hoshi-sense-nav-unzoom: ${popupCssNumber(senseNavUnzoom)}; }
+                html { zoom: ${popupCssNumber(coercedPopupScale)}; }
             </style>
         """.trimIndent()
         val customCss = customCssStyle(normalizedSettings.customCSS)
@@ -209,9 +212,11 @@ internal object EnglishPopupHtml {
                         var scrollRoot = document.scrollingElement || document.documentElement || document.body;
                         var scrollTop = window.hoshiPopupGeometry?.scrollTop()
                             ?? (scrollRoot ? (scrollRoot.scrollTop || window.scrollY || 0) : 0);
+                        var navOpen = Boolean(window.hoshiSenseNavigator?.isOpen?.());
                         window.HoshiAndroidPopup.postMessage('scrollState', {
-                            atTop: scrollTop <= 1,
-                            scrollTop: scrollTop
+                            atTop: !navOpen && scrollTop <= 1,
+                            scrollTop: scrollTop,
+                            senseNavOpen: navOpen
                         });
                     };
                     window.addEventListener('scroll', function() {

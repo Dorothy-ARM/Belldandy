@@ -3006,3 +3006,640 @@ test('delayed AnkiDroid duplicate check keeps selected-sense snapshot across fas
     assert.equal(restoredBtnA.dataset.state, 'duplicate');
     assert.equal(restoredBtnA.disabled, true);
 });
+
+test('English sense quick-jump directory stays hidden on short entries, isolates gestures, formats bilingual/monolingual labels, and jumps without touching Anki selection or exports', async () => {
+    let duplicateCalls = 0;
+    const timers = [];
+    const scrollStateReports = [];
+    const setup = popupContext({
+        duplicateStates: () => {
+            duplicateCalls++;
+            return { word: { isDuplicate: false, hasRemoteNote: false } };
+        },
+        mineEntry: () => true,
+    });
+    const { context } = setup;
+    const { window, document } = context;
+    const baseCreate = document.createElement;
+    document.createElement = (tag) => {
+        const node = baseCreate(tag);
+        node.remove = function() {
+            if (!this.parentElement) return;
+            const idx = this.parentElement.children.indexOf(this);
+            if (idx >= 0) this.parentElement.children.splice(idx, 1);
+            this.parentElement = null;
+        };
+        node.hasAttribute = function(name) { return this.attributes.has(name); };
+        Object.defineProperty(node, 'innerHTML', {
+            get() { return this.children.map(c => c.src || c.textContent || c.innerHTML).join(''); },
+            set(value) { if (value === '') this.children = []; },
+        });
+        return node;
+    };
+    const baseText = document.createTextNode;
+    document.createTextNode = (text) => {
+        const node = baseText ? baseText(text) : { nodeType: 3, textContent: String(text) };
+        return node;
+    };
+    context.setTimeout = (fn, delay = 0) => {
+        const entry = { fn, delay, cleared: false };
+        timers.push(entry);
+        return entry;
+    };
+    context.clearTimeout = (id) => { if (id) id.cleared = true; };
+    window.setTimeout = context.setTimeout;
+    window.clearTimeout = context.clearTimeout;
+    window.hoshiSelection = { options: { language: 'en' } };
+    window.usesSelectedSense = true;
+    window.usesSelectedGlossary = true;
+    window.ankiBackendAvailable = true;
+    window.ankiFormats = [{ id: 'word', icon: 'square', isValid: true, definitions: { aggregate: true, singles: false, sense: true } }];
+    // Ensure document.body exists for overlay mount and element geometry tracks y positions.
+    const body = document.createElement('body');
+    document.body = body;
+    let currentScrollTop = 0;
+    window.scrollTo = (_x, y) => { currentScrollTop = y; };
+    document.scrollingElement = {
+        get scrollTop() { return currentScrollTop; },
+        set scrollTop(v) { currentScrollTop = v; },
+        clientHeight: 400,
+        scrollHeight: 3000,
+    };
+    window.hoshiPostPopupScrollState = () => {
+        const navOpen = Boolean(window.hoshiSenseNavigator?.isOpen?.());
+        scrollStateReports.push({ atTop: !navOpen && currentScrollTop <= 1, scrollTop: currentScrollTop });
+    };
+
+    const dispatchBubbling = (target, type, init = {}) => {
+        let stopped = false;
+        let defaultPrevented = false;
+        const event = {
+            ...init,
+            target,
+            stopPropagation() { stopped = true; },
+            preventDefault() { defaultPrevented = true; },
+            get defaultPrevented() { return defaultPrevented; },
+            get propagationStopped() { return stopped; },
+        };
+        let cur = target;
+        while (cur && !stopped) {
+            cur.dispatch?.(type, event);
+            cur = cur.parentElement || null;
+        }
+        if (!stopped) document.dispatch(type, event);
+        return event;
+    };
+
+    const makeOaldSense = (num, shortcut, eng, chn, idiom = null) => ({
+        tag: 'div',
+        data: { class: 'oald-sense' },
+        content: [
+            ...(idiom ? [{ tag: 'div', data: { class: 'oald-idiom-title' }, content: `♦ ${idiom}` }] : []),
+            ...(shortcut ? [{ tag: 'span', data: { class: 'oald-shortcut' }, content: shortcut }] : []),
+            { tag: 'span', data: { class: 'oald-eng' }, content: eng },
+            ...(chn ? [{ tag: 'span', data: { class: 'oald-chn' }, content: chn }] : []),
+            { tag: 'div', data: { class: 'oald-ex-zh' }, content: `例句翻译不应泄露${num}` },
+        ],
+    });
+
+    const verbSenses = Array.from({ length: 5 }, (_, i) =>
+        makeOaldSense(i + 1, i === 0 ? 'manage 管理' : null, `verb definition ${i + 1}`, `动词释义${i + 1}`)
+    );
+    const nounSenses = [
+        makeOaldSense(6, 'trip 旅程', 'noun definition 6', '名词释义6'),
+        makeOaldSense(7, null, 'noun definition 7', '名词释义7'),
+        makeOaldSense(8, null, 'avoid capture', '躲避', 'on the run'),
+    ];
+    const shortSenses = [makeOaldSense(1, 'move', 'short definition', '简短释义')];
+
+    const entry = {
+        expression: 'run',
+        reading: '',
+        matched: 'run',
+        glossaries: [
+            {
+                dictionary: 'OALD 10',
+                glossaryIndex: 0,
+                definitionTags: 'verb Oxford3000 A1',
+                content: JSON.stringify([{ type: 'structured-content', content: verbSenses }]),
+                senses: verbSenses.map((_, i) => ({
+                    sessionSenseId: `g0:p0.-1.${i}`,
+                    displayIndex: i + 1,
+                    nodePath: [0, -1, i],
+                    partOfSpeech: 'verb',
+                    summaryText: `verb definition ${i + 1}`,
+                })),
+            },
+            {
+                dictionary: 'OALD 10',
+                glossaryIndex: 1,
+                definitionTags: 'noun Oxford3000 A2',
+                content: JSON.stringify([{ type: 'structured-content', content: nounSenses }]),
+                senses: nounSenses.map((_, i) => ({
+                    sessionSenseId: `g1:p0.-1.${i}`,
+                    displayIndex: i + 6,
+                    nodePath: [0, -1, i],
+                    partOfSpeech: 'noun',
+                    summaryText: `noun definition ${i + 6}`,
+                })),
+            },
+            {
+                dictionary: 'ShortDict',
+                glossaryIndex: 2,
+                definitionTags: 'verb',
+                content: JSON.stringify([{ type: 'structured-content', content: shortSenses }]),
+                senses: [{
+                    sessionSenseId: 'g2:p0.-1.0',
+                    displayIndex: 1,
+                    nodePath: [0, -1, 0],
+                    partOfSpeech: 'verb',
+                    summaryText: 'short definition',
+                }],
+            },
+        ],
+        frequencies: [],
+        pitches: [],
+        rules: [],
+    };
+
+    window.lookupEntries = [entry];
+    window.entryCount = 1;
+    window.renderPopup();
+    await flushAsyncWork();
+
+    const hasClass = (el, name) => Boolean(el?.className?.split(' ').includes(name));
+    const allText = (el) => {
+        if (!el) return '';
+        if (el.nodeType === 3) return el.textContent || '';
+        return (el.textContent || '') + (el.children || []).map(allText).join('');
+    };
+
+    const groups = descendants(setup.entriesContainer).filter(el => hasClass(el, 'glossary-group'));
+    assert.equal(groups.length, 2);
+    const oaldGroup = groups[0];
+    const shortGroup = groups[1];
+
+    // Short dictionary (<8 senses) must NOT show a sense-nav button.
+    assert.notEqual(shortGroup.dataset.hasSenseNav, 'true');
+    assert.equal(descendants(shortGroup).filter(el => hasClass(el, 'sense-nav-btn')).length, 0);
+
+    // Long dictionary (>=8 senses) shows ≡ 8 button and isolates summary click / long-press.
+    assert.equal(oaldGroup.dataset.hasSenseNav, 'true');
+    const navBtn = descendants(oaldGroup).find(el => hasClass(el, 'sense-nav-btn'));
+    assert.ok(navBtn);
+    assert.equal(navBtn.textContent, '≡ 8');
+
+    // Select sense #1 for Anki first, then verify directory navigation never alters it.
+    const sense1Btn = descendants(oaldGroup).find(el => hasClass(el, 'sense-select-btn') && el.dataset.senseId === 'g0:p0.-1.0');
+    assert.ok(sense1Btn);
+    dispatchBubbling(sense1Btn, 'click');
+    const selectedBefore = vm.runInContext('selectedSenses[0]?.senseId', context);
+    assert.equal(selectedBefore, 'g0:p0.-1.0');
+    const exportedSenseBefore = context.constructSelectedSenseHtml(0, vm.runInContext('selectedSenses[0]', context));
+    duplicateCalls = 0;
+
+    // Assign realistic y positions for jump calculation and collapse dictionary to verify auto-expand.
+    const senseContainers = descendants(oaldGroup).filter(el => el?.dataset?.senseId && !hasClass(el, 'sense-select-btn'));
+    senseContainers.forEach((c, idx) => {
+        c.getBoundingClientRect = () => ({ top: 200 + idx * 140 - currentScrollTop, width: 300, height: 100 });
+    });
+    const summaryEl = descendants(oaldGroup).find(el => hasClass(el, 'dict-label'));
+    summaryEl.getBoundingClientRect = () => ({ top: 0, bottom: 28, width: 300, height: 28 });
+    oaldGroup.open = false;
+
+    // Mouse press on <summary> + release on ≡ 8 MUST cancel summary's 400ms dictionary-selection timer.
+    dispatchBubbling(summaryEl, 'pointerdown');
+    const armedTimer = timers.find(t => t.delay === 400 && !t.cleared);
+    assert.ok(armedTimer, 'pointerdown on summary should arm 400ms timer');
+    dispatchBubbling(navBtn, 'pointerup');
+    assert.equal(armedTimer.cleared, true, 'pointerup on navBtn must cancel summary long-press timer');
+
+    // Direct press + click on ≡ 8 stops propagation (never arms timer or toggles <details>).
+    const downEvt = dispatchBubbling(navBtn, 'pointerdown');
+    assert.equal(downEvt.propagationStopped, true);
+    assert.equal(timers.filter(t => t.delay === 400 && !t.cleared).length, 0);
+    dispatchBubbling(navBtn, 'click');
+
+    const overlay = descendants(body).find(el => hasClass(el, 'sense-nav-overlay'));
+    assert.ok(overlay, 'directory overlay should open');
+    assert.equal(window.hoshiSenseNavigator.isOpen(), true);
+
+    // Background scroll must be locked and native scrollState must report atTop=false while open,
+    // and closing at scrollTop=0 immediately restores atTop=true.
+    assert.equal(document.documentElement.style.overflow, 'hidden');
+    assert.equal(document.body.style.overflow, 'hidden');
+    assert.equal(scrollStateReports.at(-1)?.atTop, false);
+    const closeBtn = descendants(overlay).find(el => el.getAttribute('aria-label') === 'Close');
+    dispatchBubbling(closeBtn, 'click');
+    assert.equal(window.hoshiSenseNavigator.isOpen(), false);
+    assert.equal(document.documentElement.style.overflow, '');
+    assert.equal(scrollStateReports.at(-1)?.atTop, true);
+
+    // Reopen directory for the rest of the interaction assertions.
+    dispatchBubbling(navBtn, 'click');
+    const activeOverlay = descendants(body).find(el => hasClass(el, 'sense-nav-overlay'));
+    assert.ok(activeOverlay);
+    assert.equal(document.documentElement.style.overflow, 'hidden');
+    assert.equal(scrollStateReports.at(-1)?.atTop, false);
+
+    // Single scroll container holds searchRow + chipsRow + listEl under the fixed header.
+    const header = descendants(activeOverlay).find(el => hasClass(el, 'sense-nav-header'));
+    const scrollEl = descendants(activeOverlay).find(el => hasClass(el, 'sense-nav-scroll'));
+    assert.ok(header && scrollEl);
+    const headerWheel = dispatchBubbling(header, 'wheel', { deltaY: 20 });
+    assert.equal(headerWheel.defaultPrevented, true);
+    const headerTouchMove = dispatchBubbling(header, 'touchmove');
+    assert.equal(headerTouchMove.defaultPrevented, true);
+
+    // Search row stays hidden by default; opening it resets scrollEl.scrollTop to 0 so input is visible.
+    const searchRow = descendants(scrollEl).find(el => hasClass(el, 'sense-nav-search-row'));
+    const searchBtn = descendants(header).find(el => el.getAttribute('aria-label') === 'Filter senses');
+    assert.equal(searchRow.hidden, true);
+    scrollEl.scrollTop = 240;
+    dispatchBubbling(searchBtn, 'click');
+    assert.equal(searchRow.hidden, false);
+    assert.equal(scrollEl.scrollTop, 0);
+    dispatchBubbling(searchBtn, 'click');
+    assert.equal(searchRow.hidden, true);
+
+    // Filter chips: All 8, v. 5, n. 2, idiom 1.
+    const chips = descendants(scrollEl).filter(el => hasClass(el, 'sense-nav-chip'));
+    assert.deepEqual(chips.map(c => c.textContent), ['All 8', 'v. 5', 'n. 2', 'idiom 1']);
+
+    // Verify bilingual label formatting: phrase/idiom puts phrase in badge, Chinese in primary, and keeps English on its own secondary line.
+    const rows = descendants(scrollEl).filter(el => hasClass(el, 'sense-nav-row'));
+    assert.equal(rows.length, 8);
+    assert.match(allText(rows[0]), /manage/);
+    assert.match(allText(rows[0]), /动词释义1/);
+    assert.doesNotMatch(allText(rows[0]), /例句翻译不应泄露/);
+    assert.equal(rows[0].dataset.selected, 'true');
+    const idiomBadge = descendants(rows[7]).find(el => hasClass(el, 'sense-nav-badge'));
+    const idiomPrimary = descendants(rows[7]).find(el => hasClass(el, 'sense-nav-primary'));
+    const idiomSecondary = descendants(rows[7]).find(el => hasClass(el, 'sense-nav-secondary'));
+    assert.equal(idiomBadge?.textContent, 'on the run');
+    assert.match(allText(idiomPrimary), /躲避/);
+    assert.equal(idiomSecondary?.textContent, 'avoid capture');
+
+    // Filter to idiom chip -> 1 row.
+    scrollEl.scrollTop = 96;
+    dispatchBubbling(chips[3], 'click');
+    const idiomRows = descendants(scrollEl).filter(el => hasClass(el, 'sense-nav-row'));
+    assert.equal(idiomRows.length, 1);
+    assert.equal(idiomRows[0].dataset.senseId, 'g1:p0.-1.2');
+
+    // Click idiom row -> closes overlay, restores overflow, opens collapsed dict, scrolls to sense #8, marks .sense-nav-target,
+    // and keeps Anki selectedSenses + export untouched with 0 duplicate checks.
+    dispatchBubbling(idiomRows[0], 'click');
+    assert.equal(window.hoshiSenseNavigator.isOpen(), false);
+    assert.equal(document.documentElement.style.overflow, '');
+    assert.equal(document.body.style.overflow, '');
+    assert.equal(oaldGroup.open, true);
+    assert.equal(currentScrollTop, 200 + 7 * 140 - 28 - 8);
+    assert.equal(senseContainers[7].classList.contains('sense-nav-target'), true);
+    assert.equal(vm.runInContext('selectedSenses[0]?.senseId', context), 'g0:p0.-1.0');
+    assert.equal(duplicateCalls, 0);
+    assert.equal(
+        context.constructSelectedSenseHtml(0, vm.runInContext('selectedSenses[0]', context)),
+        exportedSenseBefore,
+    );
+
+    // Re-open directory: remembers scrollEl.scrollTop and active chip; switching back to 'All 8' verifies BOTH ✓ and ← markers!
+    dispatchBubbling(navBtn, 'click');
+    assert.equal(window.hoshiSenseNavigator.isOpen(), true);
+    const reopenedOverlay = descendants(body).find(el => hasClass(el, 'sense-nav-overlay'));
+    const reopenedScrollEl = descendants(reopenedOverlay).find(el => hasClass(el, 'sense-nav-scroll'));
+    assert.equal(reopenedScrollEl.scrollTop, 96);
+    const reopenedChips = descendants(reopenedScrollEl).filter(el => hasClass(el, 'sense-nav-chip'));
+    const reopenedIdiomRows = descendants(reopenedScrollEl).filter(el => hasClass(el, 'sense-nav-row'));
+    assert.equal(reopenedIdiomRows.length, 1);
+    assert.equal(reopenedIdiomRows[0].dataset.viewed, 'true');
+
+    dispatchBubbling(reopenedChips[0], 'click'); // 'All 8'
+    const allReopenedRows = descendants(reopenedScrollEl).filter(el => hasClass(el, 'sense-nav-row'));
+    assert.equal(allReopenedRows.length, 8);
+    assert.equal(allReopenedRows[0].dataset.selected, 'true');
+    assert.match(allText(allReopenedRows[0]), /✓/);
+    assert.equal(allReopenedRows[7].dataset.viewed, 'true');
+    assert.match(allText(allReopenedRows[7]), /←/);
+
+    window.resetPopupResults();
+    assert.equal(window.hoshiSenseNavigator.isOpen(), false);
+    assert.equal(document.documentElement.style.overflow, '');
+    assert.equal(scrollStateReports.at(-1)?.atTop, true);
+});
+
+test('English sense directory supports monolingual 2-line display, standalone opv-idiom-entry, sticky reduced-motion paging, and real popup-gestures isolation', async () => {
+    const popupGesturesUrl = new URL('../../main/assets/hoshi-web/popup/popup-gestures.js', import.meta.url);
+    const setup = popupContext();
+    const { context } = setup;
+    const { window, document } = context;
+
+    // Enhance document listener storage to separate capture vs bubble so real popup-gestures.js executes faithfully.
+    const docListeners = new Map();
+    document.addEventListener = (type, listener, options) => {
+        const list = docListeners.get(type) ?? [];
+        list.push({ listener, capture: Boolean(options?.capture) });
+        docListeners.set(type, list);
+    };
+    document.removeEventListener = (type, listener) => {
+        const list = docListeners.get(type);
+        if (!list) return;
+        docListeners.set(type, list.filter(item => item.listener !== listener));
+    };
+    const dispatchWithCaptureAndBubble = (target, type, init = {}) => {
+        let stopped = false;
+        let defaultPrevented = false;
+        const event = {
+            ...init,
+            target,
+            stopPropagation() { stopped = true; },
+            preventDefault() { defaultPrevented = true; },
+            get defaultPrevented() { return defaultPrevented; },
+            get propagationStopped() { return stopped; },
+        };
+        for (const row of (docListeners.get(type) ?? []).filter(r => r.capture)) {
+            row.listener(event);
+        }
+        let cur = target;
+        while (cur && !stopped) {
+            cur.dispatch?.(type, event);
+            cur = cur.parentElement || null;
+        }
+        if (!stopped) {
+            for (const row of (docListeners.get(type) ?? []).filter(r => !r.capture)) {
+                row.listener(event);
+            }
+        }
+        return event;
+    };
+
+    const baseCreate = document.createElement;
+    document.createElement = (tag) => {
+        const node = baseCreate(tag);
+        node.remove = function() {
+            if (!this.parentElement) return;
+            const idx = this.parentElement.children.indexOf(this);
+            if (idx >= 0) this.parentElement.children.splice(idx, 1);
+            this.parentElement = null;
+        };
+        node.hasAttribute = function(name) { return this.attributes.has(name); };
+        return node;
+    };
+    const body = document.createElement('body');
+    document.body = body;
+    let currentScrollTop = 0;
+    let swipeDismissCount = 0;
+    context.webkit.messageHandlers.swipeDismiss = { postMessage() { swipeDismissCount++; } };
+    window.scrollTo = (_x, y) => { currentScrollTop = y; };
+    document.documentElement.clientHeight = 400;
+    document.scrollingElement = {
+        get scrollTop() { return currentScrollTop; },
+        set scrollTop(v) { currentScrollTop = v; },
+        clientHeight: 400,
+        scrollHeight: 3000,
+    };
+    window.reducedMotionScrolling = true;
+    window.reducedMotionScrollScale = 1.0;
+    window.reducedMotionSwipeThreshold = 40;
+    window.swipeThreshold = 30;
+    window.frameElement = { style: {} };
+
+    // Load real popup-gestures.js in the same context.
+    vm.runInContext(fs.readFileSync(popupGesturesUrl, 'utf8'), context);
+
+    // Build a monolingual dictionary (8 senses) + standalone opv-idiom-entry + generic 20-sense list.
+    const monoSenses = Array.from({ length: 8 }, (_, i) => ({
+        tag: 'div',
+        data: { class: 'oald-sense' },
+        content: [
+            { tag: 'span', data: { class: 'oald-shortcut' }, content: `guideword ${i + 1}` },
+            { tag: 'span', data: { class: 'oald-eng' }, content: `concise English meaning number ${i + 1}` },
+        ],
+    }));
+    const opvStandalone = [
+        ...Array.from({ length: 7 }, (_, i) => ({
+            tag: 'div',
+            data: { class: 'opv-sense' },
+            content: [
+                { tag: 'span', data: { class: 'opv-phrase' }, content: `run over ${i + 1}` },
+                {
+                    tag: 'div',
+                    data: { class: 'opv-definition' },
+                    content: [
+                        `hit with a vehicle ${i + 1} `,
+                        { tag: 'span', data: { class: 'opv-translation' }, content: `碾过${i + 1}` },
+                    ],
+                },
+            ],
+        })),
+        {
+            tag: 'div',
+            data: { class: 'opv-idiom-entry' },
+            content: [
+                { tag: 'span', data: { class: 'opv-phrase' }, content: 'run the gauntlet' },
+                {
+                    tag: 'div',
+                    data: { class: 'opv-definition' },
+                    content: [
+                        'face harsh criticism ',
+                        { tag: 'span', data: { class: 'opv-translation' }, content: '遭受夹击' },
+                    ],
+                },
+            ],
+        },
+    ];
+    const genericItems = Array.from({ length: 20 }, (_, i) => ({
+        tag: 'li',
+        content: `generic meaning ${i + 1}`,
+    }));
+
+    window.lookupEntries = [{
+        expression: 'run',
+        reading: '',
+        matched: 'run',
+        glossaries: [
+            {
+                dictionary: 'OALD 10 Immersion',
+                glossaryIndex: 0,
+                definitionTags: 'verb',
+                content: JSON.stringify([{ type: 'structured-content', content: monoSenses }]),
+                senses: monoSenses.map((_, i) => ({
+                    sessionSenseId: `g0:p0.-1.${i}`,
+                    displayIndex: i + 1,
+                    nodePath: [0, -1, i],
+                    partOfSpeech: 'verb',
+                    summaryText: `LEAKED_SUMMARY_TOKEN ${i + 1}`,
+                })),
+            },
+            {
+                dictionary: 'Oxford Phrasal Verbs',
+                glossaryIndex: 1,
+                definitionTags: '',
+                content: JSON.stringify([{ type: 'structured-content', content: opvStandalone }]),
+                senses: opvStandalone.map((_, i) => ({
+                    sessionSenseId: `g1:p0.-1.${i}`,
+                    displayIndex: i + 1,
+                    nodePath: [0, -1, i],
+                    partOfSpeech: 'phrasal verb',
+                    summaryText: `opv summary ${i + 1}`,
+                })),
+            },
+            {
+                dictionary: 'Generic EN',
+                glossaryIndex: 2,
+                definitionTags: '',
+                content: JSON.stringify([{ type: 'structured-content', content: { tag: 'ol', content: genericItems } }]),
+                senses: genericItems.map((_, i) => ({
+                    sessionSenseId: `g2:p0.-1.${i}`,
+                    displayIndex: i + 1,
+                    nodePath: [0, -1, -1, i],
+                    partOfSpeech: null,
+                    summaryText: `generic meaning ${i + 1}`,
+                })),
+            },
+        ],
+        frequencies: [],
+        pitches: [],
+        rules: [],
+    }];
+    window.entryCount = 1;
+    window.renderPopup();
+    await flushAsyncWork();
+
+    const hasClass = (el, name) => Boolean(el?.className?.split(' ').includes(name));
+    const groups = descendants(setup.entriesContainer).filter(el => hasClass(el, 'glossary-group'));
+    assert.equal(groups.length, 3);
+    const [oaldMonoGroup, opvGroup, genericGroup] = groups;
+
+    // 1. Sticky header overlap deduction in scrollByViewport (reduced-motion paging):
+    //    - already pinned at top=0 (scrolling down or up)
+    //    - newly pinning during a downward page turn (top=80 inside a tall <details>)
+    //    - below viewport (top=450) or ending before the new viewport top (details.bottom=200) -> full step.
+    const stickySummary = descendants(oaldMonoGroup).find(el => hasClass(el, 'dict-label'));
+    let stickyTop = 0;
+    let detailsBottom = 1200;
+    stickySummary.getBoundingClientRect = () => ({ top: stickyTop, bottom: stickyTop + 28, height: 28, width: 300 });
+    oaldMonoGroup.getBoundingClientRect = () => ({ top: Math.min(stickyTop, 0), bottom: detailsBottom, height: Math.max(0, detailsBottom - Math.min(stickyTop, 0)), width: 300 });
+    document.querySelectorAll = (sel) => (sel.includes('data-has-sense-nav') ? [stickySummary] : []);
+    currentScrollTop = 0;
+    window.hoshiPopupGeometry.scrollByViewport(1, 1);
+    assert.equal(currentScrollTop, 400 - 28, 'pinned sticky summary height must be deducted from downward page step');
+    stickyTop = 80; // will pin during downward scroll
+    currentScrollTop = 0;
+    window.hoshiPopupGeometry.scrollByViewport(1, 1);
+    assert.equal(currentScrollTop, 400 - 28, 'header pinning during downward scroll must also be deducted');
+    // Upward scroll when summary is NOT pinned at top (top=80) scrolls full viewport.
+    currentScrollTop = 500;
+    window.hoshiPopupGeometry.scrollByViewport(-1, 1);
+    assert.equal(currentScrollTop, 100, 'non-pinned summary must not shrink upward page step');
+    // Summary below viewport (top=450) does not pin during a 400px downward turn.
+    stickyTop = 450;
+    detailsBottom = 1600;
+    currentScrollTop = 0;
+    window.hoshiPopupGeometry.scrollByViewport(1, 1);
+    assert.equal(currentScrollTop, 400, 'summary below viewport must not shrink downward page step');
+    // Dictionary ending before new viewport top (detailsBottom=200) will not remain pinned at destination.
+    stickyTop = 0;
+    detailsBottom = 200;
+    currentScrollTop = 0;
+    window.hoshiPopupGeometry.scrollByViewport(1, 1);
+    assert.equal(currentScrollTop, 400, 'dict ending before destination top must not shrink downward page step');
+
+    // 2. Monolingual 2-line display, clean searchBlob (no LEAKED_SUMMARY_TOKEN), and real popup-gestures.js isolation.
+    const monoNavBtn = descendants(oaldMonoGroup).find(el => hasClass(el, 'sense-nav-btn'));
+    dispatchWithCaptureAndBubble(monoNavBtn, 'click');
+    const overlay = descendants(body).find(el => hasClass(el, 'sense-nav-overlay'));
+    const scrollEl = descendants(overlay).find(el => hasClass(el, 'sense-nav-scroll'));
+    const allText = (el) => {
+        if (!el) return '';
+        if (el.nodeType === 3) return el.textContent || '';
+        return (el.textContent || '') + (el.children || []).map(allText).join('');
+    };
+    const monoRows = descendants(scrollEl).filter(el => hasClass(el, 'sense-nav-row'));
+    assert.equal(monoRows.length, 8);
+    assert.equal(monoRows[0].dataset.monolingual, 'true');
+    assert.equal(allText(descendants(monoRows[0]).find(el => hasClass(el, 'sense-nav-primary'))), 'guideword 1');
+    assert.equal(descendants(monoRows[0]).find(el => hasClass(el, 'sense-nav-secondary'))?.textContent, 'concise English meaning number 1');
+
+    // Search for leaked summaryText token -> 0 matches & empty reset button restores all 8.
+    const searchInput = descendants(scrollEl).find(el => hasClass(el, 'sense-nav-search-input'));
+    searchInput.value = 'leaked_summary_token';
+    searchInput.dispatch('input');
+    assert.equal(descendants(scrollEl).filter(el => hasClass(el, 'sense-nav-row')).length, 0);
+    const resetBtn = descendants(scrollEl).find(el => hasClass(el, 'sense-nav-empty-reset'));
+    assert.ok(resetBtn);
+    dispatchWithCaptureAndBubble(resetBtn, 'click');
+    assert.equal(descendants(scrollEl).filter(el => hasClass(el, 'sense-nav-row')).length, 8);
+
+    // Real popup-gestures.js MUST NOT swipe-dismiss or reduced-motion scroll background while overlay is open.
+    const firstRow = descendants(scrollEl).find(el => hasClass(el, 'sense-nav-row'));
+    currentScrollTop = 50;
+    swipeDismissCount = 0;
+    dispatchWithCaptureAndBubble(firstRow, 'pointerdown', { pointerType: 'touch', pointerId: 11, clientX: 20, clientY: 200 });
+    dispatchWithCaptureAndBubble(firstRow, 'pointerup', { pointerType: 'touch', pointerId: 11, clientX: 160, clientY: 195 });
+    assert.equal(swipeDismissCount, 0, 'horizontal drag inside directory must not dismiss popup');
+    dispatchWithCaptureAndBubble(firstRow, 'pointerdown', { pointerType: 'touch', pointerId: 12, clientX: 50, clientY: 220 });
+    dispatchWithCaptureAndBubble(firstRow, 'pointerup', { pointerType: 'touch', pointerId: 12, clientX: 50, clientY: 80 });
+    dispatchWithCaptureAndBubble(scrollEl, 'wheel', { deltaY: 100 });
+    assert.equal(currentScrollTop, 50, 'touch swipe and wheel inside directory must not scroll background popup');
+
+    // After closing directory, real popup-gestures.js still works normally on the main popup!
+    window.hoshiSenseNavigator.close();
+    dispatchWithCaptureAndBubble(oaldMonoGroup, 'pointerdown', { pointerType: 'touch', pointerId: 13, clientX: 20, clientY: 200 });
+    dispatchWithCaptureAndBubble(oaldMonoGroup, 'pointerup', { pointerType: 'touch', pointerId: 13, clientX: 160, clientY: 195 });
+    assert.equal(swipeDismissCount, 1);
+
+    // 3. Standalone opv-idiom-entry container is classified as idiom (not phr.v.) with badge + Chinese + dedicated English line.
+    const opvNavBtn = descendants(opvGroup).find(el => hasClass(el, 'sense-nav-btn'));
+    dispatchWithCaptureAndBubble(opvNavBtn, 'click');
+    const opvOverlay = descendants(body).find(el => hasClass(el, 'sense-nav-overlay'));
+    const opvChips = descendants(opvOverlay).filter(el => hasClass(el, 'sense-nav-chip'));
+    assert.deepEqual(opvChips.map(c => c.textContent), ['All 8', 'phr.v. 7', 'idiom 1']);
+    const opvRows = descendants(opvOverlay).filter(el => hasClass(el, 'sense-nav-row'));
+    assert.equal(descendants(opvRows[7]).find(el => hasClass(el, 'sense-nav-badge'))?.textContent, 'run the gauntlet');
+    assert.equal(descendants(opvRows[7]).find(el => hasClass(el, 'sense-nav-secondary'))?.textContent, 'face harsh criticism');
+    window.hoshiSenseNavigator.close();
+
+    // 4. Generic 20-sense ol/li dictionary with null partOfSpeech builds all 20 entries cleanly and hides single-group chips.
+    const genericNavBtn = descendants(genericGroup).find(el => hasClass(el, 'sense-nav-btn'));
+    assert.equal(genericNavBtn?.textContent, '≡ 20');
+    dispatchWithCaptureAndBubble(genericNavBtn, 'click');
+    const genericOverlay = descendants(body).find(el => hasClass(el, 'sense-nav-overlay'));
+    const genericChipsRow = descendants(genericOverlay).find(el => hasClass(el, 'sense-nav-chips'));
+    assert.equal(genericChipsRow.hidden, true);
+    assert.equal(descendants(genericOverlay).filter(el => hasClass(el, 'sense-nav-row')).length, 20);
+    window.hoshiSenseNavigator.close();
+
+    // 5. Nested POS scope sealing: inner mw-entry without mw-fl must NOT inherit outer mw-entry's noun POS
+    //    and must respect Kotlin-extracted partOfSpeech ('verb').
+    const outerWrapper = document.createElement('div');
+    const outerMw = document.createElement('div');
+    outerMw.setAttribute('data-sc-class', 'mw-entry');
+    const outerFl = document.createElement('span');
+    outerFl.setAttribute('data-sc-class', 'mw-fl');
+    outerFl.textContent = 'noun';
+    const innerMw = document.createElement('div');
+    innerMw.setAttribute('data-sc-class', 'mw-entry');
+    const innerSense = document.createElement('div');
+    innerSense.setAttribute('data-sc-class', 'mw-sense');
+    const innerDt = document.createElement('span');
+    innerDt.setAttribute('data-sc-class', 'mw-dt');
+    innerDt.textContent = ': to act quickly';
+    innerSense.appendChild(innerDt);
+    innerMw.appendChild(innerSense);
+    outerMw.appendChild(outerFl);
+    outerMw.appendChild(innerMw);
+    outerWrapper.appendChild(outerMw);
+    const scopedEntry = window.hoshiSenseNavigator.buildEntry(
+        {
+            container: innerSense,
+            sessionSenseId: 'g0:p0',
+            displayIndex: 1,
+            partOfSpeech: 'verb',
+            summaryText: ': to act quickly',
+            definitionTags: 'verb',
+        },
+        outerWrapper,
+    );
+    assert.equal(scopedEntry.groupKey, 'verb', 'inner mw-entry without mw-fl must not cross into outer noun scope');
+});
