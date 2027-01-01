@@ -93,6 +93,10 @@ Belldandy 通过语言边界隔离（由 `tools/verify_hsa.py` 自动化门禁�
 
 ## 安装、语言档案与上游同步
 
+**迁移到 v1.0.0**
+
+Belldandy Android v1.0.0 与 [Belldandy Desktop](https://github.com/Dorothy-ARM/Belldandy-Desktop) 统一使用标识符 `misaka.dorothy1210.belldandy`，可与旧版 Belldandy（`moe.antimony.hoshi.en`）和原版 Hoshi Reader 并存。签名证书不变，但包名变更后，Android 会分别保存新旧应用的数据。请先在旧版备份书籍和辞典，再到新版恢复，确认书库、阅读进度和辞典都正常后再卸载旧版。
+
 - **下载安装**：前往 [GitHub Releases](https://github.com/Dorothy-ARM/Belldandy/releases) 下载签名版 ARM64 安装包（[最新版直链](https://github.com/Dorothy-ARM/Belldandy/releases/latest/download/Belldandy-release-arm64-v8a.apk)）。需 Android 8.0 及以上系统（端侧英语转写需 64 位 `arm64-v8a`）。Belldandy 使用独立包名与签名，可与原版 Hoshi Reader 并存。
 - **语言档案**：选择 **日语** 档案即可使用 HSA 原版取词、弹窗、模板、字幕匹配、Nakuru 转写与统计；选择 **英语** 档案即可启用 Verdandi 离线转写、原文对齐、辞典选义、Lapis-EN 模板、英语排版与分语言统计。两者共用同一书库。
 - **同步上游稳定版**：维护者可按需触发 [`sync-hsa.yml`](https://github.com/Dorothy-ARM/Belldandy/actions/workflows/sync-hsa.yml) 拉取并测试合并最新 HSA 稳定版本（仅勾选 `publish_after_checks` 且所有门禁通过时才会合入发布）。

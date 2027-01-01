@@ -93,6 +93,10 @@ Belldandy strictly isolates all English code behind effective language `en` (gua
 
 ## Installation, Profiles & Upstream Sync
 
+**Migrating to v1.0.0**
+
+Belldandy Android v1.0.0 shares the identifier `misaka.dorothy1210.belldandy` with [Belldandy Desktop](https://github.com/Dorothy-ARM/Belldandy-Desktop). It installs alongside older Belldandy builds (`moe.antimony.hoshi.en`) and official Hoshi Reader. The signing certificate stays the same, but Android keeps the apps' data separate. Back up your books and dictionaries in the old app, restore them in the new app, and check your library, reading progress and dictionaries before uninstalling the old app.
+
 - **Download**: Get the signed ARM64 APK from [GitHub Releases](https://github.com/Dorothy-ARM/Belldandy/releases) ([latest direct link](https://github.com/Dorothy-ARM/Belldandy/releases/latest/download/Belldandy-release-arm64-v8a.apk)). Requires Android 8.0 or later (on-device English transcription requires 64-bit `arm64-v8a` Android). Belldandy uses its own application ID/signature and can be installed side-by-side with official Hoshi Reader Android.
 - **Language Profiles**: Select the **Japanese** profile for original HSA selection, popup, templates, subtitle matching, Nakuru transcription, and statistics. Select **English** for Verdandi offline transcription, EPUB alignment, sense selection, Lapis-EN, English typography, and per-language statistics. Both share the same library.
 - **Tracking Upstream Releases**: Maintainers can trigger [`sync-hsa.yml`](https://github.com/Dorothy-ARM/Belldandy/actions/workflows/sync-hsa.yml) on demand to test-merge the latest stable Hoshi Reader Android tag (`publish_after_checks` merges and publishes only after all isolation and build gates pass).

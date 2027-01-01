@@ -21,6 +21,7 @@ Release notes for v1.4.0 and earlier are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARC
 
 ### Changed
 
+- Belldandy Android v1.0.0 shares the identifier `misaka.dorothy1210.belldandy` with [Belldandy Desktop](https://github.com/Dorothy-ARM/Belldandy-Desktop) and installs alongside earlier builds (`moe.antimony.hoshi.en`) and official Hoshi Reader, so you can [back up, restore and check your data](../README.md#installation-profiles--upstream-sync) before removing the old app.
 - Pure Japanese setups without an English profile continue to use the original Hoshi statistics dashboard and subtitle import behavior. Once an English profile exists, Statistics defaults to the active global profile's language (Japanese or English) so English reading never mixes into Japanese totals.
 - English phrase lookup recognizes dictionary abbreviations such as sb and sth, and avoids joining verbs to particles across relative clauses.
 - Belldandy hides in-app update controls and sponsor links in Settings; updates are installed directly from GitHub Releases.

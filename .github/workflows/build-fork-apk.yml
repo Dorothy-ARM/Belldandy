@@ -20,10 +20,15 @@ name: Build Fork APK
         options:
           - arm64-v8a
           - armeabi-v7a
-      application_id_suffix:
-        description: "Release applicationId suffix for side-by-side install (e.g. .en -> moe.antimony.hoshi.en; leave blank for upstream ID)"
+      application_id:
+        description: "Full release applicationId (e.g. misaka.dorothy1210.belldandy). Leave blank to use moe.antimony.hoshi + application_id_suffix."
         required: false
-        default: ".en"
+        default: "misaka.dorothy1210.belldandy"
+        type: string
+      application_id_suffix:
+        description: "Legacy release suffix (e.g. .en). Only used when application_id is blank."
+        required: false
+        default: ""
         type: string
       app_label:
         description: "Release launcher label (default Belldandy)"
@@ -49,7 +54,7 @@ name: Build Fork APK
         default: ""
         type: string
       publish_release_tag:
-        description: "Optional GitHub Release tag starting with 'en-' (e.g. en-v1.5.0-1) for direct phone download; leave blank to upload artifact only"
+        description: "Optional GitHub Release tag starting with 'en-' (e.g. en-v1.0.0) for direct phone download; leave blank to upload artifact only"
         required: false
         default: ""
         type: string
@@ -79,6 +84,7 @@ jobs:
     steps:
       - name: Validate workflow inputs
         env:
+          INPUT_APP_ID: ${{ inputs.application_id }}
           INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
           INPUT_FORK_ICON: ${{ inputs.fork_icon }}
           INPUT_VERSION_CODE: ${{ inputs.version_code }}
@@ -92,12 +98,22 @@ jobs:
             echo "Release branch moved after verification." >&2
             exit 1
           fi
+          if [[ -n "${INPUT_APP_ID}" && -n "${INPUT_SUFFIX}" ]]; then
+            echo "Set only one of application_id and application_id_suffix." >&2
+            exit 1
+          fi
+          if [[ -n "${INPUT_APP_ID}" && ! "${INPUT_APP_ID}" =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]]; then
+            echo "Invalid application_id: ${INPUT_APP_ID}" >&2
+            exit 1
+          fi
           if [[ -n "${INPUT_SUFFIX}" && ! "${INPUT_SUFFIX}" =~ ^\.[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$ ]]; then
             echo "Invalid application_id_suffix: ${INPUT_SUFFIX}" >&2
             exit 1
           fi
-          if [[ "${INPUT_BUILD_TYPE}" == "release" && "${INPUT_FORK_ICON}" == "belldandy" && "${INPUT_SUFFIX}" != ".en" ]]; then
-            echo "fork_icon=belldandy requires application_id_suffix=.en." >&2
+          effective_pkg="${INPUT_APP_ID:-moe.antimony.hoshi${INPUT_SUFFIX}}"
+          if [[ "${INPUT_BUILD_TYPE}" == "release" && "${INPUT_FORK_ICON}" == "belldandy" &&
+                "${effective_pkg}" != "misaka.dorothy1210.belldandy" && "${effective_pkg}" != "moe.antimony.hoshi.en" ]]; then
+            echo "fork_icon=belldandy requires misaka.dorothy1210.belldandy or moe.antimony.hoshi.en." >&2
             exit 1
           fi
           if [[ -n "${INPUT_VERSION_CODE}" && ! "${INPUT_VERSION_CODE}" =~ ^[0-9]+$ ]]; then
@@ -110,7 +126,7 @@ jobs:
               exit 1
             fi
             if [[ ! "${INPUT_RELEASE_TAG}" =~ ^en-[A-Za-z0-9._-]+$ ]]; then
-              echo "publish_release_tag must start with 'en-' (e.g. en-v1.5.0-1) so it never triggers upstream v* release workflows. Got: ${INPUT_RELEASE_TAG}" >&2
+              echo "publish_release_tag must start with 'en-' (e.g. en-v1.0.0) so it never triggers upstream v* release workflows. Got: ${INPUT_RELEASE_TAG}" >&2
               exit 1
             fi
           fi
@@ -212,6 +228,7 @@ jobs:
         env:
           INPUT_BUILD_TYPE: ${{ inputs.build_type }}
           INPUT_ABI: ${{ inputs.abi }}
+          INPUT_APP_ID: ${{ inputs.application_id }}
           INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
           INPUT_APP_LABEL: ${{ inputs.app_label }}
           INPUT_FORK_ICON: ${{ inputs.fork_icon }}
@@ -230,13 +247,15 @@ jobs:
               "-PreleaseAbi=${INPUT_ABI}"
               "-PdisableUpstreamAppUpdates=true"
             )
-            if [[ -n "${INPUT_SUFFIX}" ]]; then
+            if [[ -n "${INPUT_APP_ID}" ]]; then
+              release_lint_args+=("-PforkApplicationId=${INPUT_APP_ID}")
+            elif [[ -n "${INPUT_SUFFIX}" ]]; then
               release_lint_args+=("-PforkApplicationIdSuffix=${INPUT_SUFFIX}")
             fi
             if [[ -n "${INPUT_APP_LABEL}" ]]; then
               release_lint_args+=("-PforkAppLabel=${INPUT_APP_LABEL}")
             fi
-            if [[ "${INPUT_SUFFIX}" == ".en" && "${INPUT_FORK_ICON}" == "belldandy" ]]; then
+            if [[ "${INPUT_FORK_ICON}" == "belldandy" ]]; then
               release_lint_args+=("-PforkIcon=belldandy")
             fi
             if [[ -n "${INPUT_VERSION_CODE}" ]]; then
@@ -422,6 +441,7 @@ jobs:
         if: inputs.build_type == 'release'
         env:
           INPUT_ABI: ${{ inputs.abi }}
+          INPUT_APP_ID: ${{ inputs.application_id }}
           INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
           INPUT_APP_LABEL: ${{ inputs.app_label }}
           INPUT_FORK_ICON: ${{ inputs.fork_icon }}
@@ -441,13 +461,15 @@ jobs:
             "-PforkRepositoryUrl=${REPO_URL}"
             "-PdisableUpstreamAppUpdates=true"
           )
-          if [[ -n "${INPUT_SUFFIX}" ]]; then
+          if [[ -n "${INPUT_APP_ID}" ]]; then
+            gradle_args+=("-PforkApplicationId=${INPUT_APP_ID}")
+          elif [[ -n "${INPUT_SUFFIX}" ]]; then
             gradle_args+=("-PforkApplicationIdSuffix=${INPUT_SUFFIX}")
           fi
           if [[ -n "${INPUT_APP_LABEL}" ]]; then
             gradle_args+=("-PforkAppLabel=${INPUT_APP_LABEL}")
           fi
-          if [[ "${INPUT_SUFFIX}" == ".en" && "${INPUT_FORK_ICON}" == "belldandy" ]]; then
+          if [[ "${INPUT_FORK_ICON}" == "belldandy" ]]; then
             gradle_args+=("-PforkIcon=belldandy")
           fi
           if [[ -n "${INPUT_VERSION_CODE}" ]]; then
@@ -541,6 +563,7 @@ jobs:
         env:
           INPUT_BUILD_TYPE: ${{ inputs.build_type }}
           INPUT_ABI: ${{ inputs.abi }}
+          INPUT_APP_ID: ${{ inputs.application_id }}
           INPUT_SUFFIX: ${{ inputs.application_id_suffix }}
           INPUT_APP_LABEL: ${{ inputs.app_label }}
           INPUT_FORK_ICON: ${{ inputs.fork_icon }}
@@ -579,7 +602,7 @@ jobs:
           )"
 
           if [[ "${INPUT_BUILD_TYPE}" == "release" ]]; then
-            expected_pkg="moe.antimony.hoshi${INPUT_SUFFIX}"
+            expected_pkg="${INPUT_APP_ID:-moe.antimony.hoshi${INPUT_SUFFIX}}"
           else
             expected_pkg="moe.antimony.hoshi.debug"
           fi
@@ -601,7 +624,7 @@ jobs:
               echo "Unexpected versionName: expected '${INPUT_VERSION_NAME}', got '${version_name}'" >&2
               exit 1
             fi
-            if [[ "${INPUT_SUFFIX}" == ".en" && "${INPUT_FORK_ICON}" == "belldandy" ]]; then
+            if [[ "${expected_pkg}" != "moe.antimony.hoshi" && "${INPUT_FORK_ICON}" == "belldandy" ]]; then
               AAPT2="${aapt2}" APK_PATH="${apk_path}" python3 - <<'PY'
           import os, re, subprocess, sys, zipfile
           lines = subprocess.check_output(
@@ -754,7 +777,9 @@ jobs:
           fi
           rm -f "${tag_err}"
 
-          if [[ "${PKG_NAME}" != "moe.antimony.hoshi" ]]; then
+          if [[ "${PKG_NAME}" == "misaka.dorothy1210.belldandy" ]]; then
+            pkg_note=" (installs alongside older Belldandy builds (moe.antimony.hoshi.en) and official Hoshi Reader. Back up in the old app, restore in the new app and verify your data before uninstalling the old app.)"
+          elif [[ "${PKG_NAME}" != "moe.antimony.hoshi" ]]; then
             pkg_note=" (installs side-by-side with official Hoshi Reader)"
           else
             pkg_note=""
@@ -769,7 +794,7 @@ jobs:
           - **Signing Cert SHA-256**: \`${CERT_SHA256}\`
           - **Commit**: \`${COMMIT_SHA}\`
 
-          Belldandy 通过 GitHub Releases 手动发版，已关闭应用内自主更新检查。仅支持同一签名的 Belldandy 覆盖升级，请勿卸载原有应用。
+          Belldandy 通过 GitHub Releases 手动更新。只有包名和签名都相同才能覆盖升级。更换包名时，请先在旧版备份，在新版恢复并核对数据后再卸载旧版。
           See bundled \`LICENSE\` and \`THIRD_PARTY_NOTICES.md\` for GPLv3 and attribution notices.
           EOF
 

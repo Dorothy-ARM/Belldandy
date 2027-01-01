@@ -52,7 +52,15 @@ val releaseAbi = providers.gradleProperty("releaseAbi").getOrElse("arm64-v8a")
 require(releaseAbi in listOf("arm64-v8a", "armeabi-v7a", "x86_64"))
 val releaseVersionName = providers.gradleProperty("releaseVersionName").orNull
 val releaseVersionCode = providers.gradleProperty("releaseVersionCode").orNull?.toIntOrNull()
+val belldandyApplicationId = "misaka.dorothy1210.belldandy"
+val forkApplicationId = providers.gradleProperty("forkApplicationId").orNull?.trim().orEmpty()
 val forkApplicationIdSuffix = providers.gradleProperty("forkApplicationIdSuffix").orNull?.trim().orEmpty()
+require(forkApplicationId.isEmpty() || forkApplicationIdSuffix.isEmpty()) {
+    "Set only one of forkApplicationId and forkApplicationIdSuffix."
+}
+require(forkApplicationId.isEmpty() || forkApplicationId.matches(Regex("""^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$"""))) {
+    "forkApplicationId must be empty or a full lowercase application ID such as $belldandyApplicationId."
+}
 require(
     forkApplicationIdSuffix.isEmpty() ||
         forkApplicationIdSuffix.matches(Regex("\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*"))
@@ -66,7 +74,7 @@ require('"' !in forkRepositoryUrl && '\\' !in forkRepositoryUrl) {
     "forkRepositoryUrl must not contain quotes or backslashes."
 }
 val disableUpstreamAppUpdates = providers.gradleProperty("disableUpstreamAppUpdates").orNull?.toBooleanStrictOrNull()
-    ?: forkApplicationIdSuffix.isNotEmpty()
+    ?: (forkApplicationId.isNotEmpty() || forkApplicationIdSuffix.isNotEmpty())
 val forkIcon = providers.gradleProperty("forkIcon").orNull?.trim().orEmpty().ifEmpty { "default" }
 require(forkIcon in setOf("default", "belldandy")) {
     "forkIcon must be 'default' or 'belldandy'."
@@ -164,7 +172,10 @@ android {
             buildConfigField("String", "HOSHI_GOOGLE_CLIENT_ID", "\"$clientId\"")
             val suffix = if (name == "release") forkApplicationIdSuffix else ""
             manifestPlaceholders["googleOAuthRedirectScheme"] = clientId.split('.').reversed().joinToString(".")
-                .ifEmpty { "moe.antimony.hoshi$suffix.$name.oauth" }
+                .ifEmpty {
+                    if (name == "release" && forkApplicationId.isNotEmpty()) "$forkApplicationId.$name.oauth"
+                    else "moe.antimony.hoshi$suffix.$name.oauth"
+                }
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -224,10 +235,25 @@ android {
     sourceSets["release"].jniLibs.directories.add(rustReleaseJniLibsDir.absolutePath)
     sourceSets["release"].jniLibs.directories.add(verdandiReleaseJniLibsDir.absolutePath)
     if (forkIcon == "belldandy") {
-        require(forkApplicationIdSuffix == ".en") {
-            "forkIcon=belldandy requires forkApplicationIdSuffix=.en."
+        require(forkApplicationId == belldandyApplicationId || forkApplicationId == "moe.antimony.hoshi.en" ||
+            forkApplicationIdSuffix == ".en") {
+            "forkIcon=belldandy requires $belldandyApplicationId or the legacy moe.antimony.hoshi.en package."
         }
         sourceSets["release"].res.directories.add("src/forkIcon/res")
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        if (forkApplicationId.isNotEmpty()) {
+            variant.applicationId.set(forkApplicationId)
+        }
+        if (forkApplicationId == belldandyApplicationId) {
+            variant.outputs.forEach { output ->
+                if (releaseVersionCode == null) output.versionCode.set(10000)
+                if (releaseVersionName == null) output.versionName.set("1.0.0")
+            }
+        }
     }
 }
 

@@ -23,23 +23,32 @@ def plan(source, current):
         if release["draft"] or release["prerelease"]:
             raise ValueError("Expected a published stable release")
     upstream = re.fullmatch("v" + VERSION, source["tag_name"])
-    fork = re.fullmatch("en-v" + VERSION + r"-[1-9]\d*", current["tag_name"])
+    fork = re.fullmatch("en-v" + VERSION + r"(?:-([1-9]\d*))?", current["tag_name"])
     if not upstream or not fork:
         raise ValueError("Unexpected release tag")
+    legacy = fork[4] is not None
     target = tuple(map(int, upstream.groups()))
-    if target <= tuple(map(int, fork.groups())):
+    if legacy and target <= tuple(map(int, fork.groups()[:3])):
         return None
     previous = re.search(r"\bbuild (\d+)\)", current["body"])
     if not previous or CERT not in current["body"]:
         raise ValueError("Cannot verify previous build number and signing identity")
-    major, minor, patch = target
-    code = max(int(previous[1]) + 1, major * 10000 + minor * 100 + patch)
+    code = int(previous[1]) + 1
+    if legacy:
+        major, minor, patch = target
+        code = max(code, major * 10000 + minor * 100 + patch)
+        release = "en-" + source["tag_name"] + "-1"
+        name = source["tag_name"][1:] + "-en.1"
+    else:
+        # Belldandy versions advance independently of HSA starting with en-v1.0.0.
+        name = f"{fork[1]}.{fork[2]}.{int(fork[3]) + 1}"
+        release = "en-v" + name
     if not 1 <= code <= 2100000000:
         raise ValueError("Invalid Android versionCode")
     return {
         "tag": source["tag_name"],
-        "release": "en-" + source["tag_name"] + "-1",
-        "name": source["tag_name"][1:] + "-en.1",
+        "release": release,
+        "name": name,
         "code": str(code),
         "previous": current["tag_name"],
     }
@@ -89,6 +98,10 @@ def prepare():
         raise RuntimeError("Checkout moved")
     git("fetch", "--no-tags", f"https://github.com/{UPSTREAM}.git", "refs/tags/" + update["tag"])
     target = sha("FETCH_HEAD")
+    # A Belldandy version no longer tells us which HSA commits are included.
+    if subprocess.run(["git", "merge-base", "--is-ancestor", target, "HEAD"]).returncode == 0:
+        print("Belldandy already includes the latest HSA stable version.")
+        return
     git("fetch", "--no-tags", "origin", "refs/tags/" + update["previous"])
     git("merge-base", "--is-ancestor", sha("FETCH_HEAD"), "HEAD")
     candidate = merge(update["tag"], target)

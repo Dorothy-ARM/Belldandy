@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,6 +18,51 @@ def release(tag, code=10508):
 
 
 class StableUpdateTest(unittest.TestCase):
+    def test_belldandy_patch_version_is_independent_of_upstream(self):
+        previous = release("en-v1.0.0", 10000)
+        self.assertEqual(sync.plan(release("v1.7.0"), previous), {
+            "tag": "v1.7.0", "previous": "en-v1.0.0", "release": "en-v1.0.1",
+            "code": "10001", "name": "1.0.1",
+        })
+
+    def test_fork_release_defaults_and_signing_identity(self):
+        path = ROOT / ".github/workflows/build-fork-apk.yml"
+        workflow = yaml.safe_load(path.read_text(encoding="utf8"))
+        inputs = workflow["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(inputs["application_id"]["default"], "misaka.dorothy1210.belldandy")
+        self.assertEqual(inputs["application_id_suffix"]["default"], "")
+        self.assertEqual(inputs["fork_icon"]["default"], "belldandy")
+        self.assertEqual(inputs["expected_cert_sha256"]["default"], "")
+        steps = workflow["jobs"]["build-apk"]["steps"]
+        verify = next(step["run"] for step in steps if step.get("id") == "verify_apk")
+        cert = "5815386cb0ba329b1c87ab16ac318e4bc652d49945571f6fb024a6610910fc36"
+        self.assertIn(f'expected_cert="{cert}"', verify)
+        self.assertIn('"${cert_sha256}" != "${expected_cert}"', verify)
+
+    def test_fork_input_validation(self):
+        path = ROOT / ".github/workflows/build-fork-apk.yml"
+        workflow = yaml.safe_load(path.read_text(encoding="utf8"))
+        validate = workflow["jobs"]["verify"]["steps"][0]["run"]
+        app_id = "misaka.dorothy1210.belldandy"
+        for package, suffix, icon, tag, valid in [
+            (app_id, "", "belldandy", "en-v1.0.0", True),
+            ("", ".en", "belldandy", "", True),
+            ("", "", "default", "", True),
+            ("example.custom_2", "", "default", "", True),
+            (app_id, ".en", "belldandy", "", False),
+            ("", "", "belldandy", "", False),
+            ("example.custom", "", "belldandy", "", False),
+            ("Bad.id", "", "default", "", False),
+            ("single", "", "default", "", False),
+            (app_id, "", "belldandy", "v1.0.0", False),
+        ]:
+            with self.subTest(package=package, suffix=suffix, icon=icon, tag=tag):
+                env = dict(os.environ, INPUT_APP_ID=package, INPUT_SUFFIX=suffix, INPUT_FORK_ICON=icon,
+                           INPUT_RELEASE_TAG=tag, INPUT_VERSION_CODE="10000", INPUT_BUILD_TYPE="release",
+                           EXPECTED_COMMIT="")
+                result = subprocess.run(["bash", "-c", validate], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if valid else 1, result.stderr)
+
     def test_skip_duplicate_and_downgrade(self):
         for tag in ("v1.5.0", "v1.4.9"):
             self.assertIsNone(sync.plan(release(tag), release("en-v1.5.0-9")))
@@ -57,6 +103,8 @@ class StableUpdateTest(unittest.TestCase):
         self.assertIn("gh run watch", steps[-2]["run"])
         self.assertIn("--exit-status", steps[-2]["run"])
         self.assertIn('expected_commit="$SHA"', steps[-1]["run"])
+        self.assertIn("-f application_id=misaka.dorothy1210.belldandy", steps[-1]["run"])
+        self.assertNotIn("-f application_id_suffix=", steps[-1]["run"])
 
     def test_merge_in_disposable_clone_keeps_workflows_and_blocks_source_conflicts(self):
         for conflict in ("source", "extension", None):
